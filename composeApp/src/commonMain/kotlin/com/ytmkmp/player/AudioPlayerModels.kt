@@ -1,0 +1,120 @@
+package com.ytmkmp.player
+
+import com.ytmkmp.api.RemoteTrack
+import com.ytmkmp.db.TrackEntity
+import kotlinx.coroutines.flow.StateFlow
+
+enum class RepeatMode(val label: String) {
+    OFF("Không lặp"),
+    ALL("Lặp toàn bộ"),
+    ONE("Lặp 1 bài"),
+}
+
+data class QueueTrack(
+    val queueKey: String,
+    val localTrackId: Long,
+    val playlistId: String,
+    val videoId: String,
+    val setVideoId: String?,
+    val title: String,
+    val artistName: String,
+    val duration: String,
+    val durationSeconds: Int,
+    val thumbnailUrl: String?,
+    val playCount: Long = 0L,
+    val isPlayedInCycle: Boolean = false,
+) {
+    val resolvedThumbnailUrl: String?
+        get() = thumbnailUrl?.takeIf { it.isNotBlank() }
+            ?: if (!videoId.startsWith("d") && !videoId.startsWith("v") && videoId.length >= 6) {
+                "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            } else {
+                null
+            }
+
+    val isDemoTrack: Boolean
+        get() = playlistId.startsWith("DEMO_") || (videoId.length < 6 && (videoId.startsWith("d") || videoId.startsWith("v")))
+}
+
+fun TrackEntity.toQueueTrack(uniqueSuffix: String = id.toString()): QueueTrack = QueueTrack(
+    queueKey = "${playlistId}_${id}_${videoId}_$uniqueSuffix",
+    localTrackId = id,
+    playlistId = playlistId,
+    videoId = videoId,
+    setVideoId = setVideoId,
+    title = title,
+    artistName = artistName,
+    duration = duration,
+    durationSeconds = durationSeconds.toInt(),
+    thumbnailUrl = if (!videoId.startsWith("d") && !videoId.startsWith("v") && videoId.length >= 6) {
+        "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+    } else {
+        null
+    },
+    playCount = playCount,
+    isPlayedInCycle = isPlayedInCycle != 0L,
+)
+
+fun RemoteTrack.toQueueTrack(playlistId: String = "REMOTE", uniqueSuffix: String = videoId): QueueTrack = QueueTrack(
+    queueKey = "${playlistId}_-1_${videoId}_$uniqueSuffix",
+    localTrackId = -1L,
+    playlistId = playlistId,
+    videoId = videoId,
+    setVideoId = setVideoId,
+    title = title,
+    artistName = artistName,
+    duration = duration,
+    durationSeconds = durationSeconds,
+    thumbnailUrl = thumbnailUrl,
+)
+
+data class PlayerUiState(
+    val queue: List<QueueTrack> = emptyList(),
+    val currentIndex: Int = -1,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val positionSeconds: Int = 0,
+    val durationSeconds: Int = 0,
+    val volume: Float = 0.85f,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val smartShuffleEnabled: Boolean = false,
+    val streamResolved: Boolean = false,
+    val likedVideoIds: Set<String> = emptySet(),
+    val lyricsText: String? = null,
+    val lyricsSource: String? = null,
+    val loadingLyrics: Boolean = false,
+    val statusNote: String? = null,
+) {
+    val currentTrack: QueueTrack? get() = queue.getOrNull(currentIndex)
+}
+
+expect val preferMp4AudioForPlatform: Boolean
+
+expect class PlatformAudioEngine {
+    val isPlaying: StateFlow<Boolean>
+    val isBuffering: StateFlow<Boolean>
+    val positionSeconds: StateFlow<Int>
+    val durationSeconds: StateFlow<Int>
+    val volume: StateFlow<Float>
+    val lastError: StateFlow<String?>
+
+    var onTrackEnded: (() -> Unit)?
+    var onMediaNextRequested: (() -> Unit)?
+    var onMediaPreviousRequested: (() -> Unit)?
+
+    fun playStream(
+        url: String,
+        track: QueueTrack,
+        startPositionSeconds: Int = 0,
+        headers: Map<String, String> = emptyMap(),
+    )
+
+    fun pause()
+    fun resume()
+    fun seekTo(seconds: Int)
+    fun setVolume(volume: Float)
+    fun stop()
+    fun getCacheSizeBytes(): Long
+    fun clearCache(): Long
+    fun release()
+}

@@ -1,0 +1,668 @@
+package com.ytmkmp.ui
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.ytmkmp.player.PlayerUiState
+import com.ytmkmp.player.QueueTrack
+import com.ytmkmp.player.RepeatMode
+
+private enum class NowPlayingTab(val label: String) {
+    PLAYER("Đang phát"),
+    QUEUE("Hàng đợi"),
+    LYRICS("Lời bài hát"),
+}
+
+@Composable
+fun NowPlayingScreen(
+    isWideScreen: Boolean,
+    state: PlayerUiState,
+    onCollapse: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onSeekSeconds: (Int) -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onToggleSmartShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onToggleLike: () -> Unit,
+    onSaveResumePoint: (QueueTrack, String) -> Unit,
+    onSelectQueueIndex: (Int) -> Unit,
+    onMoveQueueItem: (Int, Int) -> Unit,
+    onRemoveQueueItem: (Int) -> Unit,
+    onLoadLyrics: (Boolean) -> Unit,
+) {
+    val track = state.currentTrack ?: return
+    var activeTab by remember { mutableStateOf(NowPlayingTab.PLAYER) }
+    var rightSideTab by remember { mutableStateOf(NowPlayingTab.QUEUE) }
+    var dominantColor by remember(track.videoId) { mutableStateOf(Color(0xFF064E3B)) }
+
+    val animatedBgTop by animateColorAsState(
+        targetValue = dominantColor,
+        animationSpec = tween(durationMillis = 550),
+    )
+
+    LaunchedEffect(activeTab, rightSideTab, track.videoId) {
+        val viewingLyrics = (!isWideScreen && activeTab == NowPlayingTab.LYRICS) ||
+            (isWideScreen && rightSideTab == NowPlayingTab.LYRICS)
+        if (viewingLyrics) {
+            onLoadLyrics(false)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        animatedBgTop,
+                        Color(0xFF09090B),
+                        Color(0xFF09090B),
+                    ),
+                ),
+            ),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top Header Bar
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                IconButton(onClick = onCollapse) {
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Thu gọn")
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = "NOW PLAYING",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (!state.statusNote.isNullOrBlank()) {
+                        Text(
+                            text = state.statusNote,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                if (track.localTrackId >= 0) {
+                    TextButton(
+                        onClick = { onSaveResumePoint(track, formatMmSs(state.positionSeconds)) },
+                    ) {
+                        Icon(
+                            Icons.Default.BookmarkAdd,
+                            contentDescription = "Lưu điểm dừng",
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
+                        Text(formatMmSs(state.positionSeconds), fontFamily = FontFamily.Monospace)
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(48.dp))
+                }
+            }
+
+            if (!isWideScreen) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                ) {
+                    NowPlayingTab.entries.forEach { tab ->
+                        val label = if (tab == NowPlayingTab.QUEUE) "${tab.label} (${state.queue.size})" else tab.label
+                        FilterChip(
+                            selected = activeTab == tab,
+                            onClick = { activeTab = tab },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+            }
+
+            if (isWideScreen) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                ) {
+                    PlayerControlsPanel(
+                        track = track,
+                        state = state,
+                        artworkSize = 280.dp,
+                        onBitmapLoaded = { bmp ->
+                            if (bmp != null) dominantColor = extractDominantColor(bmp)
+                        },
+                        onTogglePlayPause = onTogglePlayPause,
+                        onPrevious = onPrevious,
+                        onNext = onNext,
+                        onSeekSeconds = onSeekSeconds,
+                        onVolumeChange = onVolumeChange,
+                        onToggleSmartShuffle = onToggleSmartShuffle,
+                        onCycleRepeat = onCycleRepeat,
+                        onToggleLike = onToggleLike,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
+                    ) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            ) {
+                                FilterChip(
+                                    selected = rightSideTab == NowPlayingTab.QUEUE,
+                                    onClick = { rightSideTab = NowPlayingTab.QUEUE },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text("Hàng đợi (${state.queue.size})") },
+                                )
+                                FilterChip(
+                                    selected = rightSideTab == NowPlayingTab.LYRICS,
+                                    onClick = { rightSideTab = NowPlayingTab.LYRICS },
+                                    leadingIcon = { Icon(Icons.Default.Lyrics, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text("Lời bài hát") },
+                                )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                            when (rightSideTab) {
+                                NowPlayingTab.LYRICS -> LyricsPanel(
+                                    state = state,
+                                    onReload = { onLoadLyrics(true) },
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                )
+                                else -> QueuePanel(
+                                    queue = state.queue,
+                                    currentIndex = state.currentIndex,
+                                    onSelectIndex = onSelectQueueIndex,
+                                    onMoveItem = onMoveQueueItem,
+                                    onRemoveItem = onRemoveQueueItem,
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
+                    when (activeTab) {
+                        NowPlayingTab.PLAYER -> PlayerControlsPanel(
+                            track = track,
+                            state = state,
+                            artworkSize = 240.dp,
+                            onBitmapLoaded = { bmp ->
+                                if (bmp != null) dominantColor = extractDominantColor(bmp)
+                            },
+                            onTogglePlayPause = onTogglePlayPause,
+                            onPrevious = onPrevious,
+                            onNext = onNext,
+                            onSeekSeconds = onSeekSeconds,
+                            onVolumeChange = onVolumeChange,
+                            onToggleSmartShuffle = onToggleSmartShuffle,
+                            onCycleRepeat = onCycleRepeat,
+                            onToggleLike = onToggleLike,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        NowPlayingTab.QUEUE -> QueuePanel(
+                            queue = state.queue,
+                            currentIndex = state.currentIndex,
+                            onSelectIndex = onSelectQueueIndex,
+                            onMoveItem = onMoveQueueItem,
+                            onRemoveItem = onRemoveQueueItem,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        NowPlayingTab.LYRICS -> LyricsPanel(
+                            state = state,
+                            onReload = { onLoadLyrics(true) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerControlsPanel(
+    track: QueueTrack,
+    state: PlayerUiState,
+    artworkSize: androidx.compose.ui.unit.Dp,
+    onBitmapLoaded: (androidx.compose.ui.graphics.ImageBitmap?) -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onSeekSeconds: (Int) -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onToggleSmartShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onToggleLike: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val maxSec = state.durationSeconds.coerceAtLeast(1)
+    var dragging by remember { mutableStateOf(false) }
+    var dragValue by remember { mutableFloatStateOf(0f) }
+    val displaySeconds = if (dragging) dragValue.toInt() else state.positionSeconds.coerceIn(0, maxSec)
+    val isLiked = track.videoId in state.likedVideoIds
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = modifier.verticalScroll(rememberScrollState()),
+    ) {
+        RemoteThumbnail(
+            url = track.resolvedThumbnailUrl,
+            contentDescription = track.title,
+            size = artworkSize,
+            shape = RoundedCornerShape(16.dp),
+            onBitmapLoaded = onBitmapLoaded,
+        )
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = track.artistName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(onClick = onToggleLike) {
+                Icon(
+                    imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = "Thả tim (Like trên YTM)",
+                    tint = if (isLiked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Seekbar
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+            Slider(
+                value = displaySeconds.toFloat(),
+                onValueChange = {
+                    dragging = true
+                    dragValue = it
+                },
+                onValueChangeFinished = {
+                    onSeekSeconds(dragValue.toInt())
+                    dragging = false
+                },
+                valueRange = 0f..maxSec.toFloat(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = formatMmSs(displaySeconds),
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = formatMmSs(maxSec),
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Main Playback Controls
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            IconButton(onClick = onToggleSmartShuffle) {
+                Icon(
+                    Icons.Default.Shuffle,
+                    contentDescription = "Trộn bài theo luật",
+                    tint = if (state.smartShuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(onClick = onPrevious, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Default.SkipPrevious, contentDescription = "Lùi bài", modifier = Modifier.size(32.dp))
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier
+                    .size(64.dp)
+                    .clickable { onTogglePlayPause() },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (state.isBuffering) {
+                        CircularProgressIndicator(
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            strokeWidth = 3.dp,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (state.isPlaying) "Tạm dừng" else "Phát",
+                            modifier = Modifier.size(36.dp),
+                        )
+                    }
+                }
+            }
+
+            IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Default.SkipNext, contentDescription = "Qua bài", modifier = Modifier.size(32.dp))
+            }
+            IconButton(onClick = onCycleRepeat) {
+                val repeatIcon = if (state.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat
+                Icon(
+                    repeatIcon,
+                    contentDescription = state.repeatMode.label,
+                    tint = if (state.repeatMode != RepeatMode.OFF) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Volume Control
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.VolumeUp,
+                contentDescription = "Âm lượng",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Slider(
+                value = state.volume,
+                onValueChange = onVolumeChange,
+                valueRange = 0f..1f,
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+            )
+            Text(
+                text = "${(state.volume * 100).toInt()}%",
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun QueuePanel(
+    queue: List<QueueTrack>,
+    currentIndex: Int,
+    onSelectIndex: (Int) -> Unit,
+    onMoveItem: (Int, Int) -> Unit,
+    onRemoveItem: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (queue.isEmpty()) {
+        Box(contentAlignment = Alignment.Center, modifier = modifier) {
+            Text(
+                text = "Hàng đợi đang trống.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+
+    LazyColumn(
+        contentPadding = PaddingValues(8.dp),
+        modifier = modifier,
+    ) {
+        itemsIndexed(queue, key = { _, t -> t.queueKey }) { idx, item ->
+            val isCurrent = idx == currentIndex
+            var dragAccumulator by remember(item.queueKey) { mutableFloatStateOf(0f) }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        if (isCurrent) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                        } else {
+                            Color.Transparent
+                        },
+                    )
+                    .clickable { onSelectIndex(idx) }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.DragHandle,
+                    contentDescription = "Kéo đổi vị trí",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .pointerInput(idx, queue.size) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { dragAccumulator = 0f },
+                                onDrag = { _, dragAmount ->
+                                    dragAccumulator += dragAmount.y
+                                    val threshold = 48f
+                                    if (dragAccumulator > threshold && idx + 1 < queue.size) {
+                                        onMoveItem(idx, idx + 1)
+                                        dragAccumulator = 0f
+                                    } else if (dragAccumulator < -threshold && idx > 0) {
+                                        onMoveItem(idx, idx - 1)
+                                        dragAccumulator = 0f
+                                    }
+                                },
+                            )
+                        },
+                )
+                RemoteThumbnail(
+                    url = item.resolvedThumbnailUrl,
+                    contentDescription = item.title,
+                    size = 38.dp,
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${item.artistName} · ${item.duration}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(
+                    onClick = { onMoveItem(idx, idx - 1) },
+                    enabled = idx > 0,
+                ) {
+                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Lên", modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = { onMoveItem(idx, idx + 1) },
+                    enabled = idx < queue.lastIndex,
+                ) {
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Xuống", modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = { onRemoveItem(idx) }) {
+                    Icon(Icons.Default.Close, contentDescription = "Xóa khỏi hàng đợi", modifier = Modifier.size(18.dp))
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+        }
+    }
+}
+
+@Composable
+private fun LyricsPanel(
+    state: PlayerUiState,
+    onReload: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.padding(16.dp),
+    ) {
+        if (state.loadingLyrics) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "Đang tải lời bài hát từ InnerTube...",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else if (!state.lyricsText.isNullOrBlank()) {
+            SelectionContainer(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = state.lyricsText,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (!state.lyricsSource.isNullOrBlank()) {
+                        Text(
+                            text = state.lyricsSource,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        } else {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Text(
+                    text = state.lyricsSource ?: "Chưa có lời bài hát cho bài này.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(onClick = onReload) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
+                    Text("Tải lại")
+                }
+            }
+        }
+    }
+}

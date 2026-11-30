@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="PlaylistRepositoryTest[desktop]" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-11-30T16:24:27.264Z" hostname="fedora" time="0.198">
+  <properties/>
+  <testcase name="localSmartShuffleAndExplicitDeleteWorkOnSqlite[desktop]" classname="com.ytmkmp.PlaylistRepositoryTest" time="0.19"/>
+  <testcase name="createPlaylistStoresTracksLocally[desktop]" classname="com.ytmkmp.PlaylistRepositoryTest" time="0.008"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[SLF4J(W): No SLF4J providers were found.
+SLF4J(W): Defaulting to no-operation (NOP) logger implementation
+SLF4J(W): See https://www.slf4j.org/codes.html#noProviders for further details.
+]]></system-err>
+</testsuite>

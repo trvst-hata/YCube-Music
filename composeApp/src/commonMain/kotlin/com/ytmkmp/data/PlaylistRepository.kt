@@ -1,0 +1,520 @@
+package com.ytmkmp.data
+
+import com.ytmkmp.api.InnerTubeClient
+import com.ytmkmp.api.LyricsResult
+import com.ytmkmp.api.PlaybackInfo
+import com.ytmkmp.api.PlaylistPrivacy
+import com.ytmkmp.api.RemoteTrack
+import com.ytmkmp.api.RemoveTrackItem
+import com.ytmkmp.api.SearchFilter
+import com.ytmkmp.api.SearchResponse
+import com.ytmkmp.auth.AuthSession
+import com.ytmkmp.auth.currentUnixMillis
+import com.ytmkmp.db.PlayHistoryEntity
+import com.ytmkmp.db.PlaylistEntity
+import com.ytmkmp.db.TrackEntity
+import com.ytmkmp.db.YtmDatabase
+import com.ytmkmp.shuffle.ShuffleEngine
+import com.ytmkmp.shuffle.ShufflePlanResult
+import com.ytmkmp.shuffle.ShuffleRuleConfig
+import com.ytmkmp.shuffle.ShuffleTrackCandidate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+data class PlaylistStats(
+    val playlist: PlaylistEntity,
+    val totalTracks: Int,
+    val playedTracks: Int,
+)
+
+data class SyncShuffleResult(
+    val shufflePlan: ShufflePlanResult,
+    val syncedToRemote: Boolean,
+    val remoteMoves: Int,
+)
+
+class PlaylistRepository(
+    private val db: YtmDatabase,
+    private val client: InnerTubeClient = InnerTubeClient(),
+) {
+    private val q = db.ytmDatabaseQueries
+
+    suspend fun getAllPlaylistsWithStats(): List<PlaylistStats> = withContext(Dispatchers.Default) {
+        q.selectAllPlaylists().executeAsList().map { pl ->
+            val tracks = q.selectTracksByPlaylist(pl.id).executeAsList()
+            PlaylistStats(
+                playlist = pl,
+                totalTracks = tracks.size,
+                playedTracks = tracks.count { it.isPlayedInCycle != 0L },
+            )
+        }
+    }
+
+    suspend fun getTracks(playlistId: String): List<TrackEntity> = withContext(Dispatchers.Default) {
+        q.selectTracksByPlaylist(playlistId).executeAsList()
+    }
+
+    suspend fun getRecentHistory(limit: Long = 25): List<PlayHistoryEntity> = withContext(Dispatchers.Default) {
+        q.selectRecentHistory(limit).executeAsList()
+    }
+
+    suspend fun getShuffleRules(): ShuffleRuleConfig = withContext(Dispatchers.Default) {
+        val row = q.selectShuffleRules().executeAsOneOrNull()
+        if (row == null) {
+            ShuffleRuleConfig()
+        } else {
+            ShuffleRuleConfig(
+                cycleEnabled = row.cycleEnabled != 0L,
+                recentCooldownCount = row.recentCooldownCount.toInt(),
+                preferLowPlayCount = row.preferLowPlayCount != 0L,
+                avoidSameArtistAdjacent = row.avoidSameArtistAdjacent != 0L,
+            )
+        }
+    }
+
+    suspend fun saveShuffleRules(config: ShuffleRuleConfig) = withContext(Dispatchers.Default) {
+        q.upsertShuffleRules(
+            cycleEnabled = if (config.cycleEnabled) 1L else 0L,
+            recentCooldownCount = config.recentCooldownCount.toLong(),
+            preferLowPlayCount = if (config.preferLowPlayCount) 1L else 0L,
+            avoidSameArtistAdjacent = if (config.avoidSameArtistAdjacent) 1L else 0L,
+        )
+    }
+
+    suspend fun syncLibraryFromYouTube(session: AuthSession): Int {
+        val remotePlaylists = client.fetchLibraryPlaylists(session)
+        var syncedCount = 0
+        for (remotePl in remotePlaylists) {
+            runCatching {
+                val (resolvedTitle, tracks) = client.fetchPlaylistTracks(session, remotePl.id)
+                upsertRemotePlaylist(
+                    playlistId = remotePl.id,
+                    title = resolvedTitle.ifBlank { remotePl.title },
+                    remoteTracks = tracks,
+                )
+                syncedCount++
+            }
+        }
+        return syncedCount
+    }
+
+    suspend fun syncSinglePlaylist(session: AuthSession, playlistId: String) {
+        val (title, tracks) = client.fetchPlaylistTracks(session, playlistId)
+        upsertRemotePlaylist(playlistId, title, tracks)
+    }
+
+    private suspend fun upsertRemotePlaylist(
+        playlistId: String,
+        title: String,
+        remoteTracks: List<RemoteTrack>,
+    ) = withContext(Dispatchers.Default) {
+        val now = currentUnixMillis()
+        db.transaction {
+            val existingPl = q.selectPlaylistById(playlistId).executeAsOneOrNull()
+            q.upsertPlaylist(
+                id = playlistId,
+                title = title,
+                currentCycle = existingPl?.currentCycle ?: 1L,
+                lastTrackId = existingPl?.lastTrackId,
+                lastTimestamp = existingPl?.lastTimestamp,
+                lastSyncedAt = now,
+            )
+
+            val existingTracks = q.selectTracksByPlaylist(playlistId).executeAsList()
+            val bySetId = existingTracks.mapNotNull { t -> t.setVideoId?.let { it to t } }.toMap()
+            val byVideoId = existingTracks.groupBy { it.videoId }.mapValues { it.value.toMutableList() }
+            val matchedIds = mutableSetOf<Long>()
+
+            remoteTracks.forEachIndexed { idx, rt ->
+                val matched: TrackEntity? = rt.setVideoId?.let { bySetId[it] }
+                    ?: byVideoId[rt.videoId]?.firstOrNull { it.id !in matchedIds }
+
+                if (matched != null) {
+                    matchedIds += matched.id
+                    q.updateTrackFromSync(
+                        setVideoId = rt.setVideoId,
+                        title = rt.title,
+                        artistName = rt.artistName,
+                        duration = rt.duration,
+                        durationSeconds = rt.durationSeconds.toLong(),
+                        position = idx.toLong(),
+                        id = matched.id,
+                    )
+                } else {
+                    q.insertTrack(
+                        playlistId = playlistId,
+                        videoId = rt.videoId,
+                        setVideoId = rt.setVideoId,
+                        title = rt.title,
+                        artistName = rt.artistName,
+                        duration = rt.duration,
+                        durationSeconds = rt.durationSeconds.toLong(),
+                        position = idx.toLong(),
+                        isPlayedInCycle = 0L,
+                        playCount = 0L,
+                        lastPlayedAt = 0L,
+                    )
+                }
+            }
+
+            for (old in existingTracks) {
+                if (old.id !in matchedIds) {
+                    q.deleteTrackById(old.id)
+                }
+            }
+        }
+    }
+
+    /**
+     * Strict Read-Only Mode: Shuffle runs 100% locally on SQLite.
+     * Never calls YouTube Music API to reorder or overwrite original playlists.
+     */
+    suspend fun smartShuffleLocal(
+        playlistId: String,
+    ): SyncShuffleResult {
+        val rules = getShuffleRules()
+        val plan = withContext(Dispatchers.Default) {
+            val playlist = q.selectPlaylistById(playlistId).executeAsOneOrNull()
+                ?: error("Playlist $playlistId not found")
+            val tracks = q.selectTracksByPlaylist(playlistId).executeAsList()
+            val recentIds = q.selectRecentHistory(rules.recentCooldownCount.toLong().coerceAtLeast(10L))
+                .executeAsList()
+                .map { it.videoId }
+
+            val candidates = tracks.map {
+                ShuffleTrackCandidate(
+                    id = it.id,
+                    videoId = it.videoId,
+                    setVideoId = it.setVideoId,
+                    artistName = it.artistName,
+                    isPlayedInCycle = it.isPlayedInCycle != 0L,
+                    playCount = it.playCount,
+                    position = it.position,
+                )
+            }
+
+            val result = ShuffleEngine.planShuffle(candidates, recentIds, rules)
+            db.transaction {
+                if (result.cycleRolledOver) {
+                    q.updatePlaylistCycle(playlist.currentCycle + 1L, playlistId)
+                    q.resetPlaylistCyclePlayed(playlistId)
+                }
+                result.orderedTracks.forEachIndexed { idx, candidate ->
+                    q.updateTrackPosition(idx.toLong(), candidate.id)
+                }
+            }
+            result
+        }
+
+        return SyncShuffleResult(
+            shufflePlan = plan,
+            syncedToRemote = false,
+            remoteMoves = 0,
+        )
+    }
+
+    suspend fun markTrackPlayed(
+        track: TrackEntity,
+        played: Boolean,
+    ): Boolean = withContext(Dispatchers.Default) {
+        val now = currentUnixMillis()
+        var rolledOver = false
+        db.transaction {
+            q.markTrackPlayed(
+                isPlayedInCycle = if (played) 1L else 0L,
+                playCount = if (played) 1L else 0L,
+                lastPlayedAt = if (played) now else track.lastPlayedAt,
+                id = track.id,
+            )
+            if (played) {
+                q.insertPlayHistory(
+                    playlistId = track.playlistId,
+                    videoId = track.videoId,
+                    title = track.title,
+                    artistName = track.artistName,
+                    playedAt = now,
+                )
+                val pl = q.selectPlaylistById(track.playlistId).executeAsOneOrNull()
+                if (pl?.lastTrackId == track.videoId) {
+                    q.updatePlaylistResume(null, null, track.playlistId)
+                }
+                val allTracks = q.selectTracksByPlaylist(track.playlistId).executeAsList()
+                if (allTracks.isNotEmpty() && allTracks.all { it.isPlayedInCycle != 0L }) {
+                    q.updatePlaylistCycle((pl?.currentCycle ?: 1L) + 1L, track.playlistId)
+                    q.resetPlaylistCyclePlayed(track.playlistId)
+                    rolledOver = true
+                }
+            }
+        }
+        rolledOver
+    }
+
+    suspend fun saveResumePoint(
+        playlistId: String,
+        videoId: String?,
+        timestamp: String?,
+    ) = withContext(Dispatchers.Default) {
+        q.updatePlaylistResume(videoId, timestamp, playlistId)
+    }
+
+    suspend fun searchRemoteSongs(
+        session: AuthSession,
+        query: String,
+        filter: SearchFilter = SearchFilter.SONGS,
+    ): List<RemoteTrack> = client.searchSongs(session, query, filter)
+
+    suspend fun searchCatalog(
+        session: AuthSession?,
+        query: String,
+        filter: SearchFilter = SearchFilter.SONGS,
+    ): SearchResponse = client.searchCatalog(session, query, filter)
+
+    suspend fun fetchBrowseTracks(
+        session: AuthSession?,
+        browseId: String,
+    ): Pair<String, List<RemoteTrack>> = client.fetchBrowseTracks(session, browseId)
+
+    suspend fun fetchHomeRecommendations(session: AuthSession?): List<RemoteTrack> =
+        client.fetchHomeRecommendations(session)
+
+    suspend fun fetchLyrics(session: AuthSession?, videoId: String): LyricsResult =
+        client.fetchLyrics(session, videoId)
+
+    suspend fun setLikeStatus(session: AuthSession, videoId: String, liked: Boolean) =
+        client.setLikeStatus(session, videoId, liked)
+
+    suspend fun fetchPlaybackInfo(
+        session: AuthSession?,
+        videoId: String,
+        preferMp4Audio: Boolean = false,
+    ): PlaybackInfo = client.fetchPlaybackStream(session, videoId, preferMp4Audio)
+
+    suspend fun addRemoteTrackToPlaylist(
+        session: AuthSession,
+        targetPlaylistId: String,
+        track: RemoteTrack,
+    ) {
+        if (!targetPlaylistId.startsWith("DEMO_")) {
+            client.addTracksToPlaylist(session, targetPlaylistId, listOf(track.videoId))
+            runCatching { syncSinglePlaylist(session, targetPlaylistId) }
+                .onFailure {
+                    insertTracksLocally(targetPlaylistId, listOf(track))
+                }
+        } else {
+            insertTracksLocally(targetPlaylistId, listOf(track))
+        }
+    }
+
+    private suspend fun insertTracksLocally(
+        playlistId: String,
+        tracks: List<RemoteTrack>,
+    ) = withContext(Dispatchers.Default) {
+        val basePos = q.selectTracksByPlaylist(playlistId).executeAsList().size
+        db.transaction {
+            tracks.forEachIndexed { idx, rt ->
+                q.insertTrack(
+                    playlistId = playlistId,
+                    videoId = rt.videoId,
+                    setVideoId = rt.setVideoId,
+                    title = rt.title,
+                    artistName = rt.artistName,
+                    duration = rt.duration,
+                    durationSeconds = rt.durationSeconds.toLong(),
+                    position = (basePos + idx).toLong(),
+                    isPlayedInCycle = 0L,
+                    playCount = 0L,
+                    lastPlayedAt = 0L,
+                )
+            }
+        }
+    }
+
+    suspend fun pushTracksToPlaylist(
+        sourcePlaylistId: String,
+        targetPlaylistId: String,
+        trackIds: Set<Long>,
+        session: AuthSession?,
+    ): Int {
+        val selected = withContext(Dispatchers.Default) {
+            q.selectTracksByPlaylist(sourcePlaylistId).executeAsList().filter { it.id in trackIds }
+        }
+        if (selected.isEmpty()) return 0
+
+        val existingTargetVids = withContext(Dispatchers.Default) {
+            q.selectTracksByPlaylist(targetPlaylistId).executeAsList().map { it.videoId }.toSet()
+        }
+        val toAdd = selected.filter { it.videoId !in existingTargetVids }
+        if (toAdd.isEmpty()) return 0
+
+        if (session != null && !targetPlaylistId.startsWith("DEMO_")) {
+            client.addTracksToPlaylist(session, targetPlaylistId, toAdd.map { it.videoId })
+        }
+
+        withContext(Dispatchers.Default) {
+            val basePos = q.selectTracksByPlaylist(targetPlaylistId).executeAsList().size
+            db.transaction {
+                toAdd.forEachIndexed { idx, src ->
+                    q.insertTrack(
+                        playlistId = targetPlaylistId,
+                        videoId = src.videoId,
+                        setVideoId = null,
+                        title = src.title,
+                        artistName = src.artistName,
+                        duration = src.duration,
+                        durationSeconds = src.durationSeconds,
+                        position = (basePos + idx).toLong(),
+                        isPlayedInCycle = 0L,
+                        playCount = 0L,
+                        lastPlayedAt = 0L,
+                    )
+                }
+            }
+        }
+        return toAdd.size
+    }
+
+    suspend fun createAndSyncPlaylist(
+        session: AuthSession?,
+        title: String,
+        description: String = "",
+        privacy: PlaylistPrivacy = PlaylistPrivacy.PRIVATE,
+        initialTracks: List<RemoteTrack> = emptyList(),
+    ): String {
+        val playlistId = if (session != null) {
+            client.createPlaylist(
+                session = session,
+                title = title,
+                description = description,
+                privacy = privacy,
+                videoIds = initialTracks.map { it.videoId },
+            )
+        } else {
+            "DEMO_${currentUnixMillis()}"
+        }
+        upsertRemotePlaylist(playlistId, title, initialTracks)
+        if (session != null && initialTracks.isNotEmpty()) {
+            runCatching {
+                val (remoteTitle, remoteTracks) = client.fetchPlaylistTracks(session, playlistId)
+                if (remoteTracks.isNotEmpty()) {
+                    upsertRemotePlaylist(playlistId, remoteTitle.ifBlank { title }, remoteTracks)
+                }
+            }
+        }
+        return playlistId
+    }
+
+    /**
+     * Explicit Delete (only invoked after 2-layer confirmation dialog).
+     * Removes selected tracks from YouTube Music (via setVideoId) and updates local SQLite.
+     */
+    suspend fun deleteTracksExplicit(
+        playlistId: String,
+        trackIds: Set<Long>,
+        session: AuthSession?,
+    ): Int {
+        if (trackIds.isEmpty()) return 0
+        var targetTracks = withContext(Dispatchers.Default) {
+            q.selectTracksByPlaylist(playlistId).executeAsList().filter { it.id in trackIds }
+        }
+        if (targetTracks.isEmpty()) return 0
+
+        if (!playlistId.startsWith("DEMO_")) {
+            val activeSession = session
+                ?: error("Vui lòng đăng nhập YouTube Music trước khi xóa bài khỏi playlist gốc.")
+
+            if (targetTracks.any { it.setVideoId.isNullOrBlank() }) {
+                val targetVideoIds = targetTracks.map { it.videoId }.toSet()
+                syncSinglePlaylist(activeSession, playlistId)
+                targetTracks = withContext(Dispatchers.Default) {
+                    q.selectTracksByPlaylist(playlistId).executeAsList()
+                        .filter { it.id in trackIds || it.videoId in targetVideoIds }
+                }
+            }
+
+            val removeItems = targetTracks.mapNotNull { t ->
+                val svid = t.setVideoId?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                RemoveTrackItem(videoId = t.videoId, setVideoId = svid)
+            }
+            if (removeItems.isEmpty()) {
+                error("Không tìm thấy setVideoId của bài hát để xóa trên YouTube Music. Hãy bấm Sync lại rồi thử lại.")
+            }
+            client.removeTracksFromPlaylist(activeSession, playlistId, removeItems)
+        }
+
+        val deletedIds = targetTracks.map { it.id }.toSet()
+        val deletedVideoIds = targetTracks.map { it.videoId }.toSet()
+        withContext(Dispatchers.Default) {
+            db.transaction {
+                for (id in deletedIds) {
+                    q.deleteTrackById(id)
+                }
+                val pl = q.selectPlaylistById(playlistId).executeAsOneOrNull()
+                if (pl?.lastTrackId != null && pl.lastTrackId in deletedVideoIds) {
+                    q.updatePlaylistResume(null, null, playlistId)
+                }
+                val remaining = q.selectTracksByPlaylist(playlistId).executeAsList()
+                remaining.forEachIndexed { idx, t ->
+                    q.updateTrackPosition(idx.toLong(), t.id)
+                }
+            }
+        }
+        return targetTracks.size
+    }
+
+    /**
+     * Explicit Delete (only invoked after 2-layer confirmation dialog).
+     * Deletes an entire playlist from YouTube Music and removes it from local SQLite.
+     */
+    suspend fun deletePlaylistExplicit(
+        playlistId: String,
+        session: AuthSession?,
+    ) {
+        if (!playlistId.startsWith("DEMO_")) {
+            val activeSession = session
+                ?: error("Vui lòng đăng nhập YouTube Music trước khi xóa playlist gốc.")
+            client.deletePlaylist(activeSession, playlistId)
+        }
+        withContext(Dispatchers.Default) {
+            db.transaction {
+                q.deleteTracksByPlaylist(playlistId)
+                q.deletePlaylistById(playlistId)
+            }
+        }
+    }
+
+    suspend fun seedDemoDataIfEmpty() = withContext(Dispatchers.Default) {
+        if (q.selectAllPlaylists().executeAsList().isNotEmpty()) return@withContext
+        val now = currentUnixMillis()
+        db.transaction {
+            q.upsertPlaylist("DEMO_FOCUS", "Late Night Coding", 1L, null, null, now)
+            q.upsertPlaylist("DEMO_VAULT", "Curated Favorites", 1L, null, null, now)
+
+            val demoTracks = listOf(
+                Triple("d1", "Aruarian Dance", "Nujabes"),
+                Triple("d2", "Feather", "Nujabes"),
+                Triple("d3", "Resonance", "HOME"),
+                Triple("d4", "Pyxis", "HOME"),
+                Triple("d5", "Dayvan Cowboy", "Boards of Canada"),
+                Triple("d6", "Roygbiv", "Boards of Canada"),
+                Triple("d7", "Awake", "Tycho"),
+                Triple("d8", "Voyager", "Daft Punk"),
+            )
+            demoTracks.forEachIndexed { idx, (vid, title, artist) ->
+                q.insertTrack(
+                    playlistId = "DEMO_FOCUS",
+                    videoId = vid,
+                    setVideoId = "set_$vid",
+                    title = title,
+                    artistName = artist,
+                    duration = "3:45",
+                    durationSeconds = 225L,
+                    position = idx.toLong(),
+                    isPlayedInCycle = 0L,
+                    playCount = 0L,
+                    lastPlayedAt = 0L,
+                )
+            }
+            q.insertTrack("DEMO_VAULT", "v1", "set_v1", "Time", "Hans Zimmer", "4:35", 275L, 0L, 0L, 0L, 0L)
+        }
+    }
+}

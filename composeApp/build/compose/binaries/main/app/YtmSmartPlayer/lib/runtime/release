@@ -1,0 +1,2 @@
+JAVA_VERSION="21.0.13.1"
+MODULES="java.base java.datatransfer java.xml java.prefs java.desktop java.logging java.security.sasl java.naming java.transaction.xa java.sql jdk.crypto.ec jdk.httpserver jdk.jsobject jdk.unsupported jdk.xml.dom"

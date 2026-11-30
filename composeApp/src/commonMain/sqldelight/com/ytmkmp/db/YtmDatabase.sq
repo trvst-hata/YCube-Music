@@ -1,0 +1,125 @@
+CREATE TABLE PlaylistEntity (
+    id TEXT NOT NULL PRIMARY KEY,
+    title TEXT NOT NULL,
+    currentCycle INTEGER NOT NULL DEFAULT 1,
+    lastTrackId TEXT,
+    lastTimestamp TEXT,
+    lastSyncedAt INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE TrackEntity (
+    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    playlistId TEXT NOT NULL REFERENCES PlaylistEntity(id) ON DELETE CASCADE,
+    videoId TEXT NOT NULL,
+    setVideoId TEXT,
+    title TEXT NOT NULL,
+    artistName TEXT NOT NULL,
+    duration TEXT NOT NULL,
+    durationSeconds INTEGER NOT NULL DEFAULT 0,
+    position INTEGER NOT NULL DEFAULT 0,
+    isPlayedInCycle INTEGER NOT NULL DEFAULT 0,
+    playCount INTEGER NOT NULL DEFAULT 0,
+    lastPlayedAt INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX idx_track_playlist_pos ON TrackEntity(playlistId, position);
+
+CREATE TABLE PlayHistoryEntity (
+    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    playlistId TEXT NOT NULL,
+    videoId TEXT NOT NULL,
+    title TEXT NOT NULL,
+    artistName TEXT NOT NULL,
+    playedAt INTEGER NOT NULL
+);
+
+CREATE INDEX idx_history_played_at ON PlayHistoryEntity(playedAt DESC);
+
+CREATE TABLE ShuffleRuleEntity (
+    id INTEGER NOT NULL PRIMARY KEY,
+    cycleEnabled INTEGER NOT NULL DEFAULT 1,
+    recentCooldownCount INTEGER NOT NULL DEFAULT 5,
+    preferLowPlayCount INTEGER NOT NULL DEFAULT 1,
+    avoidSameArtistAdjacent INTEGER NOT NULL DEFAULT 1
+);
+
+-- Playlists
+selectAllPlaylists:
+SELECT * FROM PlaylistEntity ORDER BY title ASC;
+
+selectPlaylistById:
+SELECT * FROM PlaylistEntity WHERE id = ?;
+
+upsertPlaylist:
+INSERT INTO PlaylistEntity(id, title, currentCycle, lastTrackId, lastTimestamp, lastSyncedAt)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+    title = excluded.title,
+    lastSyncedAt = excluded.lastSyncedAt;
+
+updatePlaylistCycle:
+UPDATE PlaylistEntity
+SET currentCycle = ?, lastTrackId = NULL, lastTimestamp = NULL
+WHERE id = ?;
+
+updatePlaylistResume:
+UPDATE PlaylistEntity
+SET lastTrackId = ?, lastTimestamp = ?
+WHERE id = ?;
+
+deletePlaylistById:
+DELETE FROM PlaylistEntity WHERE id = ?;
+
+-- Tracks
+selectTracksByPlaylist:
+SELECT * FROM TrackEntity WHERE playlistId = ? ORDER BY position ASC, id ASC;
+
+insertTrack:
+INSERT INTO TrackEntity(
+    playlistId, videoId, setVideoId, title, artistName,
+    duration, durationSeconds, position, isPlayedInCycle, playCount, lastPlayedAt
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateTrackFromSync:
+UPDATE TrackEntity
+SET setVideoId = ?, title = ?, artistName = ?, duration = ?, durationSeconds = ?, position = ?
+WHERE id = ?;
+
+updateTrackPosition:
+UPDATE TrackEntity SET position = ? WHERE id = ?;
+
+markTrackPlayed:
+UPDATE TrackEntity
+SET isPlayedInCycle = ?, playCount = playCount + ?, lastPlayedAt = ?
+WHERE id = ?;
+
+resetPlaylistCyclePlayed:
+UPDATE TrackEntity SET isPlayedInCycle = 0 WHERE playlistId = ?;
+
+deleteTrackById:
+DELETE FROM TrackEntity WHERE id = ?;
+
+deleteTracksByPlaylist:
+DELETE FROM TrackEntity WHERE playlistId = ?;
+
+-- History
+selectRecentHistory:
+SELECT * FROM PlayHistoryEntity ORDER BY playedAt DESC LIMIT ?;
+
+insertPlayHistory:
+INSERT INTO PlayHistoryEntity(playlistId, videoId, title, artistName, playedAt)
+VALUES (?, ?, ?, ?, ?);
+
+-- Shuffle Rules
+selectShuffleRules:
+SELECT * FROM ShuffleRuleEntity WHERE id = 1;
+
+upsertShuffleRules:
+INSERT INTO ShuffleRuleEntity(
+    id, cycleEnabled, recentCooldownCount, preferLowPlayCount, avoidSameArtistAdjacent
+) VALUES (1, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+    cycleEnabled = excluded.cycleEnabled,
+    recentCooldownCount = excluded.recentCooldownCount,
+    preferLowPlayCount = excluded.preferLowPlayCount,
+    avoidSameArtistAdjacent = excluded.avoidSameArtistAdjacent;

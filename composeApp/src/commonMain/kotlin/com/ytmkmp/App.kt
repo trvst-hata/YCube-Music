@@ -1,0 +1,693 @@
+package com.ytmkmp
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.ytmkmp.api.InnerTubeJson
+import com.ytmkmp.api.RemoteTrack
+import com.ytmkmp.api.SearchResponse
+import com.ytmkmp.auth.AuthStorage
+import com.ytmkmp.auth.WebAuthDialog
+import com.ytmkmp.data.DatabaseDriverFactory
+import com.ytmkmp.data.PlaylistRepository
+import com.ytmkmp.data.PlaylistStats
+import com.ytmkmp.data.createDatabase
+import com.ytmkmp.db.PlayHistoryEntity
+import com.ytmkmp.db.TrackEntity
+import com.ytmkmp.player.PlatformAudioEngine
+import com.ytmkmp.player.PlaybackController
+import com.ytmkmp.player.PlayerUiState
+import com.ytmkmp.player.QueueTrack
+import com.ytmkmp.player.toQueueTrack
+import com.ytmkmp.shuffle.ShuffleRuleConfig
+import com.ytmkmp.ui.CreatePlaylistScreen
+import com.ytmkmp.ui.HomeScreen
+import com.ytmkmp.ui.ImageMemoryCache
+import com.ytmkmp.ui.LibraryScreen
+import com.ytmkmp.ui.MiniPlayerBar
+import com.ytmkmp.ui.NowPlayingScreen
+import com.ytmkmp.ui.SearchScreen
+import com.ytmkmp.ui.SettingsScreen
+import com.ytmkmp.ui.YtmAppTheme
+import kotlinx.coroutines.launch
+
+private enum class AppTab(val label: String) {
+    HOME("Trang chủ"),
+    SEARCH("Tìm kiếm"),
+    LIBRARY("Thư viện"),
+    SETTINGS("Cài đặt"),
+}
+
+@Composable
+fun YtmKmpApp(
+    authStorage: AuthStorage,
+    driverFactory: DatabaseDriverFactory,
+    audioEngine: PlatformAudioEngine,
+    onPlayerStateChanged: ((PlayerUiState) -> Unit)? = null,
+    onControllerReady: ((PlaybackController) -> Unit)? = null,
+) {
+    val db = remember { createDatabase(driverFactory) }
+    val repository = remember { PlaylistRepository(db) }
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    fun showMessage(msg: String) {
+        scope.launch { snackbarHostState.showSnackbar(msg) }
+    }
+
+    var session by remember { mutableStateOf(authStorage.loadSession()) }
+    var showAuthDialog by remember { mutableStateOf(false) }
+    var activeTab by remember { mutableStateOf(AppTab.HOME) }
+    var showCreatePlaylist by remember { mutableStateOf(false) }
+    var showNowPlaying by remember { mutableStateOf(false) }
+
+    var playlists by remember { mutableStateOf<List<PlaylistStats>>(emptyList()) }
+    var activePlaylistId by remember { mutableStateOf<String?>(null) }
+    var tracks by remember { mutableStateOf<List<TrackEntity>>(emptyList()) }
+    var selectedTrackIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var busy by remember { mutableStateOf(false) }
+
+    var homeRecommendations by remember { mutableStateOf<List<RemoteTrack>>(emptyList()) }
+    var loadingHome by remember { mutableStateOf(false) }
+
+    var searchResponse by remember { mutableStateOf(SearchResponse()) }
+    var browseDetailTitle by remember { mutableStateOf<String?>(null) }
+    var browseDetailTracks by remember { mutableStateOf<List<RemoteTrack>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+
+    var batchSearchResults by remember { mutableStateOf<List<RemoteTrack>>(emptyList()) }
+    var batchSearching by remember { mutableStateOf(false) }
+    var batchSelectedTracks by remember { mutableStateOf<Map<String, RemoteTrack>>(linkedMapOf()) }
+
+    var shuffleRules by remember { mutableStateOf(ShuffleRuleConfig()) }
+    var recentHistory by remember { mutableStateOf<List<PlayHistoryEntity>>(emptyList()) }
+    var audioCacheBytes by remember { mutableStateOf(0L) }
+    var imageCacheCount by remember { mutableStateOf(0) }
+
+    suspend fun refreshLocalState(preferredPlaylistId: String? = activePlaylistId) {
+        val list = repository.getAllPlaylistsWithStats()
+        playlists = list
+        val nextId = preferredPlaylistId?.takeIf { id -> list.any { it.playlist.id == id } }
+            ?: list.firstOrNull()?.playlist?.id
+        activePlaylistId = nextId
+        tracks = if (nextId != null) repository.getTracks(nextId) else emptyList()
+        shuffleRules = repository.getShuffleRules()
+        recentHistory = repository.getRecentHistory()
+        audioCacheBytes = audioEngine.getCacheSizeBytes()
+        imageCacheCount = ImageMemoryCache.count()
+    }
+
+    val controller = remember {
+        PlaybackController(
+            engine = audioEngine,
+            repository = repository,
+            scope = scope,
+            onNotify = ::showMessage,
+            onTrackCompletedInPlaylist = { finished ->
+                if (finished.localTrackId >= 0) {
+                    val all = repository.getTracks(finished.playlistId)
+                    val match = all.firstOrNull { it.id == finished.localTrackId }
+                    if (match != null) {
+                        repository.markTrackPlayed(match, true)
+                        refreshLocalState(finished.playlistId)
+                    }
+                }
+            },
+        )
+    }
+
+    val playerState by controller.state.collectAsState()
+
+    LaunchedEffect(controller) {
+        onControllerReady?.invoke(controller)
+    }
+
+    LaunchedEffect(session) {
+        controller.updateSession(session)
+    }
+
+    LaunchedEffect(shuffleRules) {
+        controller.updateShuffleRules(shuffleRules)
+    }
+
+    LaunchedEffect(playerState) {
+        onPlayerStateChanged?.invoke(playerState)
+        audioCacheBytes = controller.getAudioCacheSizeBytes()
+        imageCacheCount = ImageMemoryCache.count()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            controller.release()
+        }
+    }
+
+    fun loadHomeFeed() {
+        scope.launch {
+            loadingHome = true
+            runCatching { repository.fetchHomeRecommendations(session) }
+                .onSuccess { homeRecommendations = it }
+                .onFailure {
+                    if (session != null) showMessage("Không tải được gợi ý: ${it.message}")
+                }
+            loadingHome = false
+        }
+    }
+
+    // Initial DB load & demo seed if empty
+    LaunchedEffect(Unit) {
+        repository.seedDemoDataIfEmpty()
+        refreshLocalState()
+        if (session != null) {
+            loadHomeFeed()
+        }
+    }
+
+    // Reload tracks when activePlaylistId changes
+    LaunchedEffect(activePlaylistId) {
+        selectedTrackIds = emptySet()
+        tracks = if (activePlaylistId != null) repository.getTracks(activePlaylistId!!) else emptyList()
+    }
+
+    YtmAppTheme {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isWide = maxWidth >= 840.dp
+
+            Scaffold(
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                bottomBar = {
+                    if (!showNowPlaying) {
+                        Column {
+                            MiniPlayerBar(
+                                state = playerState,
+                                onExpand = {
+                                    if (playerState.currentTrack != null) {
+                                        showNowPlaying = true
+                                    }
+                                },
+                                onTogglePlayPause = { controller.togglePlayPause() },
+                                onNext = { controller.next() },
+                            )
+
+                            if (!isWide) {
+                                NavigationBar {
+                                    AppTab.entries.forEach { tab ->
+                                        val icon = when (tab) {
+                                            AppTab.HOME -> Icons.Default.Home
+                                            AppTab.SEARCH -> Icons.Default.Search
+                                            AppTab.LIBRARY -> Icons.Default.LibraryMusic
+                                            AppTab.SETTINGS -> Icons.Default.Settings
+                                        }
+                                        NavigationBarItem(
+                                            selected = !showCreatePlaylist && activeTab == tab,
+                                            onClick = {
+                                                showCreatePlaylist = false
+                                                activeTab = tab
+                                            },
+                                            icon = { Icon(icon, contentDescription = tab.label) },
+                                            label = { Text(tab.label, maxLines = 1) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            ) { innerPadding ->
+                Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    if (isWide && !showNowPlaying) {
+                        NavigationRail(modifier = Modifier.fillMaxHeight()) {
+                            AppTab.entries.forEach { tab ->
+                                val icon = when (tab) {
+                                    AppTab.HOME -> Icons.Default.Home
+                                    AppTab.SEARCH -> Icons.Default.Search
+                                    AppTab.LIBRARY -> Icons.Default.LibraryMusic
+                                    AppTab.SETTINGS -> Icons.Default.Settings
+                                }
+                                NavigationRailItem(
+                                    selected = !showCreatePlaylist && activeTab == tab,
+                                    onClick = {
+                                        showCreatePlaylist = false
+                                        activeTab = tab
+                                    },
+                                    icon = { Icon(icon, contentDescription = tab.label) },
+                                    label = { Text(tab.label) },
+                                )
+                            }
+                            Spacer(modifier = Modifier.weight(1f))
+                            IconButton(onClick = { showAuthDialog = true }) {
+                                Icon(
+                                    Icons.Default.AccountCircle,
+                                    contentDescription = "Tài khoản Google",
+                                    tint = if (session != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (session != null) {
+                                IconButton(
+                                    onClick = {
+                                        authStorage.clearSession()
+                                        session = null
+                                        showMessage("Đã đăng xuất khỏi bộ nhớ local.")
+                                    },
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Đăng xuất")
+                                }
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        if (showCreatePlaylist) {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Surface(color = MaterialTheme.colorScheme.surface) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                                    ) {
+                                        IconButton(onClick = { showCreatePlaylist = false }) {
+                                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Quay lại")
+                                        }
+                                        Text(
+                                            text = "Tạo Playlist Mới & Chọn Bài Hàng Loạt",
+                                            style = MaterialTheme.typography.titleMedium,
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                                CreatePlaylistScreen(
+                                    isWideScreen = isWide,
+                                    authenticated = session != null,
+                                    searching = batchSearching,
+                                    creating = busy,
+                                    searchResults = batchSearchResults,
+                                    selectedTracks = batchSelectedTracks,
+                                    onSearch = { q, filter ->
+                                        val activeSession = session ?: return@CreatePlaylistScreen
+                                        scope.launch {
+                                            batchSearching = true
+                                            runCatching { repository.searchRemoteSongs(activeSession, q, filter) }
+                                                .onSuccess { batchSearchResults = it }
+                                                .onFailure { err -> showMessage("Tìm kiếm lỗi: ${err.message}") }
+                                            batchSearching = false
+                                        }
+                                    },
+                                    onToggleSelectTrack = { track ->
+                                        val next = LinkedHashMap(batchSelectedTracks)
+                                        if (track.videoId in next) {
+                                            next.remove(track.videoId)
+                                        } else {
+                                            next[track.videoId] = track
+                                        }
+                                        batchSelectedTracks = next
+                                    },
+                                    onRemoveSelectedTrack = { videoId ->
+                                        val next = LinkedHashMap(batchSelectedTracks)
+                                        next.remove(videoId)
+                                        batchSelectedTracks = next
+                                    },
+                                    onClearSelectedTracks = {
+                                        batchSelectedTracks = linkedMapOf()
+                                    },
+                                    onCreateAndPush = { title, description, privacy, selected ->
+                                        val activeSession = session
+                                        if (activeSession == null) {
+                                            showAuthDialog = true
+                                        } else {
+                                            scope.launch {
+                                                busy = true
+                                                runCatching {
+                                                    repository.createAndSyncPlaylist(
+                                                        session = activeSession,
+                                                        title = title,
+                                                        description = description,
+                                                        privacy = privacy,
+                                                        initialTracks = selected,
+                                                    )
+                                                }.onSuccess { newId ->
+                                                    batchSelectedTracks = linkedMapOf()
+                                                    refreshLocalState(newId)
+                                                    showCreatePlaylist = false
+                                                    activeTab = AppTab.LIBRARY
+                                                    showMessage("Đã tạo playlist '$title' (${selected.size} bài) và đẩy lên YouTube Music.")
+                                                }.onFailure { err ->
+                                                    showMessage("Tạo playlist lỗi: ${err.message}")
+                                                }
+                                                busy = false
+                                            }
+                                        }
+                                    },
+                                    onRequireAuth = { showAuthDialog = true },
+                                )
+                            }
+                        } else {
+                            when (activeTab) {
+                                AppTab.HOME -> HomeScreen(
+                                    authenticated = session != null,
+                                    loadingHome = loadingHome,
+                                    playlists = playlists,
+                                    recommendations = homeRecommendations,
+                                    recentHistory = recentHistory,
+                                    onResumePlaylist = { stats ->
+                                        scope.launch {
+                                            val plTracks = repository.getTracks(stats.playlist.id)
+                                            val target = plTracks.firstOrNull { it.videoId == stats.playlist.lastTrackId }
+                                                ?: plTracks.firstOrNull()
+                                            if (target != null) {
+                                                val sec = InnerTubeJson.parseDurationSeconds(stats.playlist.lastTimestamp.orEmpty())
+                                                activePlaylistId = stats.playlist.id
+                                                controller.playFromPlaylist(plTracks, target, startPositionSeconds = sec)
+                                                showNowPlaying = true
+                                            }
+                                        }
+                                    },
+                                    onPlayRemoteTrack = { rt ->
+                                        controller.playSingleTrack(rt.toQueueTrack())
+                                    },
+                                    onEnqueueRemoteTrack = { rt ->
+                                        controller.enqueueTrack(rt.toQueueTrack())
+                                    },
+                                    onPlayHistoryItem = { hist ->
+                                        controller.playSingleTrack(
+                                            QueueTrack(
+                                                queueKey = "hist_${hist.id}_${hist.videoId}",
+                                                localTrackId = -1L,
+                                                playlistId = hist.playlistId,
+                                                videoId = hist.videoId,
+                                                setVideoId = null,
+                                                title = hist.title,
+                                                artistName = hist.artistName,
+                                                duration = "3:30",
+                                                durationSeconds = 210,
+                                                thumbnailUrl = null,
+                                            ),
+                                        )
+                                    },
+                                    onRefreshRecommendations = ::loadHomeFeed,
+                                    onOpenCreatePlaylist = { showCreatePlaylist = true },
+                                    onOpenAuth = { showAuthDialog = true },
+                                )
+
+                                AppTab.SEARCH -> SearchScreen(
+                                    response = searchResponse,
+                                    browseDetailTitle = browseDetailTitle,
+                                    browseDetailTracks = browseDetailTracks,
+                                    playlists = playlists,
+                                    selectedTracks = batchSelectedTracks,
+                                    searching = searching,
+                                    authenticated = session != null,
+                                    onSearch = { q, filter ->
+                                        scope.launch {
+                                            searching = true
+                                            runCatching { repository.searchCatalog(session, q, filter) }
+                                                .onSuccess { searchResponse = it }
+                                                .onFailure { err -> showMessage("Tìm kiếm lỗi: ${err.message}") }
+                                            searching = false
+                                        }
+                                    },
+                                    onOpenBrowseItem = { item ->
+                                        scope.launch {
+                                            searching = true
+                                            runCatching { repository.fetchBrowseTracks(session, item.browseId) }
+                                                .onSuccess { (title, list) ->
+                                                    browseDetailTitle = title
+                                                    browseDetailTracks = list
+                                                }
+                                                .onFailure { err -> showMessage("Không mở được: ${err.message}") }
+                                            searching = false
+                                        }
+                                    },
+                                    onCloseBrowseDetail = {
+                                        browseDetailTitle = null
+                                        browseDetailTracks = emptyList()
+                                    },
+                                    onToggleSelectTrack = { track ->
+                                        val next = LinkedHashMap(batchSelectedTracks)
+                                        if (track.videoId in next) next.remove(track.videoId) else next[track.videoId] = track
+                                        batchSelectedTracks = next
+                                    },
+                                    onRemoveSelectedTrack = { vid ->
+                                        val next = LinkedHashMap(batchSelectedTracks)
+                                        next.remove(vid)
+                                        batchSelectedTracks = next
+                                    },
+                                    onClearSelectedTracks = { batchSelectedTracks = linkedMapOf() },
+                                    onOpenCreatePlaylistWithSelected = { showCreatePlaylist = true },
+                                    onAddToPlaylist = { targetId, remoteTrack ->
+                                        val activeSession = session
+                                        if (activeSession == null) {
+                                            showAuthDialog = true
+                                        } else {
+                                            scope.launch {
+                                                runCatching {
+                                                    repository.addRemoteTrackToPlaylist(activeSession, targetId, remoteTrack)
+                                                }.onSuccess {
+                                                    refreshLocalState()
+                                                    showMessage("Đã thêm '${remoteTrack.title}' vào playlist.")
+                                                }.onFailure { err ->
+                                                    showMessage("Thêm bài lỗi: ${err.message}")
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onEnqueueTrack = { rt ->
+                                        controller.enqueueTrack(rt.toQueueTrack())
+                                    },
+                                    onPlayRemoteTrack = { rt ->
+                                        controller.playSingleTrack(rt.toQueueTrack())
+                                    },
+                                )
+
+                                AppTab.LIBRARY -> LibraryScreen(
+                                    isWideScreen = isWide,
+                                    playlists = playlists,
+                                    activePlaylistId = activePlaylistId,
+                                    tracks = tracks,
+                                    selectedTrackIds = selectedTrackIds,
+                                    busy = busy,
+                                    onSelectPlaylist = { activePlaylistId = it },
+                                    onToggleSelectTrack = { tid ->
+                                        selectedTrackIds = if (tid in selectedTrackIds) {
+                                            selectedTrackIds - tid
+                                        } else {
+                                            selectedTrackIds + tid
+                                        }
+                                    },
+                                    onToggleSelectAll = {
+                                        selectedTrackIds = if (selectedTrackIds.size == tracks.size) {
+                                            emptySet()
+                                        } else {
+                                            tracks.map { it.id }.toSet()
+                                        }
+                                    },
+                                    onClearSelection = { selectedTrackIds = emptySet() },
+                                    onSyncLibrary = {
+                                        val activeSession = session
+                                        if (activeSession == null) {
+                                            showAuthDialog = true
+                                        } else {
+                                            scope.launch {
+                                                busy = true
+                                                runCatching { repository.syncLibraryFromYouTube(activeSession) }
+                                                    .onSuccess { count ->
+                                                        refreshLocalState()
+                                                        showMessage("Đã đồng bộ $count playlist từ YouTube Music.")
+                                                    }
+                                                    .onFailure { err ->
+                                                        showMessage("Sync lỗi: ${err.message}")
+                                                    }
+                                                busy = false
+                                            }
+                                        }
+                                    },
+                                    onSmartShuffle = {
+                                        val pid = activePlaylistId ?: return@LibraryScreen
+                                        scope.launch {
+                                            busy = true
+                                            runCatching { repository.smartShuffleLocal(pid) }
+                                                .onSuccess { res ->
+                                                    refreshLocalState(pid)
+                                                    showMessage("Đã trộn thông minh ${res.shufflePlan.shuffledCount} bài (Local SQLite · Bảo vệ playlist gốc)")
+                                                }
+                                                .onFailure { err ->
+                                                    showMessage("Shuffle lỗi: ${err.message}")
+                                                }
+                                            busy = false
+                                        }
+                                    },
+                                    onPlayTrack = { track ->
+                                        controller.playFromPlaylist(tracks, track)
+                                    },
+                                    onMarkPlayed = { track, played ->
+                                        scope.launch {
+                                            val rolled = repository.markTrackPlayed(track, played)
+                                            refreshLocalState(track.playlistId)
+                                            if (rolled) {
+                                                showMessage("Hoàn tất chu kỳ! Đã tự động chuyển sang vòng mới.")
+                                            }
+                                        }
+                                    },
+                                    onPushToPlaylist = { targetId ->
+                                        val srcId = activePlaylistId ?: return@LibraryScreen
+                                        scope.launch {
+                                            busy = true
+                                            runCatching {
+                                                repository.pushTracksToPlaylist(srcId, targetId, selectedTrackIds, session)
+                                            }.onSuccess { added ->
+                                                selectedTrackIds = emptySet()
+                                                refreshLocalState(srcId)
+                                                showMessage("Đã đẩy $added bài sang playlist đích.")
+                                            }.onFailure { err ->
+                                                showMessage("Lỗi đẩy bài: ${err.message}")
+                                            }
+                                            busy = false
+                                        }
+                                    },
+                                    onOpenCreatePlaylist = { showCreatePlaylist = true },
+                                    onDeleteTracksExplicit = { playlistId, trackIds ->
+                                        scope.launch {
+                                            busy = true
+                                            runCatching {
+                                                repository.deleteTracksExplicit(playlistId, trackIds, session)
+                                            }.onSuccess { removed ->
+                                                selectedTrackIds = selectedTrackIds - trackIds
+                                                refreshLocalState(playlistId)
+                                                showMessage("Đã xóa $removed bài khỏi playlist.")
+                                            }.onFailure { err ->
+                                                showMessage("Xóa bài lỗi: ${err.message}")
+                                            }
+                                            busy = false
+                                        }
+                                    },
+                                    onDeletePlaylistExplicit = { playlistId ->
+                                        scope.launch {
+                                            busy = true
+                                            runCatching {
+                                                repository.deletePlaylistExplicit(playlistId, session)
+                                            }.onSuccess {
+                                                selectedTrackIds = emptySet()
+                                                refreshLocalState(null)
+                                                showMessage("Đã xóa vĩnh viễn playlist.")
+                                            }.onFailure { err ->
+                                                showMessage("Xóa playlist lỗi: ${err.message}")
+                                            }
+                                            busy = false
+                                        }
+                                    },
+                                )
+
+                                AppTab.SETTINGS -> SettingsScreen(
+                                    session = session,
+                                    config = shuffleRules,
+                                    recentHistory = recentHistory,
+                                    audioCacheBytes = audioCacheBytes,
+                                    imageCacheCount = imageCacheCount,
+                                    onOpenAuth = { showAuthDialog = true },
+                                    onLogout = {
+                                        authStorage.clearSession()
+                                        session = null
+                                        showMessage("Đã đăng xuất khỏi bộ nhớ local.")
+                                    },
+                                    onSaveRules = { updated ->
+                                        scope.launch {
+                                            repository.saveShuffleRules(updated)
+                                            shuffleRules = updated
+                                            showMessage("Đã lưu cấu hình luật trộn bài.")
+                                        }
+                                    },
+                                    onClearCache = {
+                                        val freed = controller.clearAudioCache()
+                                        ImageMemoryCache.clear()
+                                        audioCacheBytes = controller.getAudioCacheSizeBytes()
+                                        imageCacheCount = ImageMemoryCache.count()
+                                        showMessage("Đã xóa cache (${freed / 1024} KB audio + RAM ảnh bìa).")
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showNowPlaying && playerState.currentTrack != null) {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    NowPlayingScreen(
+                        isWideScreen = isWide,
+                        state = playerState,
+                        onCollapse = { showNowPlaying = false },
+                        onTogglePlayPause = { controller.togglePlayPause() },
+                        onPrevious = { controller.previous() },
+                        onNext = { controller.next() },
+                        onSeekSeconds = { controller.seekTo(it) },
+                        onVolumeChange = { controller.setVolume(it) },
+                        onToggleSmartShuffle = { controller.toggleSmartShuffle() },
+                        onCycleRepeat = { controller.cycleRepeatMode() },
+                        onToggleLike = { controller.toggleLikeCurrentTrack() },
+                        onSaveResumePoint = { track, mmSs ->
+                            scope.launch {
+                                repository.saveResumePoint(track.playlistId, track.videoId, mmSs)
+                                refreshLocalState(track.playlistId)
+                                showMessage("Đã lưu điểm dừng '${track.title}' @ $mmSs")
+                            }
+                        },
+                        onSelectQueueIndex = { idx -> controller.playAtIndex(idx) },
+                        onMoveQueueItem = { from, to -> controller.moveQueueItem(from, to) },
+                        onRemoveQueueItem = { idx -> controller.removeQueueItem(idx) },
+                        onLoadLyrics = { force -> controller.loadLyricsForCurrentTrack(force) },
+                    )
+                }
+            }
+
+            if (showAuthDialog) {
+                WebAuthDialog(
+                    onAuthSuccess = { captured ->
+                        authStorage.saveSession(captured)
+                        session = captured
+                        showAuthDialog = false
+                        loadHomeFeed()
+                        showMessage("Đăng nhập thành công! Đã lưu cookie mã hóa local.")
+                    },
+                    onDismiss = { showAuthDialog = false },
+                )
+            }
+        }
+    }
+}

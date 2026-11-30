@@ -1,0 +1,724 @@
+package com.ytmkmp.api
+
+import com.ytmkmp.auth.AuthSession
+import io.ktor.client.HttpClient
+import io.ktor.client.request.header
+import io.ktor.client.request.parameter
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.contentType
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+
+expect fun createPlatformHttpClient(): HttpClient
+
+class InnerTubeException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+
+class InnerTubeClient(
+    private val httpClient: HttpClient = createPlatformHttpClient(),
+) {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    internal data class ContinuationRef(
+        val token: String,
+        val isCommand: Boolean,
+    )
+
+    private suspend fun postEndpoint(
+        session: AuthSession,
+        endpoint: String,
+        body: JsonObject,
+        continuation: ContinuationRef? = null,
+    ): JsonObject {
+        if (session.buildAuthorizationHeader() == null) {
+            throw InnerTubeException("Chưa có SAPISID cookie hợp lệ để tạo SAPISIDHASH.")
+        }
+        return postEndpointOptionalAuth(
+            session = session,
+            endpoint = endpoint,
+            body = body,
+            continuation = continuation,
+            context = InnerTubeJson.buildContext(),
+            userAgent = DEFAULT_USER_AGENT,
+        )
+    }
+
+    private suspend fun postEndpointOptionalAuth(
+        session: AuthSession?,
+        endpoint: String,
+        body: JsonObject,
+        continuation: ContinuationRef? = null,
+        context: JsonObject = InnerTubeJson.buildContext(),
+        userAgent: String = DEFAULT_USER_AGENT,
+    ): JsonObject {
+        val authHeader = session?.buildAuthorizationHeader()
+
+        val payload = buildJsonObject {
+            for ((k, v) in body) put(k, v)
+            if (continuation != null && !body.containsKey("continuation")) {
+                put("continuation", continuation.token)
+            }
+            put("context", context)
+        }
+
+        val response = httpClient.post("$BASE_API/$endpoint") {
+            parameter("alt", "json")
+            if (continuation != null && !continuation.isCommand) {
+                parameter("continuation", continuation.token)
+                parameter("ctoken", continuation.token)
+                parameter("type", "next")
+            }
+            contentType(ContentType.Application.Json)
+            if (session != null && authHeader != null) {
+                header(HttpHeaders.Cookie, session.toCookieHeader())
+                header(HttpHeaders.Authorization, authHeader)
+                header("X-Goog-AuthUser", session.authUser)
+            }
+            header(HttpHeaders.Origin, AuthSession.YTM_ORIGIN)
+            header("X-Origin", AuthSession.YTM_ORIGIN)
+            header(HttpHeaders.UserAgent, userAgent)
+            setBody(payload.toString())
+        }
+
+        val raw = response.bodyAsText().trimStart('\uFEFF', ' ', '\n', '\r').removePrefix(")]}'").trimStart()
+        if (raw.isBlank()) {
+            throw InnerTubeException("YouTube Music trả về phản hồi rỗng (HTTP ${response.status.value}).")
+        }
+        val parsed = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrElse { err ->
+            val hint = if (raw.trimStart().startsWith("<")) {
+                "Nhận được trang HTML (có thể cookie đã hết hạn hoặc bị redirect đăng nhập)."
+            } else {
+                "Không thể phân tích JSON từ InnerTube (${response.status.value})."
+            }
+            throw InnerTubeException(hint, err)
+        }
+        if (response.status.value >= 400) {
+            val errMsg = parsed["error"]?.objOrNull()?.get("message").strOrNull()
+                ?: "HTTP ${response.status.value}"
+            throw InnerTubeException("InnerTube API lỗi: $errMsg")
+        }
+        return parsed
+    }
+
+    suspend fun fetchLibraryPlaylists(session: AuthSession): List<RemotePlaylist> {
+        val results = mutableListOf<RemotePlaylist>()
+        val seenIds = mutableSetOf<String>()
+        val seenTokens = mutableSetOf<String>()
+
+        var continuation: ContinuationRef? = null
+        var page = 0
+        do {
+            val body = if (continuation == null) {
+                buildJsonObject { put("browseId", "FEmusic_liked_playlists") }
+            } else {
+                buildJsonObject {}
+            }
+            val root = postEndpoint(session, "browse", body, continuation)
+
+            for (renderer in root.findAllByKey("musicTwoRowItemRenderer")) {
+                val obj = renderer.objOrNull() ?: continue
+                val browseId = obj["navigationEndpoint"].objOrNull()
+                    ?.get("browseEndpoint").objOrNull()
+                    ?.get("browseId").strOrNull() ?: continue
+
+                if (!browseId.startsWith("VL")) continue
+                val playlistId = browseId.removePrefix("VL")
+                if (!seenIds.add(playlistId)) continue
+
+                val title = obj["title"].objOrNull()?.extractRunsText() ?: "Untitled Playlist"
+                val subtitle = obj["subtitle"].objOrNull()?.extractRunsText().orEmpty()
+                val countHint = Regex("""(\d+)\s+song""", RegexOption.IGNORE_CASE)
+                    .find(subtitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                val thumb = obj["thumbnailRenderer"].objOrNull()
+                    ?.findAllByKey("url")?.lastOrNull().strOrNull()
+
+                results += RemotePlaylist(
+                    id = playlistId,
+                    title = title,
+                    trackCountHint = countHint,
+                    thumbnailUrl = thumb,
+                )
+            }
+
+            val next = extractNextContinuation(root)
+            continuation = if (next != null && seenTokens.add(next.token)) next else null
+            page++
+        } while (continuation != null && page < 50)
+
+        return results
+    }
+
+    suspend fun fetchPlaylistTracks(
+        session: AuthSession,
+        playlistId: String,
+    ): Pair<String, List<RemoteTrack>> {
+        val browseId = if (playlistId.startsWith("VL") || playlistId == "LM") playlistId else "VL$playlistId"
+        val tracks = mutableListOf<RemoteTrack>()
+        val seenTrackKeys = mutableSetOf<String>()
+        val seenTokens = mutableSetOf<String>()
+        var playlistTitle = playlistId
+        var continuation: ContinuationRef? = null
+        var page = 0
+
+        do {
+            val body = if (continuation == null) {
+                buildJsonObject { put("browseId", browseId) }
+            } else {
+                buildJsonObject {}
+            }
+            val root = postEndpoint(session, "browse", body, continuation)
+
+            if (page == 0) {
+                val headerTitle = root.findAllByKey("musicResponsiveHeaderRenderer")
+                    .firstOrNull()?.objOrNull()?.get("title").objOrNull()?.extractRunsText()
+                    ?: root.findAllByKey("musicDetailHeaderRenderer")
+                        .firstOrNull()?.objOrNull()?.get("title").objOrNull()?.extractRunsText()
+                if (!headerTitle.isNullOrBlank()) {
+                    playlistTitle = headerTitle
+                }
+            }
+
+            val scopeNode: JsonObject = if (page == 0) {
+                root.findAllByKey("musicPlaylistShelfRenderer").firstOrNull()?.objOrNull()
+                    ?: root.findAllByKey("musicShelfRenderer").firstOrNull()?.objOrNull()
+                    ?: root
+            } else {
+                root.findAllByKey("musicPlaylistShelfContinuation").firstOrNull()?.objOrNull()
+                    ?: root.findAllByKey("musicShelfContinuation").firstOrNull()?.objOrNull()
+                    ?: root.findAllByKey("appendContinuationItemsAction").firstOrNull()?.objOrNull()
+                    ?: root
+            }
+
+            for (renderer in scopeNode.findAllByKey("musicResponsiveListItemRenderer")) {
+                val obj = renderer.objOrNull() ?: continue
+                val track = parseListItemTrack(obj) ?: continue
+                val dedupKey = track.setVideoId?.let { "set:$it" } ?: "vid:${track.videoId}:${tracks.size}"
+                if (seenTrackKeys.add(dedupKey)) {
+                    tracks += track
+                }
+            }
+
+            val next = extractNextContinuation(scopeNode) ?: extractNextContinuation(root)
+            continuation = if (next != null && seenTokens.add(next.token)) next else null
+            page++
+        } while (continuation != null && page < 100)
+
+        return playlistTitle to tracks
+    }
+
+    suspend fun searchSongs(
+        session: AuthSession,
+        query: String,
+        filter: SearchFilter = SearchFilter.SONGS,
+    ): List<RemoteTrack> {
+        if (query.isBlank()) return emptyList()
+        val body = buildJsonObject {
+            put("query", query.trim())
+            put("params", filter.params)
+        }
+        val root = postEndpoint(session, "search", body)
+        return root.findAllByKey("musicResponsiveListItemRenderer")
+            .mapNotNull { it.objOrNull()?.let(::parseListItemTrack) }
+            .distinctBy { it.videoId }
+    }
+
+    suspend fun createPlaylist(
+        session: AuthSession,
+        title: String,
+        description: String = "",
+        privacy: PlaylistPrivacy = PlaylistPrivacy.PRIVATE,
+        videoIds: List<String> = emptyList(),
+    ): String {
+        val initialBatch = videoIds.take(50)
+        val remainingBatch = videoIds.drop(50)
+        val body = buildJsonObject {
+            put("title", title)
+            put("description", description)
+            put("privacyStatus", privacy.apiValue)
+            if (initialBatch.isNotEmpty()) {
+                putJsonArray("videoIds") {
+                    initialBatch.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                }
+            }
+        }
+        val root = postEndpoint(session, "playlist/create", body)
+        val playlistId = root["playlistId"].strOrNull()
+            ?: throw InnerTubeException("Không nhận được playlistId khi tạo playlist mới.")
+        if (remainingBatch.isNotEmpty()) {
+            addTracksToPlaylist(session, playlistId, remainingBatch)
+        }
+        return playlistId
+    }
+
+    suspend fun addTracksToPlaylist(
+        session: AuthSession,
+        targetPlaylistId: String,
+        videoIds: List<String>,
+        batchSize: Int = 50,
+    ) {
+        if (videoIds.isEmpty()) return
+        val cleanPid = targetPlaylistId.removePrefix("VL")
+        for (chunk in videoIds.chunked(batchSize)) {
+            val body = buildJsonObject {
+                put("playlistId", cleanPid)
+                put("actions", buildJsonArray {
+                    for (vid in chunk) {
+                        addJsonObject {
+                            put("action", "ACTION_ADD_VIDEO")
+                            put("addedVideoId", vid)
+                        }
+                    }
+                })
+            }
+            postEndpoint(session, "browse/edit_playlist", body)
+        }
+    }
+
+    suspend fun removeTracksFromPlaylist(
+        session: AuthSession,
+        playlistId: String,
+        items: List<RemoveTrackItem>,
+        batchSize: Int = 50,
+    ): Int {
+        if (items.isEmpty()) return 0
+        val cleanPid = playlistId.removePrefix("VL")
+        for (chunk in items.chunked(batchSize)) {
+            val body = buildJsonObject {
+                put("playlistId", cleanPid)
+                put("actions", buildJsonArray {
+                    for (item in chunk) {
+                        addJsonObject {
+                            put("action", "ACTION_REMOVE_VIDEO")
+                            put("setVideoId", item.setVideoId)
+                            put("removedVideoId", item.videoId)
+                        }
+                    }
+                })
+            }
+            postEndpoint(session, "browse/edit_playlist", body)
+        }
+        return items.size
+    }
+
+    suspend fun deletePlaylist(
+        session: AuthSession,
+        playlistId: String,
+    ) {
+        val cleanPid = playlistId.removePrefix("VL")
+        val body = buildJsonObject {
+            put("playlistId", cleanPid)
+        }
+        postEndpoint(session, "playlist/delete", body)
+    }
+
+    suspend fun reorderPlaylistBatch(
+        session: AuthSession,
+        playlistId: String,
+        moves: List<PlaylistMoveOp>,
+        batchSize: Int = 50,
+    ): Int {
+        if (moves.isEmpty()) return 0
+        val cleanPid = playlistId.removePrefix("VL")
+
+        for (chunk in moves.chunked(batchSize)) {
+            val body = buildJsonObject {
+                put("playlistId", cleanPid)
+                put("actions", buildJsonArray {
+                    for (op in chunk) {
+                        addJsonObject {
+                            put("action", "ACTION_MOVE_VIDEO_BEFORE")
+                            when (op) {
+                                is PlaylistMoveOp.MoveBefore -> {
+                                    put("setVideoId", op.setVideoId)
+                                    put("movedSetVideoIdSuccessor", op.successorSetVideoId)
+                                }
+                                is PlaylistMoveOp.MoveToEnd -> {
+                                    put("setVideoId", op.setVideoId)
+                                }
+                            }
+                        }
+                    }
+                })
+            }
+            postEndpoint(session, "browse/edit_playlist", body)
+        }
+        return moves.size
+    }
+
+    suspend fun fetchPlaybackStream(
+        session: AuthSession?,
+        videoId: String,
+        preferMp4Audio: Boolean = false,
+    ): PlaybackInfo {
+        val body = buildJsonObject {
+            put("videoId", videoId)
+            put("contentCheckOk", true)
+            put("racyCheckOk", true)
+        }
+
+        // Try ANDROID_MUSIC first (direct unthrottled audio URLs), fall back to WEB_REMIX
+        val attempts = listOf(
+            InnerTubeJson.buildAndroidMusicContext() to ANDROID_MUSIC_USER_AGENT,
+            InnerTubeJson.buildContext() to DEFAULT_USER_AGENT,
+        )
+
+        var lastInfo: PlaybackInfo? = null
+        for ((ctx, ua) in attempts) {
+            val root = runCatching {
+                postEndpointOptionalAuth(
+                    session = session,
+                    endpoint = "player",
+                    body = body,
+                    context = ctx,
+                    userAgent = ua,
+                )
+            }.getOrNull() ?: continue
+
+            val details = root["videoDetails"].objOrNull()
+            val title = details?.get("title").strOrNull() ?: videoId
+            val author = details?.get("author").strOrNull() ?: "Unknown Artist"
+            val lengthSec = details?.get("lengthSeconds").strOrNull()?.toIntOrNull() ?: 0
+            val thumb = details?.get("thumbnail").objOrNull()
+                ?.findAllByKey("url")?.lastOrNull().strOrNull()
+                ?.let { if (it.startsWith("//")) "https:$it" else it }
+
+            val adaptive = root["streamingData"].objOrNull()
+                ?.get("adaptiveFormats").arrOrNull()
+                ?.mapNotNull { it.objOrNull() }
+                .orEmpty()
+            val fallbackFormats = root["streamingData"].objOrNull()
+                ?.get("formats").arrOrNull()
+                ?.mapNotNull { it.objOrNull() }
+                .orEmpty()
+
+            val audioOnly = adaptive.filter {
+                val mime = it["mimeType"].strOrNull().orEmpty()
+                mime.startsWith("audio/") && !mime.contains("video")
+            }
+            val candidatePool = audioOnly.ifEmpty {
+                fallbackFormats.filter { it["mimeType"].strOrNull()?.startsWith("audio/") == true }
+            }
+
+            val chosen = if (preferMp4Audio) {
+                candidatePool
+                    .filter { it["mimeType"].strOrNull()?.contains("audio/mp4") == true }
+                    .maxByOrNull { it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0 }
+                    ?: candidatePool.maxByOrNull { it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0 }
+            } else {
+                candidatePool.maxByOrNull { it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0 }
+            }
+
+            val directUrl = chosen?.get("url").strOrNull()
+            val cipher = chosen?.get("signatureCipher").strOrNull() ?: chosen?.get("cipher").strOrNull()
+            val resolvedUrl = StreamCipherResolver.resolveStreamUrl(httpClient, directUrl, cipher)
+            val mimeType = chosen?.get("mimeType").strOrNull()
+            val bitrate = chosen?.get("bitrate")?.jsonPrimitive?.intOrNull ?: 0
+
+            val info = PlaybackInfo(
+                videoId = videoId,
+                title = title,
+                artistName = author,
+                streamUrl = resolvedUrl,
+                mimeType = mimeType,
+                bitrate = bitrate,
+                durationSeconds = lengthSec,
+                thumbnailUrl = thumb,
+            )
+            if (!resolvedUrl.isNullOrBlank()) {
+                return info
+            }
+            lastInfo = info
+        }
+
+        return lastInfo ?: PlaybackInfo(
+            videoId = videoId,
+            title = videoId,
+            artistName = "Unknown Artist",
+            streamUrl = null,
+            durationSeconds = 0,
+        )
+    }
+
+    suspend fun searchCatalog(
+        session: AuthSession?,
+        query: String,
+        filter: SearchFilter = SearchFilter.SONGS,
+    ): SearchResponse {
+        if (query.isBlank()) return SearchResponse()
+        val body = buildJsonObject {
+            put("query", query.trim())
+            put("params", filter.params)
+        }
+        val root = postEndpointOptionalAuth(session, "search", body)
+        return when (filter) {
+            SearchFilter.SONGS, SearchFilter.VIDEOS -> {
+                val tracks = root.findAllByKey("musicResponsiveListItemRenderer")
+                    .mapNotNull { it.objOrNull()?.let(::parseListItemTrack) }
+                    .distinctBy { it.videoId }
+                SearchResponse(tracks = tracks)
+            }
+            SearchFilter.ARTISTS, SearchFilter.ALBUMS -> {
+                val items = root.findAllByKey("musicResponsiveListItemRenderer")
+                    .mapNotNull { it.objOrNull()?.let { obj -> parseBrowseItem(obj, filter) } }
+                    .distinctBy { it.browseId }
+                SearchResponse(browseItems = items)
+            }
+        }
+    }
+
+    suspend fun fetchBrowseTracks(
+        session: AuthSession?,
+        browseId: String,
+    ): Pair<String, List<RemoteTrack>> {
+        val tracks = mutableListOf<RemoteTrack>()
+        val seenIds = mutableSetOf<String>()
+        val seenTokens = mutableSetOf<String>()
+        var headerTitle = browseId
+        var continuation: ContinuationRef? = null
+        var page = 0
+
+        do {
+            val body = if (continuation == null) {
+                buildJsonObject { put("browseId", browseId) }
+            } else {
+                buildJsonObject {}
+            }
+            val root = postEndpointOptionalAuth(session, "browse", body, continuation)
+            if (page == 0) {
+                headerTitle = root.findAllByKey("musicResponsiveHeaderRenderer")
+                    .firstOrNull()?.objOrNull()?.get("title").objOrNull()?.extractRunsText()
+                    ?: root.findAllByKey("musicDetailHeaderRenderer")
+                        .firstOrNull()?.objOrNull()?.get("title").objOrNull()?.extractRunsText()
+                    ?: root.findAllByKey("musicImmersiveHeaderRenderer")
+                        .firstOrNull()?.objOrNull()?.get("title").objOrNull()?.extractRunsText()
+                    ?: browseId
+            }
+            for (renderer in root.findAllByKey("musicResponsiveListItemRenderer")) {
+                val track = renderer.objOrNull()?.let(::parseListItemTrack) ?: continue
+                if (seenIds.add(track.videoId)) {
+                    tracks += track
+                }
+            }
+            val next = extractNextContinuation(root)
+            continuation = if (next != null && seenTokens.add(next.token)) next else null
+            page++
+        } while (continuation != null && page < 50)
+
+        return headerTitle to tracks
+    }
+
+    suspend fun fetchHomeRecommendations(session: AuthSession?): List<RemoteTrack> {
+        val body = buildJsonObject { put("browseId", "FEmusic_home") }
+        val root = postEndpointOptionalAuth(session, "browse", body)
+        val out = mutableListOf<RemoteTrack>()
+        val seen = mutableSetOf<String>()
+
+        for (renderer in root.findAllByKey("musicResponsiveListItemRenderer")) {
+            val t = renderer.objOrNull()?.let(::parseListItemTrack) ?: continue
+            if (seen.add(t.videoId)) out += t
+        }
+        for (renderer in root.findAllByKey("musicTwoRowItemRenderer")) {
+            val obj = renderer.objOrNull() ?: continue
+            val vid = obj["navigationEndpoint"].objOrNull()
+                ?.get("watchEndpoint").objOrNull()
+                ?.get("videoId").strOrNull() ?: continue
+            if (!seen.add(vid)) continue
+            val title = obj["title"].objOrNull()?.extractRunsText() ?: continue
+            val subtitle = obj["subtitle"].objOrNull()?.extractRunsText() ?: "YouTube Music"
+            val thumb = obj["thumbnailRenderer"].objOrNull()
+                ?.findAllByKey("url")?.lastOrNull().strOrNull()
+                ?.let { if (it.startsWith("//")) "https:$it" else it }
+            out += RemoteTrack(
+                videoId = vid,
+                title = title,
+                artistName = subtitle,
+                duration = "3:30",
+                durationSeconds = 210,
+                thumbnailUrl = thumb,
+            )
+        }
+        return out.take(20)
+    }
+
+    suspend fun fetchLyrics(session: AuthSession?, videoId: String): LyricsResult {
+        val nextBody = buildJsonObject { put("videoId", videoId) }
+        val nextRoot = postEndpointOptionalAuth(session, "next", nextBody)
+        val lyricsBrowseId = nextRoot.findAllByKey("tabRenderer")
+            .mapNotNull { it.objOrNull() }
+            .firstOrNull { tab ->
+                val title = tab["title"].strOrNull().orEmpty()
+                val bid = tab["endpoint"].objOrNull()?.get("browseEndpoint").objOrNull()?.get("browseId").strOrNull().orEmpty()
+                title.equals("Lyrics", ignoreCase = true) || bid.startsWith("MPLYt")
+            }
+            ?.get("endpoint").objOrNull()
+            ?.get("browseEndpoint").objOrNull()
+            ?.get("browseId").strOrNull()
+            ?: return LyricsResult(lyrics = null)
+
+        val browseRoot = postEndpointOptionalAuth(
+            session = session,
+            endpoint = "browse",
+            body = buildJsonObject { put("browseId", lyricsBrowseId) },
+        )
+        val shelf = browseRoot.findAllByKey("musicDescriptionShelfRenderer")
+            .firstOrNull()?.objOrNull()
+        val descriptionText = shelf?.get("description").objOrNull()?.extractRunsText()
+        val footerText = shelf?.get("footer").objOrNull()?.extractRunsText()
+        if (!descriptionText.isNullOrBlank()) {
+            return LyricsResult(lyrics = descriptionText, source = footerText)
+        }
+
+        val timedLines = browseRoot.findAllByKey("timedLyricsData")
+            .flatMap { it.arrOrNull().orEmpty() }
+            .mapNotNull { it.objOrNull()?.get("lyricLine").strOrNull() }
+            .joinToString("\n")
+            .ifBlank { null }
+
+        return LyricsResult(lyrics = timedLines, source = footerText)
+    }
+
+    suspend fun setLikeStatus(
+        session: AuthSession,
+        videoId: String,
+        liked: Boolean,
+    ) {
+        val endpoint = if (liked) "like/like" else "like/removelike"
+        val body = buildJsonObject {
+            put("target", buildJsonObject {
+                put("videoId", videoId)
+            })
+        }
+        postEndpoint(session, endpoint, body)
+    }
+
+    private fun parseBrowseItem(obj: JsonObject, filter: SearchFilter): RemoteBrowseItem? {
+        val browseId = obj["navigationEndpoint"].objOrNull()
+            ?.get("browseEndpoint").objOrNull()
+            ?.get("browseId").strOrNull()
+            ?: obj.findAllByKey("browseEndpoint").firstOrNull()?.objOrNull()?.get("browseId").strOrNull()
+            ?: return null
+        val flexCols = obj["flexColumns"].arrOrNull().orEmpty()
+        val title = flexCols.getOrNull(0)?.objOrNull()
+            ?.get("musicResponsiveListItemFlexColumnRenderer").objOrNull()
+            ?.get("text").objOrNull()?.extractRunsText() ?: return null
+        val subtitle = flexCols.getOrNull(1)?.objOrNull()
+            ?.get("musicResponsiveListItemFlexColumnRenderer").objOrNull()
+            ?.get("text").objOrNull()?.extractRunsText().orEmpty()
+        val thumb = obj["thumbnail"].objOrNull()
+            ?.findAllByKey("url")?.lastOrNull().strOrNull()
+            ?.let { if (it.startsWith("//")) "https:$it" else it }
+        return RemoteBrowseItem(
+            browseId = browseId,
+            title = title,
+            subtitle = subtitle,
+            thumbnailUrl = thumb,
+            kind = if (filter == SearchFilter.ARTISTS) "ARTIST" else "ALBUM",
+        )
+    }
+
+    private fun parseListItemTrack(obj: JsonObject): RemoteTrack? {
+        val playlistItemData = obj["playlistItemData"].objOrNull()
+        val videoId = playlistItemData?.get("videoId").strOrNull()
+            ?: obj.findAllByKey("watchEndpoint").firstOrNull()
+                ?.objOrNull()?.get("videoId").strOrNull()
+            ?: return null
+
+        val setVideoId = playlistItemData?.get("playlistSetVideoId").strOrNull()
+            ?: obj["menu"].objOrNull()?.findAllByKey("setVideoId")?.firstOrNull().strOrNull()
+        val flexCols = obj["flexColumns"].arrOrNull().orEmpty()
+        val title = flexCols.getOrNull(0)?.objOrNull()
+            ?.get("musicResponsiveListItemFlexColumnRenderer").objOrNull()
+            ?.get("text").objOrNull()?.extractRunsText() ?: "Unknown Track"
+
+        val artistRuns = flexCols.getOrNull(1)?.objOrNull()
+            ?.get("musicResponsiveListItemFlexColumnRenderer").objOrNull()
+            ?.get("text").objOrNull()?.get("runs")?.jsonArray
+        val artistNames = artistRuns?.mapNotNull { run ->
+            val r = run.objOrNull() ?: return@mapNotNull null
+            val text = r["text"].strOrNull()?.trim() ?: return@mapNotNull null
+            if (text == "•" || text == "&" || text == ",") return@mapNotNull null
+            if (r.containsKey("navigationEndpoint")) text else null
+        }.orEmpty()
+        val artistName = artistNames.joinToString(", ").ifBlank {
+            artistRuns?.firstOrNull()?.objOrNull()?.get("text").strOrNull() ?: "Unknown Artist"
+        }
+
+        val fixedCols = obj["fixedColumns"].arrOrNull().orEmpty()
+        val duration = fixedCols.getOrNull(0)?.objOrNull()
+            ?.get("musicResponsiveListItemFixedColumnRenderer").objOrNull()
+            ?.get("text").objOrNull()?.extractRunsText()
+            ?: flexCols.getOrNull(1)?.objOrNull()
+                ?.findAllByKey("text")
+                ?.mapNotNull { it.strOrNull() }
+                ?.lastOrNull { it.contains(":") }
+            ?: "--:--"
+
+        val rawThumb = obj["thumbnail"].objOrNull()
+            ?.findAllByKey("url")?.lastOrNull().strOrNull()
+        val thumb = rawThumb?.let { if (it.startsWith("//")) "https:$it" else it }
+
+        return RemoteTrack(
+            videoId = videoId,
+            setVideoId = setVideoId,
+            title = title,
+            artistName = artistName,
+            duration = duration,
+            durationSeconds = InnerTubeJson.parseDurationSeconds(duration),
+            thumbnailUrl = thumb,
+        )
+    }
+
+    internal companion object {
+        const val BASE_API = "https://music.youtube.com/youtubei/v1"
+        const val DEFAULT_USER_AGENT =
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        const val ANDROID_MUSIC_USER_AGENT =
+            "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14) gzip"
+
+        /**
+         * Extracts the next-page continuation token from both legacy `nextContinuationData`
+         * and modern `continuationItemRenderer` (`continuationCommand.token`) structures.
+         */
+        internal fun extractNextContinuation(node: JsonObject): ContinuationRef? {
+            val legacy = node.findAllByKey("nextContinuationData")
+                .firstOrNull()?.objOrNull()?.get("continuation").strOrNull()
+            if (!legacy.isNullOrBlank()) {
+                return ContinuationRef(token = legacy, isCommand = false)
+            }
+
+            for (item in node.findAllByKey("continuationItemRenderer")) {
+                val obj = item.objOrNull() ?: continue
+                val directToken = obj["continuationEndpoint"].objOrNull()
+                    ?.get("continuationCommand").objOrNull()
+                    ?.get("token").strOrNull()
+                if (!directToken.isNullOrBlank()) {
+                    return ContinuationRef(token = directToken, isCommand = true)
+                }
+                val buttonToken = obj.findAllByKey("continuationCommand")
+                    .firstOrNull()?.objOrNull()?.get("token").strOrNull()
+                if (!buttonToken.isNullOrBlank()) {
+                    return ContinuationRef(token = buttonToken, isCommand = true)
+                }
+            }
+
+            val cmdToken = node.findAllByKey("continuationCommand")
+                .firstOrNull()?.objOrNull()?.get("token").strOrNull()
+            if (!cmdToken.isNullOrBlank()) {
+                return ContinuationRef(token = cmdToken, isCommand = true)
+            }
+            return null
+        }
+    }
+}
