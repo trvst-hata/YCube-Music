@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="BrowserCookieDecryptTest[desktop]" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-11-30T16:24:27.185Z" hostname="fedora" time="0.053">
-  <properties/>
-  <testcase name="decryptsChromiumV11WithDb24HostDigest[desktop]" classname="com.ytmkmp.BrowserCookieDecryptTest" time="0.048"/>
-  <testcase name="decryptsChromiumV10WithoutDigest[desktop]" classname="com.ytmkmp.BrowserCookieDecryptTest" time="0.001"/>
-  <system-out><![CDATA[]]></system-out>
-  <system-err><![CDATA[]]></system-err>
-</testsuite>

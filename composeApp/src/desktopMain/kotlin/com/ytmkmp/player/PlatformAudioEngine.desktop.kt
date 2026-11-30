@@ -271,8 +271,8 @@ private class LocalAudioStreamProxy(
             val conn = (URL(entry.remoteUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = exchange.requestMethod
                 instanceFollowRedirects = true
-                connectTimeout = 15_000
-                readTimeout = 30_000
+                connectTimeout = 8_000
+                readTimeout = 20_000
                 setRequestProperty(
                     "User-Agent",
                     "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14) gzip",
@@ -311,7 +311,7 @@ private class LocalAudioStreamProxy(
 
             conn.inputStream.use { input ->
                 exchange.responseBody.use { output ->
-                    val buf = ByteArray(16 * 1024)
+                    val buf = ByteArray(32 * 1024)
                     while (true) {
                         val read = input.read(buf)
                         if (read <= 0) break

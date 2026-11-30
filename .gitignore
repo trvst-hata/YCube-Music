@@ -1,0 +1,19 @@
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+build/
+composeApp/build/
+local.properties
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+
+# Personal auth / local databases / caches
+*.db
+*.sqlite
+*.enc
+browser.json
+session.enc
+key.bin

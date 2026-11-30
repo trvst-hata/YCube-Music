@@ -1,8 +1,13 @@
 package com.ytmkmp
 
+import com.ytmkmp.api.PlaybackInfo
 import com.ytmkmp.api.StreamCipherResolver
+import com.ytmkmp.player.CachedStreamEntry
+import com.ytmkmp.player.extractStreamExpirySeconds
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class StreamCipherResolverTest {
     @Test
@@ -36,5 +41,19 @@ class StreamCipherResolverTest {
         """.trimIndent()
         // "abcd" -> swap(0,2)="cbad" -> splice(0,1)="bad" -> reverse="dab"
         assertEquals("dab", StreamCipherResolver.decipherSignatureWithJs("abcd", syntheticJs))
+    }
+
+    @Test
+    fun streamCacheRespectsExpireQueryParam() {
+        val url = "https://rr1---sn.googlevideo.com/videoplayback?expire=1700010000&itag=140"
+        val exp = extractStreamExpirySeconds(url, fallbackNowSeconds = 1700000000L)
+        assertEquals(1700010000L, exp)
+
+        val entry = CachedStreamEntry(
+            info = PlaybackInfo("vid", "Title", "Artist", url),
+            expiresAtSeconds = exp,
+        )
+        assertTrue(entry.isValid(nowSeconds = 1700005000L))
+        assertFalse(entry.isValid(nowSeconds = 1700009800L)) // within 5-minute safety margin
     }
 }

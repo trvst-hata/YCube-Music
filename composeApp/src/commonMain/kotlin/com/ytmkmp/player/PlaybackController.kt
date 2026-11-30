@@ -1,19 +1,39 @@
 package com.ytmkmp.player
 
+import com.ytmkmp.api.PlaybackInfo
+import com.ytmkmp.api.StreamCipherResolver
 import com.ytmkmp.auth.AuthSession
+import com.ytmkmp.auth.currentUnixSeconds
 import com.ytmkmp.data.PlaylistRepository
 import com.ytmkmp.db.TrackEntity
 import com.ytmkmp.shuffle.ShuffleEngine
 import com.ytmkmp.shuffle.ShuffleRuleConfig
 import com.ytmkmp.shuffle.ShuffleTrackCandidate
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+internal data class CachedStreamEntry(
+    val info: PlaybackInfo,
+    val expiresAtSeconds: Long,
+) {
+    fun isValid(nowSeconds: Long = currentUnixSeconds()): Boolean =
+        !info.streamUrl.isNullOrBlank() && nowSeconds + 300L < expiresAtSeconds
+}
+
+internal fun extractStreamExpirySeconds(streamUrl: String?, fallbackNowSeconds: Long = currentUnixSeconds()): Long {
+    if (streamUrl.isNullOrBlank()) return fallbackNowSeconds + 3600L
+    val query = streamUrl.substringAfter('?', "")
+    val exp = StreamCipherResolver.parseQueryParams(query)["expire"]?.toLongOrNull()
+    return exp ?: (fallbackNowSeconds + 3600L)
+}
 
 /**
  * Coordinates the playback queue, InnerTube audio stream extraction,
@@ -32,9 +52,13 @@ class PlaybackController(
     private var activeSession: AuthSession? = null
     private var activeShuffleRules: ShuffleRuleConfig = ShuffleRuleConfig()
     private var playJob: Job? = null
+    private var prefetchJob: Job? = null
     private var demoTimerJob: Job? = null
     private var lyricsJob: Job? = null
     private var seqCounter = 0L
+
+    private val streamCache = LinkedHashMap<String, CachedStreamEntry>(64, 0.75f, true)
+    private val inFlightFetches = mutableMapOf<String, Deferred<PlaybackInfo>>()
 
     init {
         engine.onTrackEnded = {
@@ -88,6 +112,9 @@ class PlaybackController(
     }
 
     fun updateSession(session: AuthSession?) {
+        if (activeSession?.toCookieHeader() != session?.toCookieHeader()) {
+            streamCache.clear()
+        }
         activeSession = session
     }
 
@@ -173,13 +200,7 @@ class PlaybackController(
         }
 
         playJob = scope.launch {
-            val result = runCatching {
-                repository.fetchPlaybackInfo(
-                    session = activeSession,
-                    videoId = track.videoId,
-                    preferMp4Audio = preferMp4AudioForPlatform,
-                )
-            }
+            val result = runCatching { resolvePlaybackInfoCached(track.videoId) }
             result.onSuccess { info ->
                 val resolvedUrl = info.streamUrl
                 val updatedTrack = track.copy(
@@ -216,6 +237,7 @@ class PlaybackController(
                         startPositionSeconds = startPositionSeconds,
                         headers = headers,
                     )
+                    prefetchUpcomingTrack(index)
                 } else {
                     _state.update {
                         it.copy(
@@ -237,6 +259,62 @@ class PlaybackController(
                     )
                 }
             }
+        }
+    }
+
+    private suspend fun resolvePlaybackInfoCached(videoId: String): PlaybackInfo {
+        streamCache[videoId]?.let { cached ->
+            if (cached.isValid()) return cached.info
+            streamCache.remove(videoId)
+        }
+
+        val existing = inFlightFetches[videoId]
+        if (existing != null) {
+            return existing.await()
+        }
+
+        val deferred = scope.async {
+            repository.fetchPlaybackInfo(
+                session = activeSession,
+                videoId = videoId,
+                preferMp4Audio = preferMp4AudioForPlatform,
+            )
+        }
+        inFlightFetches[videoId] = deferred
+        return try {
+            val info = deferred.await()
+            if (!info.streamUrl.isNullOrBlank()) {
+                if (streamCache.size > 120) {
+                    val oldest = streamCache.keys.firstOrNull()
+                    if (oldest != null) streamCache.remove(oldest)
+                }
+                streamCache[videoId] = CachedStreamEntry(
+                    info = info,
+                    expiresAtSeconds = extractStreamExpirySeconds(info.streamUrl),
+                )
+            }
+            info
+        } finally {
+            inFlightFetches.remove(videoId)
+        }
+    }
+
+    private fun prefetchUpcomingTrack(currentIndex: Int) {
+        val cur = _state.value
+        if (cur.queue.size <= 1) return
+        val nextIdx = when {
+            currentIndex + 1 < cur.queue.size -> currentIndex + 1
+            cur.repeatMode == RepeatMode.ALL -> 0
+            else -> return
+        }
+        val nextTrack = cur.queue.getOrNull(nextIdx) ?: return
+        if (nextTrack.isDemoTrack) return
+        if (streamCache[nextTrack.videoId]?.isValid() == true) return
+
+        prefetchJob?.cancel()
+        prefetchJob = scope.launch {
+            delay(350L)
+            runCatching { resolvePlaybackInfoCached(nextTrack.videoId) }
         }
     }
 
@@ -460,6 +538,7 @@ class PlaybackController(
 
     fun release() {
         playJob?.cancel()
+        prefetchJob?.cancel()
         demoTimerJob?.cancel()
         lyricsJob?.cancel()
         engine.release()
