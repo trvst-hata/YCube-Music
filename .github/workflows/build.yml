@@ -21,6 +21,32 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Build Linux AppImage & DEB
         run: chmod +x gradlew && ./gradlew :composeApp:packageAppImage :composeApp:packageDeb --stacktrace
+      - name: Package single-file Linux AppImage
+        run: |
+          APP_DIR="composeApp/build/AppDir"
+          rm -rf "$APP_DIR"
+          mkdir -p "$APP_DIR/usr"
+          cp -a composeApp/build/compose/binaries/main/app/YCubeMusic/* "$APP_DIR/usr/"
+          cp "$APP_DIR/usr/lib/YCubeMusic.png" "$APP_DIR/ycube-music.png"
+          cat > "$APP_DIR/ycube-music.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=YCube Music
+          Exec=YCubeMusic
+          Icon=ycube-music
+          Categories=AudioVideo;Audio;Music;
+          Terminal=false
+          EOF
+          cat > "$APP_DIR/AppRun" <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/YCubeMusic" "$@"
+          EOF
+          chmod +x "$APP_DIR/AppRun"
+          curl -fsSL -o /tmp/appimagetool.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool.AppImage
+          mkdir -p composeApp/build/compose/binaries/main/appimage
+          ARCH=x86_64 /tmp/appimagetool.AppImage --appimage-extract-and-run "$APP_DIR" composeApp/build/compose/binaries/main/appimage/YCubeMusic-1.0.0-x86_64.AppImage
       - name: Upload Linux installers
         uses: actions/upload-artifact@v4
         with:
