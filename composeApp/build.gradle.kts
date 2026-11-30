@@ -143,22 +143,22 @@ compose.desktop {
                 TargetFormat.AppImage,
                 TargetFormat.Deb,
             )
-            packageName = "YtmSmartPlayer"
+            packageName = "YCubeMusic"
             packageVersion = "1.0.0"
-            description = "Standalone YouTube Music Smart Playlist & Shuffle Player"
-            vendor = "YtmKmp"
+            description = "YCube Music — Standalone YouTube Music Smart Playlist & Player"
+            vendor = "YCube"
 
             modules("java.sql", "java.naming", "jdk.jsobject", "jdk.xml.dom", "jdk.unsupported", "jdk.httpserver")
 
             windows {
-                menuGroup = "YtmSmartPlayer"
+                menuGroup = "YCube Music"
                 upgradeUuid = "8f4b2c19-9e77-41b0-a552-6a1f9c4e1201"
                 perUserInstall = true
             }
 
             linux {
-                packageName = "ytm-smart-player"
-                debMaintainer = "ytm-kmp@local"
+                packageName = "ycube-music"
+                debMaintainer = "ycube-music@local"
             }
         }
     }

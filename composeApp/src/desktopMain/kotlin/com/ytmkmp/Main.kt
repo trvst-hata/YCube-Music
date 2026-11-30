@@ -60,7 +60,7 @@ fun main() {
                 trayController.uninstall()
                 exitApplication()
             },
-            title = "YTM Smart Player — Standalone KMP",
+            title = "YCube Music",
             state = rememberWindowState(width = 1240.dp, height = 800.dp),
             onPreviewKeyEvent = { event ->
                 if (event.type == KeyEventType.KeyDown) {

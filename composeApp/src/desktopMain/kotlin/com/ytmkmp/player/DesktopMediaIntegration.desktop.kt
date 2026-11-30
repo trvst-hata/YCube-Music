@@ -30,7 +30,7 @@ class DesktopTrayController(
             val tray = SystemTray.getSystemTray()
             val popup = PopupMenu()
 
-            val trackItem = MenuItem("YTM Smart Player").apply { isEnabled = false }
+            val trackItem = MenuItem("YCube Music").apply { isEnabled = false }
             val toggleItem = MenuItem("Phát / Tạm dừng").apply { addActionListener { onPlayPause() } }
             val nextItem = MenuItem("Bài tiếp theo").apply { addActionListener { onNext() } }
             val prevItem = MenuItem("Bài trước").apply { addActionListener { onPrevious() } }
@@ -46,7 +46,7 @@ class DesktopTrayController(
             popup.add(showItem)
             popup.add(exitItem)
 
-            val icon = TrayIcon(createTrayGlyph(), "YTM Smart Player", popup).apply {
+            val icon = TrayIcon(createTrayGlyph(), "YCube Music", popup).apply {
                 isImageAutoSize = true
                 addActionListener { onShowWindow() }
             }
@@ -63,7 +63,7 @@ class DesktopTrayController(
             val summary = if (trackTitle != null) {
                 "$trackTitle — ${artist.orEmpty()}"
             } else {
-                "YTM Smart Player"
+                "YCube Music"
             }
             icon.toolTip = summary
             trackLabelItem?.label = summary.take(48)
