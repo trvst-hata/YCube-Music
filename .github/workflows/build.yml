@@ -26,8 +26,8 @@ jobs:
         with:
           name: linux-installers
           path: |
-            composeApp/build/compose/binaries/main/appimage/*.AppImage
-            composeApp/build/compose/binaries/main/deb/*.deb
+            composeApp/build/compose/binaries/**/*.AppImage
+            composeApp/build/compose/binaries/**/*.deb
           if-no-files-found: error
 
   build-android:
@@ -45,7 +45,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: composeApp/build/outputs/apk/debug/*.apk
+          path: composeApp/build/outputs/apk/**/*.apk
           if-no-files-found: error
 
   build-windows:
@@ -64,8 +64,8 @@ jobs:
         with:
           name: windows-installers
           path: |
-            composeApp/build/compose/binaries/main/exe/*.exe
-            composeApp/build/compose/binaries/main/msi/*.msi
+            composeApp/build/compose/binaries/**/*.exe
+            composeApp/build/compose/binaries/**/*.msi
           if-no-files-found: error
 
   release:
@@ -78,15 +78,18 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
+      - name: List downloaded release assets
+        run: find release-assets -type f | sort
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           name: YCube Music ${{ github.ref_name }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
-            release-assets/*.apk
-            release-assets/*.exe
-            release-assets/*.msi
-            release-assets/*.AppImage
-            release-assets/*.deb
+            release-assets/**/*.apk
+            release-assets/**/*.exe
+            release-assets/**/*.msi
+            release-assets/**/*.AppImage
+            release-assets/**/*.deb
