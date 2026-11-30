@@ -7,7 +7,7 @@
 --java-options
 "'-Dcompose.application.resources.dir=$APPDIR/resources'"
 --main-jar
-"composeApp-desktop-f490237f38111930de5a50b730840da.jar"
+"composeApp-desktop-a5f5dbfff634925cdd121bb783724c4.jar"
 --main-class
 "com.ytmkmp.MainKt"
 --icon
@@ -27,10 +27,10 @@
 --dest
 "/home/buianhtai/playlist/ytm-kmp/composeApp/build/compose/binaries/main/app"
 --name
-"YtmSmartPlayer"
+"YCubeMusic"
 --description
-"Standalone YouTube Music Smart Playlist & Shuffle Player"
+"YCube Music — Standalone YouTube Music Smart Playlist & Player"
 --app-version
 "1.0.0"
 --vendor
-"YtmKmp"
+"YCube"
