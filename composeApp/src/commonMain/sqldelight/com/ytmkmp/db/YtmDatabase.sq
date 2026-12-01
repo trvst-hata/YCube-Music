@@ -157,7 +157,7 @@ SELECT * FROM PlaybackProgress;
 
 -- Search History
 selectRecentSearchQueries:
-SELECT query FROM SearchHistoryEntity ORDER BY searchedAt DESC LIMIT ?;
+SELECT query FROM SearchHistoryEntity ORDER BY searchedAt DESC, rowid DESC LIMIT ?;
 
 upsertSearchQuery:
 INSERT INTO SearchHistoryEntity(query, searchedAt)

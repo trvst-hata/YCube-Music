@@ -109,6 +109,7 @@ class PlaylistRepositoryTest {
     fun searchHistoryUpsertAndDeleteWorkOnSqlite() = runBlocking {
         val repo = createInMemoryRepo()
         repo.saveSearchQuery("lofi chill")
+        kotlinx.coroutines.delay(5L)
         repo.saveSearchQuery("sơn tùng")
         val list1 = repo.getRecentSearchQueries()
         assertEquals(listOf("sơn tùng", "lofi chill"), list1)
