@@ -3,6 +3,8 @@ package com.ytmkmp.ui
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,6 +40,7 @@ import com.ytmkmp.auth.AuthSession
 import com.ytmkmp.db.PlayHistoryEntity
 import com.ytmkmp.shuffle.ShuffleRuleConfig
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     session: AuthSession?,
@@ -101,14 +104,17 @@ fun SettingsScreen(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Button(onClick = onOpenAuth) {
-                            Text(if (session != null) "Đăng nhập lại / Đổi tài khoản" else "Đăng nhập Google")
+                            Text(if (session != null) "Đăng nhập lại / Đổi tài khoản" else "Đăng nhập Google", maxLines = 1)
                         }
                         if (session != null) {
                             OutlinedButton(onClick = onLogout) {
                                 Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
-                                Text("Đăng xuất")
+                                Text("Đăng xuất", maxLines = 1)
                             }
                         }
                     }

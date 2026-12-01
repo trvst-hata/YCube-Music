@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -60,6 +62,7 @@ import com.ytmkmp.api.SearchFilter
 import com.ytmkmp.api.SearchResponse
 import com.ytmkmp.data.PlaylistStats
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     response: SearchResponse,
@@ -283,9 +286,9 @@ fun SearchScreen(
         if (selectedList.isNotEmpty()) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             Surface(color = MaterialTheme.colorScheme.surface) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     Text(
@@ -293,15 +296,15 @@ fun SearchScreen(
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.align(Alignment.CenterVertically),
                     )
                     OutlinedButton(onClick = { showReviewDialog = true }) {
                         Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
-                        Text("Xem lại")
+                        Text("Xem lại", maxLines = 1)
                     }
                     Button(onClick = onOpenCreatePlaylistWithSelected) {
                         Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
-                        Text("Tạo Playlist Mới")
+                        Text("Tạo Playlist Mới", maxLines = 1)
                     }
                 }
             }

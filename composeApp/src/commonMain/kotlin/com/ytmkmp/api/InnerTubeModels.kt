@@ -89,7 +89,7 @@ enum class SearchFilter(val params: String, val label: String) {
     ALL("", "Tất cả"),
     SONGS("EgWKAQIIAWoKEAMQBBAJEAoQBQ==", "Bài hát"),
     VIDEOS("EgWKAQIQAWoKEAMQBBAJEAoQBQ==", "Video YouTube"),
-    PLAYLIST("EgeKAQQoAEABagwQDhAKEAkQAxAEEAU=", "Playlist"),
+    PLAYLIST("EgeKAQQoAEAB", "Playlist"),
 }
 
 data class RemoveTrackItem(

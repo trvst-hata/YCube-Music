@@ -192,4 +192,29 @@ class FeatureParsersTest {
         assertEquals("Classic Rock Hits", legacyPl.title)
         assertTrue(legacyPl.subtitle.contains("250 videos"))
     }
+
+    @Test
+    fun detectsPlaylistUrlVsKeywordAndUsesPlaylistSearchParams() {
+        assertEquals("EgeKAQQoAEAB", SearchFilter.PLAYLIST.params)
+
+        // Keywords must NOT be mistaken for playlist IDs
+        assertNull(InnerTubeClient.detectPlaylistIdStrict("lofi"))
+        assertNull(InnerTubeClient.detectPlaylistIdStrict("nhac tre chill"))
+        assertNull(InnerTubeClient.detectPlaylistIdStrict("https://music.youtube.com/watch?v=dQw4w9WgXcQ"))
+
+        // Playlist URLs and explicit IDs MUST be detected
+        assertEquals(
+            "PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI",
+            InnerTubeClient.detectPlaylistIdStrict("https://music.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI"),
+        )
+        assertEquals(
+            "PL1234567890abcd",
+            InnerTubeClient.detectPlaylistIdStrict("VLPL1234567890abcd"),
+        )
+        assertEquals(
+            "OLAK5uy_k9x8y7z654321",
+            InnerTubeClient.detectPlaylistIdStrict("OLAK5uy_k9x8y7z654321"),
+        )
+        assertEquals("LM", InnerTubeClient.detectPlaylistIdStrict("LM"))
+    }
 }

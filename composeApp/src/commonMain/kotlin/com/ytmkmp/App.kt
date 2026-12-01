@@ -1,14 +1,18 @@
 package com.ytmkmp
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -44,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.ytmkmp.api.InnerTubeJson
 import com.ytmkmp.api.RemoteTrack
+import com.ytmkmp.api.SearchFilter
 import com.ytmkmp.api.SearchResponse
 import com.ytmkmp.auth.AuthStorage
 import com.ytmkmp.auth.WebAuthDialog
@@ -215,10 +220,17 @@ fun YtmKmpApp(
     }
 
     YtmAppTheme {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
             val isWide = maxWidth >= 840.dp
 
             Scaffold(
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 bottomBar = {
                     if (!showNowPlaying) {
@@ -610,6 +622,9 @@ fun YtmKmpApp(
                                         }
                                     },
                                     onOpenCreatePlaylist = { showCreatePlaylist = true },
+                                    onSearchPlaylists = { query ->
+                                        repository.searchCatalog(session, query, SearchFilter.PLAYLIST).browseItems
+                                    },
                                     onImportPlaylistUrl = { urlOrId, saveToAccount, customTitle, privacy ->
                                         scope.launch {
                                             busy = true

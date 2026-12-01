@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,20 +15,27 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -50,17 +59,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.api.PlaylistPrivacy
+import com.ytmkmp.api.RemoteBrowseItem
 import com.ytmkmp.data.PlaylistStats
 import com.ytmkmp.db.PlaybackProgress
 import com.ytmkmp.db.TrackEntity
+import kotlinx.coroutines.launch
 
 private sealed interface PendingDeleteAction {
     data class Tracks(
@@ -97,6 +111,7 @@ fun LibraryScreen(
     onMarkPlayed: (TrackEntity, Boolean) -> Unit,
     onPushToPlaylist: (String) -> Unit,
     onOpenCreatePlaylist: () -> Unit,
+    onSearchPlaylists: suspend (String) -> List<RemoteBrowseItem>,
     onImportPlaylistUrl: (urlOrId: String, saveToYouTubeAccount: Boolean, customTitle: String?, privacy: PlaylistPrivacy) -> Unit,
     onDeleteTracksExplicit: (playlistId: String, trackIds: Set<Long>) -> Unit,
     onDeletePlaylistExplicit: (playlistId: String) -> Unit,
@@ -112,6 +127,7 @@ fun LibraryScreen(
             authenticated = authenticated,
             busy = busy,
             onDismiss = { showImportDialog = false },
+            onSearchPlaylists = onSearchPlaylists,
             onImport = { urlOrId, toAccount, title, privacy ->
                 showImportDialog = false
                 onImportPlaylistUrl(urlOrId, toAccount, title, privacy)
@@ -228,32 +244,40 @@ fun LibraryScreen(
             )
         }
     } else {
-        // Mobile Portrait Layout
+        // Mobile Portrait Layout: compact natural height header + 64dp strip, single weight(1f) on track list
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .wrapContentHeight()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                Text("Playlists", style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    OutlinedButton(onClick = { showImportDialog = true }, enabled = !busy) {
-                        Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
-                        Text("Import Link")
-                    }
-                    OutlinedButton(onClick = onOpenCreatePlaylist) {
-                        Text("Tạo mới")
-                    }
-                    Button(onClick = onSyncLibrary, enabled = !busy) {
-                        Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
-                        Text("Sync")
-                    }
+                OutlinedButton(
+                    onClick = { showImportDialog = true },
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
+                    Text("Import / Tìm Playlist", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = onOpenCreatePlaylist,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
+                    Text("Tạo mới", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp),
             ) {
                 items(playlists, key = { it.playlist.id }) { stats ->
                     PlaylistChip(
@@ -264,7 +288,7 @@ fun LibraryScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             TrackListPane(
                 activeStats = activeStats,
                 playlists = playlists,
@@ -417,6 +441,7 @@ private fun PlaylistChip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TrackListPane(
     activeStats: PlaylistStats?,
@@ -442,83 +467,87 @@ private fun TrackListPane(
 ) {
     Box(modifier = modifier) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Toolbar
-            Surface(color = MaterialTheme.colorScheme.surface) {
-                Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = activeStats?.playlist?.title ?: "Chưa chọn Playlist",
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (activeStats != null) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = "Cycle #${activeStats.playlist.currentCycle} · ${activeStats.playedTracks}/${activeStats.totalTracks} played",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Icon(
-                                        Icons.Default.Lock,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.height(14.dp).width(14.dp),
-                                    )
-                                    Text(
-                                        text = "Read-Only",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
+            // Toolbar with natural height (never steals weight from track LazyColumn)
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth().wrapContentHeight(),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = activeStats?.playlist?.title ?: "Chưa chọn Playlist",
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (activeStats != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "Cycle #${activeStats.playlist.currentCycle} · ${activeStats.playedTracks}/${activeStats.totalTracks} played",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Icon(
+                                    Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.height(14.dp).width(14.dp),
+                                )
+                                Text(
+                                    text = "Read-Only",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
                             }
                         }
+                    }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        OutlinedButton(onClick = onSyncLibrary, enabled = !busy) {
+                            Text("Sync (Đọc)", maxLines = 1)
+                        }
+                        Button(
+                            onClick = onSmartShuffle,
+                            enabled = !busy && tracks.isNotEmpty(),
                         ) {
-                            OutlinedButton(onClick = onSyncLibrary, enabled = !busy) {
-                                Text("Sync (Đọc)")
-                            }
-                            Button(
-                                onClick = onSmartShuffle,
-                                enabled = !busy && tracks.isNotEmpty(),
+                            Icon(
+                                Icons.Default.Shuffle,
+                                contentDescription = null,
+                                modifier = Modifier.padding(end = 6.dp),
+                            )
+                            Text(if (busy) "Đang xử lý..." else "Trộn bài (Local)", maxLines = 1)
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        if (activeStats != null) {
+                            IconButton(
+                                onClick = onRequestDeletePlaylist,
+                                enabled = !busy,
                             ) {
                                 Icon(
-                                    Icons.Default.Shuffle,
-                                    contentDescription = null,
-                                    modifier = Modifier.padding(end = 6.dp),
+                                    Icons.Default.DeleteForever,
+                                    contentDescription = "Xóa playlist khỏi YouTube Music",
+                                    tint = MaterialTheme.colorScheme.error,
                                 )
-                                Text(if (busy) "Đang xử lý..." else "Trộn bài (Local)")
-                            }
-                            if (activeStats != null) {
-                                IconButton(
-                                    onClick = onRequestDeletePlaylist,
-                                    enabled = !busy,
-                                ) {
-                                    Icon(
-                                        Icons.Default.DeleteForever,
-                                        contentDescription = "Xóa playlist khỏi YouTube Music",
-                                        tint = MaterialTheme.colorScheme.error,
-                                    )
-                                }
                             }
                         }
                     }
 
                     if (tracks.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(6.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth(),
@@ -539,8 +568,8 @@ private fun TrackListPane(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
             LazyColumn(
-                contentPadding = PaddingValues(bottom = if (selectedTrackIds.isNotEmpty()) 76.dp else 12.dp),
-                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = if (selectedTrackIds.isNotEmpty()) 96.dp else 12.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
             ) {
                 items(tracks, key = { it.id }) { track ->
                     val isPlayed = track.isPlayedInCycle != 0L
@@ -658,11 +687,12 @@ private fun TrackListPane(
                 tonalElevation = 6.dp,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(12.dp),
+                    .fillMaxWidth()
+                    .padding(10.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     Text(
@@ -670,16 +700,17 @@ private fun TrackListPane(
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.align(Alignment.CenterVertically),
                     )
                     OutlinedButton(onClick = onClearSelection) {
-                        Text("Bỏ chọn")
+                        Text("Bỏ chọn", maxLines = 1)
                     }
                     Box {
                         Button(
                             onClick = { onShowPushMenuChange(true) },
                             enabled = targets.isNotEmpty() && !busy,
                         ) {
-                            Text("Đẩy sang Playlist")
+                            Text("Đẩy sang Playlist", maxLines = 1)
                         }
                         DropdownMenu(
                             expanded = showPushMenu,
@@ -704,7 +735,7 @@ private fun TrackListPane(
                             contentColor = MaterialTheme.colorScheme.onError,
                         ),
                     ) {
-                        Text("Xóa khỏi YouTube Music (${selectedTrackIds.size})")
+                        Text("Xóa (${selectedTrackIds.size})", maxLines = 1)
                     }
                 }
             }
@@ -828,99 +859,223 @@ private fun TwoStepDeleteConfirmDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ImportPlaylistUrlDialog(
     authenticated: Boolean,
     busy: Boolean,
     onDismiss: () -> Unit,
+    onSearchPlaylists: suspend (String) -> List<RemoteBrowseItem>,
     onImport: (urlOrId: String, saveToYouTubeAccount: Boolean, customTitle: String?, privacy: PlaylistPrivacy) -> Unit,
 ) {
-    var urlInput by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    var queryOrUrl by remember { mutableStateOf("") }
     var customTitle by remember { mutableStateOf("") }
     var saveToAccount by remember { mutableStateOf(false) }
     var privacy by remember { mutableStateOf(PlaylistPrivacy.PRIVATE) }
+    var searching by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+    var searchResults by remember { mutableStateOf<List<RemoteBrowseItem>>(emptyList()) }
+
+    val detectedPlaylistId = remember(queryOrUrl) {
+        InnerTubeClient.detectPlaylistIdStrict(queryOrUrl)
+    }
+
+    fun triggerSearch() {
+        val q = queryOrUrl.trim()
+        if (q.isEmpty() || detectedPlaylistId != null || searching) return
+        scope.launch {
+            searching = true
+            searchError = null
+            runCatching { onSearchPlaylists(q) }
+                .onSuccess { list ->
+                    searchResults = list
+                    if (list.isEmpty()) searchError = "Không tìm thấy playlist công cộng nào khớp từ khóa."
+                }
+                .onFailure { err ->
+                    searchError = err.message ?: "Lỗi tìm kiếm playlist."
+                }
+            searching = false
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Default.Link, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("Import Playlist từ Link") },
+        icon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text("Tìm kiếm Playlist hoặc Import từ Link") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
+            ) {
                 Text(
-                    text = "Dán link playlist công khai hoặc không công khai từ YouTube / YouTube Music (?list=...).",
+                    text = "Nhập từ khóa để tìm playlist công cộng (YT Music & YouTube) hoặc dán trực tiếp link ?list=...",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                OutlinedTextField(
-                    value = urlInput,
-                    onValueChange = { urlInput = it },
-                    label = { Text("URL hoặc Playlist ID *") },
-                    placeholder = { Text("https://music.youtube.com/playlist?list=PL...") },
-                    singleLine = true,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = customTitle,
-                    onValueChange = { customTitle = it },
-                    label = { Text("Tên Playlist (tùy chọn)") },
-                    placeholder = { Text("Để trống để giữ nguyên tên gốc") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    text = "Chế độ lưu bản sao",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = !saveToAccount,
-                        onClick = { saveToAccount = false },
-                        label = { Text("Lưu cục bộ (SQLite)") },
+                ) {
+                    OutlinedTextField(
+                        value = queryOrUrl,
+                        onValueChange = {
+                            queryOrUrl = it
+                            searchError = null
+                        },
+                        label = { Text("Từ khóa hoặc URL / Playlist ID") },
+                        placeholder = { Text("lofi chill hoặc https://music.youtube.com/playlist?list=PL...") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { triggerSearch() }),
+                        modifier = Modifier.weight(1f),
                     )
-                    FilterChip(
-                        selected = saveToAccount,
-                        onClick = { saveToAccount = true },
-                        label = { Text("Đẩy lên YouTube Music") },
-                    )
+                    if (detectedPlaylistId == null) {
+                        Button(
+                            onClick = { triggerSearch() },
+                            enabled = queryOrUrl.isNotBlank() && !searching && !busy,
+                        ) {
+                            Text("Tìm")
+                        }
+                    }
                 }
-                if (saveToAccount) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PlaylistPrivacy.entries.forEach { p ->
-                            FilterChip(
-                                selected = privacy == p,
-                                onClick = { privacy = p },
-                                label = { Text(p.label) },
+
+                if (searching) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+
+                if (detectedPlaylistId != null) {
+                    Text(
+                        text = "Đã nhận diện Playlist ID: $detectedPlaylistId",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    OutlinedTextField(
+                        value = customTitle,
+                        onValueChange = { customTitle = it },
+                        label = { Text("Tên Playlist (tùy chọn)") },
+                        placeholder = { Text("Để trống để giữ nguyên tên gốc") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FilterChip(
+                            selected = !saveToAccount,
+                            onClick = { saveToAccount = false },
+                            label = { Text("Lưu về máy (SQLite)") },
+                        )
+                        FilterChip(
+                            selected = saveToAccount,
+                            onClick = { saveToAccount = true },
+                            label = { Text("Lưu lên YT Music") },
+                        )
+                    }
+                    if (saveToAccount) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            PlaylistPrivacy.entries.forEach { p ->
+                                FilterChip(
+                                    selected = privacy == p,
+                                    onClick = { privacy = p },
+                                    label = { Text(p.label) },
+                                )
+                            }
+                        }
+                        if (!authenticated) {
+                            Text(
+                                text = "Cần đăng nhập Google để lưu playlist lên tài khoản YouTube Music.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
                             )
                         }
                     }
-                    if (!authenticated) {
+                } else {
+                    if (!searchError.isNullOrBlank()) {
                         Text(
-                            text = "Cần đăng nhập Google để tạo bản sao lên tài khoản YouTube Music cá nhân.",
+                            text = searchError!!,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
+                    }
+                    if (searchResults.isNotEmpty()) {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                        ) {
+                            items(searchResults, key = { it.browseId }) { item ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                ) {
+                                    RemoteThumbnail(item.thumbnailUrl, item.title, size = 44.dp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = item.subtitle.ifBlank { "Playlist công cộng" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onImport(item.browseId, false, item.title, privacy) },
+                                        enabled = !busy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    ) {
+                                        Icon(Icons.Default.BookmarkAdd, contentDescription = "Lưu về máy")
+                                    }
+                                    if (authenticated) {
+                                        IconButton(
+                                            onClick = { onImport(item.browseId, true, item.title, privacy) },
+                                            enabled = !busy,
+                                        ) {
+                                            Icon(
+                                                Icons.Default.CloudUpload,
+                                                contentDescription = "Lưu lên YT Music",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                            }
+                        }
                     }
                 }
             }
         },
         confirmButton = {
-            Button(
-                enabled = urlInput.isNotBlank() && !busy && (!saveToAccount || authenticated),
-                onClick = {
-                    onImport(
-                        urlInput.trim(),
-                        saveToAccount,
-                        customTitle.trim().takeIf { it.isNotBlank() },
-                        privacy,
-                    )
-                },
-            ) {
-                Text(if (saveToAccount) "Clone lên YTM" else "Lưu cục bộ")
+            if (detectedPlaylistId != null) {
+                Button(
+                    enabled = !busy && (!saveToAccount || authenticated),
+                    onClick = {
+                        onImport(
+                            queryOrUrl.trim(),
+                            saveToAccount,
+                            customTitle.trim().takeIf { it.isNotBlank() },
+                            privacy,
+                        )
+                    },
+                ) {
+                    Text(if (saveToAccount) "Lưu lên YTM" else "Lưu về máy")
+                }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Hủy") }
+            TextButton(onClick = onDismiss) { Text("Đóng") }
         },
     )
 }

@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,6 +44,7 @@ import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.data.PlaylistStats
 import com.ytmkmp.db.PlayHistoryEntity
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     authenticated: Boolean,
@@ -65,28 +68,28 @@ fun HomeScreen(
         modifier = Modifier.fillMaxSize(),
     ) {
         item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Trang chủ & Khám phá", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        text = if (authenticated) "Đã kết nối YouTube Music · Phát trực tiếp & Read-Only Sync" else "Chế độ Local Demo · Đăng nhập để phát & đồng bộ YouTube Music",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Trang chủ & Khám phá", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = if (authenticated) "Đã kết nối YouTube Music · Phát trực tiếp & Read-Only Sync" else "Chế độ Local Demo · Đăng nhập để phát & đồng bộ YouTube Music",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     if (!authenticated) {
                         OutlinedButton(onClick = onOpenAuth) {
-                            Text("Đăng nhập")
+                            Text("Đăng nhập", maxLines = 1)
                         }
                     }
                     Button(onClick = onOpenCreatePlaylist) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
-                        Text("Tạo Playlist")
+                        Text("Tạo Playlist", maxLines = 1)
                     }
                 }
             }

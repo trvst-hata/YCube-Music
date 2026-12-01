@@ -919,11 +919,18 @@ class InnerTubeClient(
     }
 
     private fun parseBrowseItem(obj: JsonObject, kindOverride: String): RemoteBrowseItem? {
-        val rawBrowseId = obj["navigationEndpoint"].objOrNull()
+        val navBrowseId = obj["navigationEndpoint"].objOrNull()
             ?.get("browseEndpoint").objOrNull()
             ?.get("browseId").strOrNull()
-            ?: obj.findAllByKey("browseEndpoint").firstOrNull()?.objOrNull()?.get("browseId").strOrNull()
-            ?: return null
+        val allBrowseIds = obj.findAllByKey("browseEndpoint")
+            .mapNotNull { it.objOrNull()?.get("browseId").strOrNull() }
+        val rawBrowseId = if (kindOverride == "PLAYLIST") {
+            navBrowseId?.takeIf { it.startsWith("VL") || it.startsWith("PL") || it.startsWith("OLAK") }
+                ?: allBrowseIds.firstOrNull { it.startsWith("VL") || it.startsWith("PL") || it.startsWith("OLAK") }
+                ?: return null
+        } else {
+            navBrowseId ?: allBrowseIds.firstOrNull() ?: return null
+        }
         val browseId = if (rawBrowseId.startsWith("PL")) "VL$rawBrowseId" else rawBrowseId
         val flexCols = obj["flexColumns"].arrOrNull().orEmpty()
         val title = flexCols.getOrNull(0)?.objOrNull()
@@ -1011,6 +1018,38 @@ class InnerTubeClient(
             "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
 
         private val CHAPTER_LINE_REGEX = Regex("""(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s*[-–—:]?\s*(.+)""")
+
+        /**
+         * Strictly detects whether user input is a YouTube/YTM playlist URL (`?list=...`)
+         * or an explicit raw playlist ID (`PL...`, `VL...`, `OLAK5uy_...`, `RD...`, `UU...`, `LM`),
+         * without confusing normal single-word search keywords like `"lofi"` as playlist IDs.
+         */
+        fun detectPlaylistIdStrict(input: String): String? {
+            val trimmed = input.trim()
+            if (trimmed.isEmpty()) return null
+            val listParam = Regex("""[?&]list=([A-Za-z0-9_-]+)""").find(trimmed)?.groupValues?.get(1)
+            if (!listParam.isNullOrBlank()) {
+                return listParam.removePrefix("VL")
+            }
+            if (!trimmed.contains(" ") && !trimmed.contains("/") && !trimmed.contains("?")) {
+                val upper = trimmed.uppercase()
+                val isKnownPrefix = upper == "LM" || (
+                    trimmed.length >= 10 && (
+                        upper.startsWith("PL") ||
+                            upper.startsWith("VL") ||
+                            upper.startsWith("OLAK5UY_") ||
+                            upper.startsWith("RD") ||
+                            upper.startsWith("UU") ||
+                            upper.startsWith("LL") ||
+                            upper.startsWith("FL")
+                        )
+                    )
+                if (isKnownPrefix && trimmed.matches(Regex("[A-Za-z0-9_-]+"))) {
+                    return trimmed.removePrefix("VL")
+                }
+            }
+            return null
+        }
 
         /**
          * Parses a regular YouTube `videoRenderer` from `www.youtube.com/youtubei/v1/search`.
