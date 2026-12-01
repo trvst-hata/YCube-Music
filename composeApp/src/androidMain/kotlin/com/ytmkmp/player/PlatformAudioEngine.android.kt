@@ -3,6 +3,7 @@ package com.ytmkmp.player
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -30,6 +31,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 actual val preferMp4AudioForPlatform: Boolean = false
+actual fun currentElapsedRealtimeMs(): Long = SystemClock.elapsedRealtime()
 
 actual class PlatformAudioEngine(
     private val context: Context,
@@ -71,6 +73,11 @@ actual class PlatformAudioEngine(
         set(value) {
             field = value
             PlaybackService.onPreviousAction = value
+        }
+    actual var onSleepTimerExpired: (() -> Unit)? = null
+        set(value) {
+            field = value
+            PlaybackService.onSleepTimerExpired = value
         }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -243,6 +250,18 @@ actual class PlatformAudioEngine(
         _isBuffering.value = false
     }
 
+    actual fun scheduleSleepTimer(durationMs: Long) {
+        PlaybackService.scheduleSleepTimer(context, durationMs)
+    }
+
+    actual fun setSleepAfterCurrentTrack(enabled: Boolean) {
+        PlaybackService.setSleepAfterCurrentTrack(context, enabled)
+    }
+
+    actual fun cancelSleepTimer() {
+        PlaybackService.cancelSleepTimer(context)
+    }
+
     actual fun getCacheSizeBytes(): Long {
         val dir = PlaybackService.cacheDirectory(context)
         return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
@@ -252,6 +271,9 @@ actual class PlatformAudioEngine(
 
     actual fun release() {
         positionTickerJob?.cancel()
+        if (PlaybackService.onSleepTimerExpired === onSleepTimerExpired) {
+            PlaybackService.onSleepTimerExpired = null
+        }
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         mediaController = null

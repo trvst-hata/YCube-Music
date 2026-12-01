@@ -55,6 +55,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 actual val preferMp4AudioForPlatform: Boolean = true
+actual fun currentElapsedRealtimeMs(): Long = System.nanoTime() / 1_000_000L
 
 actual class PlatformAudioEngine {
     private val _isPlaying = MutableStateFlow(false)
@@ -87,6 +88,10 @@ actual class PlatformAudioEngine {
     actual var onTrackEnded: (() -> Unit)? = null
     actual var onMediaNextRequested: (() -> Unit)? = null
     actual var onMediaPreviousRequested: (() -> Unit)? = null
+    actual var onSleepTimerExpired: (() -> Unit)? = null
+    private var sleepTimerJob: Job? = null
+    @Volatile
+    private var sleepAfterTrack = false
 
     private val audioCacheDir = File(System.getProperty("user.home"), ".ytm-kmp/cache/audio").apply { mkdirs() }
     private val proxy = LocalAudioStreamProxy(audioCacheDir)
@@ -435,6 +440,39 @@ actual class PlatformAudioEngine {
         if (fxReady) {
             Platform.runLater { disposeCurrentFxPlayer() }
         }
+    }
+
+    actual fun scheduleSleepTimer(durationMs: Long) {
+        cancelSleepTimer()
+        val safeMs = durationMs.coerceAtLeast(1_000L)
+        val endAt = currentElapsedRealtimeMs() + safeMs
+        sleepTimerJob = scope.launch {
+            while (isActive) {
+                val remaining = endAt - currentElapsedRealtimeMs()
+                if (remaining <= 0L) {
+                    pause()
+                    onSleepTimerExpired?.invoke()
+                    break
+                }
+                delay(minOf(500L, remaining))
+            }
+        }
+    }
+
+    actual fun setSleepAfterCurrentTrack(enabled: Boolean) {
+        if (enabled) {
+            sleepTimerJob?.cancel()
+            sleepTimerJob = null
+            sleepAfterTrack = true
+        } else {
+            sleepAfterTrack = false
+        }
+    }
+
+    actual fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        sleepAfterTrack = false
     }
 
     actual fun getCacheSizeBytes(): Long =

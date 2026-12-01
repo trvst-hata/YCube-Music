@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Pause
@@ -34,15 +35,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ytmkmp.player.PlaybackProgressState
 import com.ytmkmp.player.PlayerUiState
+import com.ytmkmp.player.SleepTimerState
 import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun MiniPlayerBar(
     state: PlayerUiState,
     progressFlow: StateFlow<PlaybackProgressState>,
+    sleepTimerFlow: StateFlow<SleepTimerState>,
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val track = state.currentTrack
@@ -63,12 +67,17 @@ fun MiniPlayerBar(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     Text(
                         text = "Chọn một bài hát để phát nhạc trực tiếp",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SleepTimerCompactBadge(
+                        sleepTimerFlow = sleepTimerFlow,
+                        onClick = onOpenSleepTimer,
                     )
                 }
             } else {
@@ -76,6 +85,7 @@ fun MiniPlayerBar(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .wrapContentHeight()
                         .clickable { onExpand() }
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
@@ -89,7 +99,7 @@ fun MiniPlayerBar(
                         Text(
                             text = track.title,
                             style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Row(
@@ -107,6 +117,12 @@ fun MiniPlayerBar(
                             MiniPlayerTimeLabel(progressFlow = progressFlow, fallbackDurationSec = track.durationSeconds)
                         }
                     }
+
+                    Spacer(modifier = Modifier.width(4.dp))
+                    SleepTimerCompactBadge(
+                        sleepTimerFlow = sleepTimerFlow,
+                        onClick = onOpenSleepTimer,
+                    )
 
                     Box(contentAlignment = Alignment.Center) {
                         if (state.isBuffering) {

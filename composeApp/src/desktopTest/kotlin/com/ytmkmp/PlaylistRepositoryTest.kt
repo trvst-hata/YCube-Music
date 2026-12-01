@@ -7,6 +7,9 @@ import com.ytmkmp.data.PlaylistRepository
 import com.ytmkmp.db.YtmDatabase
 import com.ytmkmp.player.PlatformAudioEngine
 import com.ytmkmp.player.PlaybackController
+import com.ytmkmp.player.QueueTrack
+import com.ytmkmp.player.SleepTimerMode
+import com.ytmkmp.ui.formatSleepCountdown
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -117,5 +120,90 @@ class PlaylistRepositoryTest {
         repo.deleteSearchQuery("lofi chill")
         val list2 = repo.getRecentSearchQueries()
         assertEquals(listOf("sơn tùng"), list2)
+    }
+
+    @Test
+    fun sleepTimerCountdownPausesPlaybackAndSupportsCancel() = runBlocking {
+        val repo = createInMemoryRepo()
+        repo.seedDemoDataIfEmpty()
+        val demoTracks = repo.getTracks("DEMO_FOCUS")
+
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val engine = PlatformAudioEngine()
+        val notifications = mutableListOf<String>()
+        val controller = PlaybackController(
+            engine = engine,
+            repository = repo,
+            scope = testScope,
+            onNotify = { notifications += it },
+            onTrackCompletedInPlaylist = {},
+        )
+
+        controller.playFromPlaylist(demoTracks, demoTracks.first())
+        kotlinx.coroutines.delay(50L)
+        assertTrue(controller.state.value.isPlaying)
+
+        // Start a 15-minute preset, verify active state, then cancel
+        controller.startSleepTimerMinutes(15)
+        assertEquals(SleepTimerMode.DURATION, controller.sleepTimer.value.mode)
+        assertEquals(15 * 60_000L, controller.sleepTimer.value.totalDurationMs)
+        assertTrue(controller.sleepTimer.value.isActive)
+
+        controller.cancelSleepTimer()
+        assertEquals(SleepTimerMode.OFF, controller.sleepTimer.value.mode)
+        assertFalse(controller.sleepTimer.value.isActive)
+        assertTrue(controller.state.value.isPlaying)
+
+        // Start a short 1.1s sleep timer and verify it automatically pauses playback
+        controller.startSleepTimerMs(1_100L)
+        assertEquals(SleepTimerMode.DURATION, controller.sleepTimer.value.mode)
+        kotlinx.coroutines.delay(1_400L)
+        assertFalse(controller.sleepTimer.value.isActive)
+        assertFalse(controller.state.value.isPlaying)
+
+        controller.release()
+        testScope.cancel()
+    }
+
+    @Test
+    fun sleepTimerEndOfCurrentTrackPausesInsteadOfAdvancing() = runBlocking {
+        val repo = createInMemoryRepo()
+        repo.seedDemoDataIfEmpty()
+        val demoTracks = repo.getTracks("DEMO_FOCUS")
+
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val engine = PlatformAudioEngine()
+        val controller = PlaybackController(
+            engine = engine,
+            repository = repo,
+            scope = testScope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+        )
+
+        // Enqueue 2 short 2-second demo tracks
+        val short1 = QueueTrack("q1", -1L, "DEMO_TEST", "d1", null, "Short 1", "Artist", "0:02", 2, null)
+        val short2 = QueueTrack("q2", -1L, "DEMO_TEST", "d2", null, "Short 2", "Artist", "0:02", 2, null)
+        controller.playSingleTrack(short1)
+        controller.enqueueTrack(short2)
+        kotlinx.coroutines.delay(50L)
+        assertEquals(0, controller.state.value.currentIndex)
+        assertTrue(controller.state.value.isPlaying)
+
+        controller.startSleepAfterCurrentTrack()
+        assertEquals(SleepTimerMode.END_OF_TRACK, controller.sleepTimer.value.mode)
+
+        // Wait for Short 1 (2s) to finish; should pause at index 0 rather than advancing to Short 2
+        kotlinx.coroutines.delay(2_400L)
+        assertFalse(controller.sleepTimer.value.isActive)
+        assertFalse(controller.state.value.isPlaying)
+        assertEquals(0, controller.state.value.currentIndex)
+
+        // Formatting check
+        assertEquals("05:00", formatSleepCountdown(300_000L))
+        assertEquals("1:00:00", formatSleepCountdown(3_600_000L))
+
+        controller.release()
+        testScope.cancel()
     }
 }

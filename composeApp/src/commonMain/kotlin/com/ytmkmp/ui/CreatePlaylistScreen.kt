@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
@@ -101,7 +102,8 @@ fun CreatePlaylistScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 6.dp),
+                                    .wrapContentHeight()
+                                    .padding(vertical = 8.dp),
                             ) {
                                 RemoteThumbnail(
                                     url = track.thumbnailUrl,
@@ -112,14 +114,14 @@ fun CreatePlaylistScreen(
                                     Text(
                                         text = track.title,
                                         style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
+                                        maxLines = 4,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         text = "${track.artistName} · ${track.duration}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
@@ -425,6 +427,7 @@ private fun BatchSearchPane(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .wrapContentHeight()
                             .background(
                                 if (isChecked) {
                                     MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
@@ -433,7 +436,7 @@ private fun BatchSearchPane(
                                 },
                             )
                             .clickable { onToggleSelect(track) }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
                     ) {
                         RemoteThumbnail(
                             url = track.thumbnailUrl,
@@ -444,23 +447,17 @@ private fun BatchSearchPane(
                             Text(
                                 text = track.title,
                                 style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
+                                maxLines = 4,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = track.artistName,
+                                text = if (track.duration.isNotBlank()) "${track.artistName} · ${track.duration}" else track.artistName,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text(
-                            text = track.duration,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                         Checkbox(
                             checked = isChecked,
                             onCheckedChange = { onToggleSelect(track) },

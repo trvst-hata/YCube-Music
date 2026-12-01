@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -31,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragHandle
@@ -87,6 +89,8 @@ import com.ytmkmp.player.PlatformVideoSurface
 import com.ytmkmp.player.PlayerUiState
 import com.ytmkmp.player.QueueTrack
 import com.ytmkmp.player.RepeatMode
+import com.ytmkmp.player.SleepTimerMode
+import com.ytmkmp.player.SleepTimerState
 import kotlinx.coroutines.flow.StateFlow
 
 private enum class NowPlayingTab(val label: String) {
@@ -102,6 +106,7 @@ fun NowPlayingScreen(
     audioEngine: PlatformAudioEngine,
     state: PlayerUiState,
     progressFlow: StateFlow<PlaybackProgressState>,
+    sleepTimerFlow: StateFlow<SleepTimerState>,
     onCollapse: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onPrevious: () -> Unit,
@@ -114,6 +119,8 @@ fun NowPlayingScreen(
     onToggleVideoMode: () -> Unit,
     onToggleLike: () -> Unit,
     onSaveResumePoint: (QueueTrack, String) -> Unit,
+    onOpenSleepTimer: () -> Unit,
+    onCancelSleepTimer: () -> Unit,
     onSelectQueueIndex: (Int) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
     onRemoveQueueItem: (Int) -> Unit,
@@ -183,14 +190,21 @@ fun NowPlayingScreen(
                     )
                 }
 
-                if (track.localTrackId >= 0) {
-                    SaveResumePointButton(
-                        track = track,
-                        progressFlow = progressFlow,
-                        onSaveResumePoint = onSaveResumePoint,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    SleepTimerCompactBadge(
+                        sleepTimerFlow = sleepTimerFlow,
+                        onClick = onOpenSleepTimer,
                     )
-                } else {
-                    Spacer(modifier = Modifier.width(48.dp))
+                    if (track.localTrackId >= 0) {
+                        SaveResumePointButton(
+                            track = track,
+                            progressFlow = progressFlow,
+                            onSaveResumePoint = onSaveResumePoint,
+                        )
+                    }
                 }
             }
 
@@ -242,6 +256,7 @@ fun NowPlayingScreen(
                         audioEngine = audioEngine,
                         state = state,
                         progressFlow = progressFlow,
+                        sleepTimerFlow = sleepTimerFlow,
                         artworkSize = 270.dp,
                         onBitmapLoaded = { bmp ->
                             if (bmp != null) dominantColor = extractDominantColor(bmp)
@@ -254,6 +269,8 @@ fun NowPlayingScreen(
                         onToggleSmartShuffle = onToggleSmartShuffle,
                         onCycleRepeat = onCycleRepeat,
                         onToggleLike = onToggleLike,
+                        onOpenSleepTimer = onOpenSleepTimer,
+                        onCancelSleepTimer = onCancelSleepTimer,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
 
@@ -323,6 +340,7 @@ fun NowPlayingScreen(
                             audioEngine = audioEngine,
                             state = state,
                             progressFlow = progressFlow,
+                            sleepTimerFlow = sleepTimerFlow,
                             artworkSize = 230.dp,
                             onBitmapLoaded = { bmp ->
                                 if (bmp != null) dominantColor = extractDominantColor(bmp)
@@ -335,6 +353,8 @@ fun NowPlayingScreen(
                             onToggleSmartShuffle = onToggleSmartShuffle,
                             onCycleRepeat = onCycleRepeat,
                             onToggleLike = onToggleLike,
+                            onOpenSleepTimer = onOpenSleepTimer,
+                            onCancelSleepTimer = onCancelSleepTimer,
                             modifier = Modifier.fillMaxSize(),
                         )
                         NowPlayingTab.QUEUE -> QueuePanel(
@@ -388,6 +408,7 @@ private fun PlayerControlsPanel(
     audioEngine: PlatformAudioEngine,
     state: PlayerUiState,
     progressFlow: StateFlow<PlaybackProgressState>,
+    sleepTimerFlow: StateFlow<SleepTimerState>,
     artworkSize: androidx.compose.ui.unit.Dp,
     onBitmapLoaded: (androidx.compose.ui.graphics.ImageBitmap?) -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -398,6 +419,8 @@ private fun PlayerControlsPanel(
     onToggleSmartShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
+    onCancelSleepTimer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isLiked = track.videoId in state.likedVideoIds
@@ -436,20 +459,20 @@ private fun PlayerControlsPanel(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            modifier = Modifier.fillMaxWidth().wrapContentHeight().padding(horizontal = 8.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = track.title,
                     style = MaterialTheme.typography.titleLarge,
-                    maxLines = 1,
+                    maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = track.artistName,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -555,6 +578,78 @@ private fun PlayerControlsPanel(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        SleepTimerInlineRow(
+            sleepTimerFlow = sleepTimerFlow,
+            onOpenSleepTimer = onOpenSleepTimer,
+            onCancelSleepTimer = onCancelSleepTimer,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        )
+    }
+}
+
+@Composable
+private fun SleepTimerInlineRow(
+    sleepTimerFlow: StateFlow<SleepTimerState>,
+    onOpenSleepTimer: () -> Unit,
+    onCancelSleepTimer: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val timer by sleepTimerFlow.collectAsState()
+    Surface(
+        color = if (timer.isActive) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+        } else {
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
+        },
+        shape = MaterialTheme.shapes.small,
+        modifier = modifier
+            .border(
+                1.dp,
+                if (timer.isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outline,
+                MaterialTheme.shapes.small,
+            )
+            .clickable(onClick = onOpenSleepTimer),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Bedtime,
+                contentDescription = null,
+                tint = if (timer.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = when (timer.mode) {
+                    SleepTimerMode.DURATION -> "Hẹn giờ ngủ: còn ${formatSleepCountdown(timer.remainingMs)}"
+                    SleepTimerMode.END_OF_TRACK -> "Hẹn giờ ngủ: dừng sau hết bài này"
+                    SleepTimerMode.OFF -> "Hẹn giờ ngủ: Tắt"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = if (timer.mode == SleepTimerMode.DURATION) FontFamily.Monospace else FontFamily.Default,
+                color = if (timer.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            if (timer.isActive) {
+                TextButton(
+                    onClick = onCancelSleepTimer,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Text("Hủy", color = MaterialTheme.colorScheme.error)
+                }
+            } else {
+                Text(
+                    text = "Đặt giờ",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
         }
     }
 }
@@ -662,7 +757,7 @@ private fun ChaptersPanel(
                     text = chapter.title,
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
@@ -716,6 +811,7 @@ private fun QueuePanel(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .wrapContentHeight()
                     .background(
                         if (isCurrent) {
                             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
@@ -724,7 +820,7 @@ private fun QueuePanel(
                         },
                     )
                     .clickable { onSelectIndex(idx) }
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
             ) {
                 Icon(
                     imageVector = Icons.Default.DragHandle,
@@ -760,14 +856,14 @@ private fun QueuePanel(
                         text = item.title,
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = "${item.artistName} · ${item.duration}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }

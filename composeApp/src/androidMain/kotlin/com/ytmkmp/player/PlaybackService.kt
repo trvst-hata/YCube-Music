@@ -1,8 +1,13 @@
 package com.ytmkmp.player
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -65,8 +70,19 @@ class PlaybackService : MediaSessionService() {
                     .build(),
                 true,
             )
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .setHandleAudioBecomingNoisy(true)
             .build()
+
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && sleepAfterCurrentTrack) {
+                    sleepAfterCurrentTrack = false
+                    player.playWhenReady = false
+                    player.pause()
+                }
+            }
+        })
 
         val sessionPlayer = object : ForwardingPlayer(player) {
             override fun getAvailableCommands(): Player.Commands {
@@ -113,9 +129,14 @@ class PlaybackService : MediaSessionService() {
         )
 
         exoPlayer = player
+        activeInstance = this
         mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(sessionIntent)
             .build()
+
+        if (sleepTimerEndElapsedMs > 0L) {
+            scheduleHandlerCheck(applicationContext)
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -128,6 +149,10 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+        mainHandler.removeCallbacks(sleepCheckRunnable)
         mediaSession?.run {
             player.release()
             release()
@@ -138,6 +163,11 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
+        private const val SLEEP_ALARM_REQUEST_CODE = 4091
+
+        @Volatile
+        private var activeInstance: PlaybackService? = null
+
         @Volatile
         var activeRequestHeaders: Map<String, String> = emptyMap()
 
@@ -146,6 +176,127 @@ class PlaybackService : MediaSessionService() {
 
         @Volatile
         var onPreviousAction: (() -> Unit)? = null
+
+        @Volatile
+        var onSleepTimerExpired: (() -> Unit)? = null
+
+        @Volatile
+        var sleepAfterCurrentTrack: Boolean = false
+
+        @Volatile
+        var sleepTimerEndElapsedMs: Long = 0L
+
+        @Volatile
+        private var appContextRef: Context? = null
+
+        private val mainHandler = Handler(Looper.getMainLooper())
+
+        private val sleepCheckRunnable = object : Runnable {
+            override fun run() {
+                val endAt = sleepTimerEndElapsedMs
+                if (endAt <= 0L) return
+                val remaining = endAt - SystemClock.elapsedRealtime()
+                if (remaining <= 0L) {
+                    val ctx = activeInstance?.applicationContext ?: appContextRef
+                    if (ctx != null) {
+                        triggerSleepPauseNow(ctx)
+                    } else {
+                        pauseActivePlayerDirect()
+                    }
+                } else {
+                    mainHandler.postDelayed(this, minOf(1000L, remaining))
+                }
+            }
+        }
+
+        private fun scheduleHandlerCheck(context: Context) {
+            appContextRef = context.applicationContext
+            mainHandler.removeCallbacks(sleepCheckRunnable)
+            val remaining = (sleepTimerEndElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            mainHandler.postDelayed(sleepCheckRunnable, minOf(1000L, remaining))
+        }
+
+        fun scheduleSleepTimer(context: Context, durationMs: Long) {
+            val appCtx = context.applicationContext
+            cancelSleepTimer(appCtx)
+            val safeMs = durationMs.coerceAtLeast(1_000L)
+            val triggerAt = SystemClock.elapsedRealtime() + safeMs
+            sleepTimerEndElapsedMs = triggerAt
+            appContextRef = appCtx
+
+            val alarmManager = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            val pendingIntent = buildSleepAlarmPendingIntent(appCtx, PendingIntent.FLAG_UPDATE_CURRENT)
+            if (alarmManager != null && pendingIntent != null) {
+                runCatching {
+                    val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
+                    if (canExact) {
+                        alarmManager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pendingIntent)
+                    } else {
+                        alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pendingIntent)
+                    }
+                }.onFailure {
+                    runCatching {
+                        alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pendingIntent)
+                    }
+                }
+            }
+            scheduleHandlerCheck(appCtx)
+        }
+
+        fun setSleepAfterCurrentTrack(context: Context, enabled: Boolean) {
+            val appCtx = context.applicationContext
+            if (enabled) {
+                cancelSleepTimer(appCtx)
+                sleepAfterCurrentTrack = true
+            } else {
+                sleepAfterCurrentTrack = false
+            }
+        }
+
+        fun cancelSleepTimer(context: Context) {
+            val appCtx = context.applicationContext
+            sleepTimerEndElapsedMs = 0L
+            sleepAfterCurrentTrack = false
+            mainHandler.removeCallbacks(sleepCheckRunnable)
+            val alarmManager = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            val existing = buildSleepAlarmPendingIntent(appCtx, PendingIntent.FLAG_NO_CREATE)
+            if (alarmManager != null && existing != null) {
+                alarmManager.cancel(existing)
+                existing.cancel()
+            }
+        }
+
+        fun triggerSleepPauseNow(context: Context) {
+            val appCtx = context.applicationContext
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                cancelSleepTimer(appCtx)
+                pauseActivePlayerDirect()
+                onSleepTimerExpired?.invoke()
+            } else {
+                mainHandler.post {
+                    cancelSleepTimer(appCtx)
+                    pauseActivePlayerDirect()
+                    onSleepTimerExpired?.invoke()
+                }
+            }
+        }
+
+        private fun pauseActivePlayerDirect() {
+            activeInstance?.exoPlayer?.let { player ->
+                player.playWhenReady = false
+                player.pause()
+            }
+        }
+
+        private fun buildSleepAlarmPendingIntent(context: Context, flags: Int): PendingIntent? {
+            val intent = Intent(context, SleepTimerReceiver::class.java)
+            return PendingIntent.getBroadcast(
+                context,
+                SLEEP_ALARM_REQUEST_CODE,
+                intent,
+                flags or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
 
         @Volatile
         private var sharedCache: SimpleCache? = null

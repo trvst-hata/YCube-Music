@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -201,9 +202,10 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .wrapContentHeight()
                         .background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.small)
                         .clickable { onPlayRemoteTrack(track) }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
                 ) {
                     RemoteThumbnail(
                         url = track.thumbnailUrl,
@@ -214,14 +216,14 @@ fun HomeScreen(
                         Text(
                             text = track.title,
                             style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
+                            maxLines = 4,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = track.artistName,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -246,21 +248,22 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .wrapContentHeight()
                         .clickable { onPlayHistoryItem(item) }
-                        .padding(vertical = 6.dp),
+                        .padding(vertical = 8.dp),
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = item.title,
                             style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
+                            maxLines = 4,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = item.artistName,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }

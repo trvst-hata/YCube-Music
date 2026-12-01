@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -123,12 +125,12 @@ fun SearchScreen(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            modifier = Modifier.fillMaxWidth().wrapContentHeight().padding(vertical = 8.dp),
                         ) {
                             RemoteThumbnail(track.thumbnailUrl, track.title, size = 38.dp)
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(track.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${track.artistName} · ${track.duration}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(track.title, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                Text("${track.artistName} · ${track.duration}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                             IconButton(onClick = { onRemoveSelectedTrack(track.videoId) }) {
                                 Icon(Icons.Default.Close, contentDescription = "Bỏ tick")
@@ -494,6 +496,7 @@ private fun PlaylistSearchCard(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
             .fillMaxWidth()
+            .wrapContentHeight()
             .clickable(onClick = onOpen)
             .padding(vertical = 8.dp, horizontal = 4.dp),
     ) {
@@ -502,14 +505,14 @@ private fun PlaylistSearchCard(
             Text(
                 text = item.title,
                 style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = item.subtitle.ifBlank { "Playlist" },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -599,9 +602,10 @@ private fun TrackSearchRow(
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier
             .fillMaxWidth()
+            .wrapContentHeight()
             .background(
                 if (isChecked) {
                     MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
@@ -610,7 +614,7 @@ private fun TrackSearchRow(
                 },
             )
             .clickable(onClick = onPlay)
-            .padding(vertical = 6.dp, horizontal = 4.dp),
+            .padding(vertical = 8.dp, horizontal = 4.dp),
     ) {
         Checkbox(
             checked = isChecked,
@@ -625,30 +629,33 @@ private fun TrackSearchRow(
             Text(
                 text = track.title,
                 style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
+                maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
             )
+            val subtitle = if (track.duration.isNotBlank()) {
+                "${track.artistName} · ${track.duration}"
+            } else {
+                track.artistName
+            }
             Text(
-                text = track.artistName,
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Text(
-            text = track.duration,
-            fontFamily = FontFamily.Monospace,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        IconButton(onClick = onEnqueue) {
+        IconButton(
+            onClick = onEnqueue,
+            modifier = Modifier.width(38.dp),
+        ) {
             Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Thêm vào hàng đợi")
         }
         Box {
             IconButton(
                 onClick = { menuOpen = true },
                 enabled = playlists.isNotEmpty(),
+                modifier = Modifier.width(38.dp),
             ) {
                 Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "Thêm vào Playlist")
             }

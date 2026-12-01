@@ -73,6 +73,7 @@ import com.ytmkmp.ui.MiniPlayerBar
 import com.ytmkmp.ui.NowPlayingScreen
 import com.ytmkmp.ui.SearchScreen
 import com.ytmkmp.ui.SettingsScreen
+import com.ytmkmp.ui.SleepTimerDialog
 import com.ytmkmp.ui.YtmAppTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -106,6 +107,7 @@ fun YtmKmpApp(
     var activeTab by remember { mutableStateOf(AppTab.HOME) }
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var showNowPlaying by remember { mutableStateOf(false) }
+    var showSleepTimerDialog by remember { mutableStateOf(false) }
 
     var playlists by remember { mutableStateOf<List<PlaylistStats>>(emptyList()) }
     var activePlaylistId by remember { mutableStateOf<String?>(null) }
@@ -262,6 +264,7 @@ fun YtmKmpApp(
                             MiniPlayerBar(
                                 state = playerState,
                                 progressFlow = controller.progress,
+                                sleepTimerFlow = controller.sleepTimer,
                                 onExpand = {
                                     if (playerState.currentTrack != null) {
                                         showNowPlaying = true
@@ -269,6 +272,7 @@ fun YtmKmpApp(
                                 },
                                 onTogglePlayPause = { controller.togglePlayPause() },
                                 onNext = { controller.next() },
+                                onOpenSleepTimer = { showSleepTimerDialog = true },
                             )
 
                             if (!isWide) {
@@ -751,6 +755,8 @@ fun YtmKmpApp(
                                     recentHistory = recentHistory,
                                     audioCacheBytes = audioCacheBytes,
                                     imageCacheCount = imageCacheCount,
+                                    sleepTimerFlow = controller.sleepTimer,
+                                    hasCurrentTrack = playerState.currentTrack != null,
                                     onOpenAuth = { showAuthDialog = true },
                                     onLogout = {
                                         authStorage.clearSession()
@@ -771,6 +777,10 @@ fun YtmKmpApp(
                                         imageCacheCount = ImageMemoryCache.count()
                                         showMessage("Đã xóa cache (${freed / 1024} KB audio + RAM ảnh bìa).")
                                     },
+                                    onStartSleepTimerMinutes = { mins -> controller.startSleepTimerMinutes(mins) },
+                                    onStartSleepAfterCurrentTrack = { controller.startSleepAfterCurrentTrack() },
+                                    onCancelSleepTimer = { controller.cancelSleepTimer() },
+                                    onOpenSleepTimerDialog = { showSleepTimerDialog = true },
                                 )
                             }
                         }
@@ -785,6 +795,7 @@ fun YtmKmpApp(
                         audioEngine = audioEngine,
                         state = playerState,
                         progressFlow = controller.progress,
+                        sleepTimerFlow = controller.sleepTimer,
                         onCollapse = { showNowPlaying = false },
                         onTogglePlayPause = { controller.togglePlayPause() },
                         onPrevious = { controller.previous() },
@@ -803,12 +814,25 @@ fun YtmKmpApp(
                                 showMessage("Đã lưu điểm dừng '${track.title}' @ $mmSs")
                             }
                         },
+                        onOpenSleepTimer = { showSleepTimerDialog = true },
+                        onCancelSleepTimer = { controller.cancelSleepTimer() },
                         onSelectQueueIndex = { idx -> controller.playAtIndex(idx) },
                         onMoveQueueItem = { from, to -> controller.moveQueueItem(from, to) },
                         onRemoveQueueItem = { idx -> controller.removeQueueItem(idx) },
                         onLoadLyrics = { force -> controller.loadLyricsForCurrentTrack(force) },
                     )
                 }
+            }
+
+            if (showSleepTimerDialog) {
+                SleepTimerDialog(
+                    sleepTimerFlow = controller.sleepTimer,
+                    currentTrackTitle = playerState.currentTrack?.title,
+                    onStartMinutes = { mins -> controller.startSleepTimerMinutes(mins) },
+                    onStartEndOfTrack = { controller.startSleepAfterCurrentTrack() },
+                    onCancel = { controller.cancelSleepTimer() },
+                    onDismiss = { showSleepTimerDialog = false },
+                )
             }
 
             if (showAuthDialog) {

@@ -14,6 +14,21 @@ enum class RepeatMode(val label: String) {
     ONE("Lặp 1 bài"),
 }
 
+enum class SleepTimerMode {
+    OFF,
+    DURATION,
+    END_OF_TRACK,
+}
+
+@Immutable
+data class SleepTimerState(
+    val mode: SleepTimerMode = SleepTimerMode.OFF,
+    val totalDurationMs: Long = 0L,
+    val remainingMs: Long = 0L,
+) {
+    val isActive: Boolean get() = mode != SleepTimerMode.OFF
+}
+
 @Immutable
 data class QueueTrack(
     val queueKey: String,
@@ -103,6 +118,7 @@ data class PlayerUiState(
 }
 
 expect val preferMp4AudioForPlatform: Boolean
+expect fun currentElapsedRealtimeMs(): Long
 
 expect class PlatformAudioEngine {
     val isPlaying: StateFlow<Boolean>
@@ -117,6 +133,7 @@ expect class PlatformAudioEngine {
     var onTrackEnded: (() -> Unit)?
     var onMediaNextRequested: (() -> Unit)?
     var onMediaPreviousRequested: (() -> Unit)?
+    var onSleepTimerExpired: (() -> Unit)?
 
     fun playStream(
         url: String,
@@ -132,6 +149,9 @@ expect class PlatformAudioEngine {
     fun seekToMs(positionMs: Long)
     fun setVolume(volume: Float)
     fun stop()
+    fun scheduleSleepTimer(durationMs: Long)
+    fun setSleepAfterCurrentTrack(enabled: Boolean)
+    fun cancelSleepTimer()
     fun getCacheSizeBytes(): Long
     fun clearCache(): Long
     fun release()

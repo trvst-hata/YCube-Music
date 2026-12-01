@@ -59,6 +59,9 @@ class PlaybackController(
     private val _progress = MutableStateFlow(PlaybackProgressState())
     val progress: StateFlow<PlaybackProgressState> = _progress.asStateFlow()
 
+    private val _sleepTimer = MutableStateFlow(SleepTimerState())
+    val sleepTimer: StateFlow<SleepTimerState> = _sleepTimer.asStateFlow()
+
     private var activeSession: AuthSession? = null
     private var activeShuffleRules: ShuffleRuleConfig = ShuffleRuleConfig()
     private var playJob: Job? = null
@@ -67,6 +70,8 @@ class PlaybackController(
     private var progressSaveJob: Job? = null
     private var demoTimerJob: Job? = null
     private var lyricsJob: Job? = null
+    private var sleepTimerJob: Job? = null
+    private var sleepTimerEndElapsedMs: Long = 0L
     private var seqCounter = 0L
 
     private val streamCache = LinkedHashMap<String, CachedStreamEntry>(64, 0.75f, true)
@@ -81,6 +86,9 @@ class PlaybackController(
         }
         engine.onMediaPreviousRequested = {
             previous()
+        }
+        engine.onSleepTimerExpired = {
+            scope.launch { handleSleepTimerTriggered() }
         }
 
         scope.launch {
@@ -678,6 +686,89 @@ class PlaybackController(
         }
     }
 
+    fun startSleepTimerMinutes(minutes: Int) {
+        startSleepTimerMs(minutes.coerceAtLeast(1) * 60_000L)
+    }
+
+    fun startSleepTimerMs(durationMs: Long) {
+        val safeMs = durationMs.coerceAtLeast(1_000L)
+        sleepTimerJob?.cancel()
+        sleepTimerEndElapsedMs = currentElapsedRealtimeMs() + safeMs
+        _sleepTimer.value = SleepTimerState(
+            mode = SleepTimerMode.DURATION,
+            totalDurationMs = safeMs,
+            remainingMs = safeMs,
+        )
+        engine.scheduleSleepTimer(safeMs)
+
+        sleepTimerJob = scope.launch {
+            while (isActive && _sleepTimer.value.mode == SleepTimerMode.DURATION) {
+                val remaining = (sleepTimerEndElapsedMs - currentElapsedRealtimeMs()).coerceAtLeast(0L)
+                if (remaining <= 0L) {
+                    handleSleepTimerTriggered()
+                    break
+                }
+                _sleepTimer.update { cur ->
+                    if (cur.mode == SleepTimerMode.DURATION) cur.copy(remainingMs = remaining) else cur
+                }
+                delay(minOf(500L, remaining))
+            }
+        }
+        onNotify("Đã bật hẹn giờ ngủ: ${formatSleepTimerDuration(safeMs)}.")
+    }
+
+    fun startSleepAfterCurrentTrack() {
+        if (_state.value.currentTrack == null) {
+            onNotify("Chưa có bài hát nào đang phát.")
+            return
+        }
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        sleepTimerEndElapsedMs = 0L
+        engine.setSleepAfterCurrentTrack(true)
+        _sleepTimer.value = SleepTimerState(mode = SleepTimerMode.END_OF_TRACK)
+        onNotify("Sẽ tự tạm dừng khi hết bài hiện tại.")
+    }
+
+    fun cancelSleepTimer(silent: Boolean = false) {
+        val wasActive = _sleepTimer.value.isActive
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        sleepTimerEndElapsedMs = 0L
+        engine.cancelSleepTimer()
+        _sleepTimer.value = SleepTimerState()
+        if (wasActive && !silent) {
+            onNotify("Đã hủy hẹn giờ ngủ.")
+        }
+    }
+
+    private fun handleSleepTimerTriggered() {
+        if (!_sleepTimer.value.isActive) return
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        sleepTimerEndElapsedMs = 0L
+        engine.cancelSleepTimer()
+        _sleepTimer.value = SleepTimerState()
+        pauseFromSleepTimer()
+        onNotify("Hẹn giờ ngủ đã kết thúc — đã tạm dừng phát.")
+    }
+
+    private fun pauseFromSleepTimer() {
+        demoTimerJob?.cancel()
+        val cur = _state.value
+        if (cur.streamResolved) {
+            engine.pause()
+        }
+        _state.update {
+            it.copy(
+                isPlaying = false,
+                isBuffering = false,
+                statusNote = "Hẹn giờ ngủ: Đã tạm dừng",
+            )
+        }
+        stopPeriodicProgressSaverAndFlush()
+    }
+
     fun getAudioCacheSizeBytes(): Long = engine.getCacheSizeBytes()
     fun clearAudioCache(): Long = engine.clearCache()
 
@@ -689,6 +780,7 @@ class PlaybackController(
         progressSaveJob?.cancel()
         demoTimerJob?.cancel()
         lyricsJob?.cancel()
+        sleepTimerJob?.cancel()
         engine.release()
     }
 
@@ -743,6 +835,10 @@ class PlaybackController(
         }
         if (finished.localTrackId >= 0) {
             runCatching { onTrackCompletedInPlaylist(finished) }
+        }
+        if (_sleepTimer.value.mode == SleepTimerMode.END_OF_TRACK) {
+            handleSleepTimerTriggered()
+            return
         }
         if (cur.repeatMode == RepeatMode.ONE) {
             playAtIndex(cur.currentIndex, explicitStartMs = 0L)
@@ -801,5 +897,14 @@ class PlaybackController(
         val mins = safe / 60
         val secs = safe % 60
         return "${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}"
+    }
+
+    private fun formatSleepTimerDuration(durationMs: Long): String {
+        val totalSec = ((durationMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+        return if (totalSec >= 60 && totalSec % 60 == 0) {
+            "${totalSec / 60} phút"
+        } else {
+            formatTimeMmSs(totalSec)
+        }
     }
 }

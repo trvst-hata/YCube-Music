@@ -277,7 +277,8 @@ fun LibraryScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(64.dp),
+                    .heightIn(min = 64.dp)
+                    .wrapContentHeight(),
             ) {
                 items(playlists, key = { it.playlist.id }, contentType = { "mobile_playlist_chip" }) { stats ->
                     PlaylistChip(
@@ -593,6 +594,7 @@ private fun TrackListPane(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .wrapContentHeight()
                             .background(
                                 if (isSelected) {
                                     MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
@@ -601,7 +603,7 @@ private fun TrackListPane(
                                 },
                             )
                             .clickable { onPlayTrack(track) }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
                     ) {
                         Checkbox(
                             checked = isSelected,
@@ -612,21 +614,30 @@ private fun TrackListPane(
                             fontFamily = FontFamily.Monospace,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.width(32.dp),
+                            modifier = Modifier.width(30.dp),
                         )
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = track.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                textDecoration = if (isPlayed) TextDecoration.LineThrough else TextDecoration.None,
+                                color = if (isPlayed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
                                 Text(
-                                    text = track.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    textDecoration = if (isPlayed) TextDecoration.LineThrough else TextDecoration.None,
-                                    color = if (isPlayed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
-                                    maxLines = 1,
+                                    text = "${track.artistName} · ${track.duration} · ${track.playCount} lượt",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
                                 )
                                 if (isResumeTarget && !activeStats?.playlist?.lastTimestamp.isNullOrBlank()) {
-                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "PAUSED ${activeStats?.playlist?.lastTimestamp}",
                                         style = MaterialTheme.typography.labelSmall,
@@ -634,7 +645,6 @@ private fun TrackListPane(
                                         color = MaterialTheme.colorScheme.primary,
                                     )
                                 } else if (hasResumeProgress) {
-                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "Đã nghe ${formatMmSs((progress!!.positionMs / 1000L).toInt())}",
                                         style = MaterialTheme.typography.labelSmall,
@@ -643,13 +653,6 @@ private fun TrackListPane(
                                     )
                                 }
                             }
-                            Text(
-                                text = "${track.artistName} · ${track.duration} · ${track.playCount} lượt",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                             if (hasResumeProgress && progressRatio > 0f) {
                                 Spacer(modifier = Modifier.height(3.dp))
                                 LinearProgressIndicator(
@@ -658,10 +661,16 @@ private fun TrackListPane(
                                 )
                             }
                         }
-                        IconButton(onClick = { onPlayTrack(track) }) {
+                        IconButton(
+                            onClick = { onPlayTrack(track) },
+                            modifier = Modifier.width(38.dp),
+                        ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = "Phát")
                         }
-                        IconButton(onClick = { onMarkPlayed(track, !isPlayed) }) {
+                        IconButton(
+                            onClick = { onMarkPlayed(track, !isPlayed) },
+                            modifier = Modifier.width(38.dp),
+                        ) {
                             Icon(
                                 Icons.Default.Check,
                                 contentDescription = "Đánh dấu đã nghe",
@@ -671,6 +680,7 @@ private fun TrackListPane(
                         IconButton(
                             onClick = { onRequestDeleteTrack(track) },
                             enabled = !busy,
+                            modifier = Modifier.width(38.dp),
                         ) {
                             Icon(
                                 Icons.Default.DeleteOutline,
@@ -1015,27 +1025,27 @@ private fun ImportPlaylistUrlDialog(
                             modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
                         ) {
                             items(searchResults, key = { it.browseId }, contentType = { "import_playlist_result" }) { item ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                                ) {
-                                    RemoteThumbnail(item.thumbnailUrl, item.title, size = 44.dp)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = item.subtitle.ifBlank { "Playlist công cộng" },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth().wrapContentHeight().padding(vertical = 8.dp),
+                                    ) {
+                                        RemoteThumbnail(item.thumbnailUrl, item.title, size = 44.dp)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = item.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                maxLines = 3,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = item.subtitle.ifBlank { "Playlist công cộng" },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     OutlinedButton(
                                         onClick = { onImport(item.browseId, false, item.title, privacy) },
                                         enabled = !busy,
