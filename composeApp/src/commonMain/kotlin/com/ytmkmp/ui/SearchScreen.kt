@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Search
@@ -78,9 +79,10 @@ fun SearchScreen(
     onAddToPlaylist: (String, RemoteTrack) -> Unit,
     onEnqueueTrack: (RemoteTrack) -> Unit,
     onPlayRemoteTrack: (RemoteTrack) -> Unit,
+    onClonePlaylist: (RemoteBrowseItem, saveToYouTubeAccount: Boolean) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf(SearchFilter.SONGS) }
+    var filter by remember { mutableStateOf(SearchFilter.ALL) }
     var showReviewDialog by remember { mutableStateOf(false) }
     val selectedList = selectedTracks.values.toList()
 
@@ -138,7 +140,7 @@ fun SearchScreen(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Tìm bài hát, nghệ sĩ, album...") },
+                    placeholder = { Text("Tìm bài hát, video YouTube, podcast, playlist...") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -222,43 +224,59 @@ fun SearchScreen(
                     onAddToPlaylist = onAddToPlaylist,
                     modifier = Modifier.fillMaxSize(),
                 )
-            } else if (filter == SearchFilter.ARTISTS || filter == SearchFilter.ALBUMS) {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(response.browseItems, key = { it.browseId }) { item ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenBrowseItem(item) }
-                                .padding(vertical = 8.dp),
-                        ) {
-                            RemoteThumbnail(item.thumbnailUrl, item.title, size = 48.dp)
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(item.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Text(
-                                text = item.kind,
-                                fontFamily = FontFamily.Monospace,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
+            } else if (filter == SearchFilter.PLAYLIST) {
+                if (response.browseItems.isEmpty() && !searching) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Text(
+                            text = "Nhập từ khóa và chọn Tìm để tìm playlist cộng đồng / YouTube.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        items(response.browseItems, key = { "pl_${it.browseId}" }) { item ->
+                            PlaylistSearchCard(
+                                item = item,
+                                authenticated = authenticated,
+                                busy = searching,
+                                onOpen = { onOpenBrowseItem(item) },
+                                onClone = { saveRemote -> onClonePlaylist(item, saveRemote) },
                             )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                         }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                     }
                 }
             } else {
-                TrackSearchResultList(
-                    tracks = response.tracks,
-                    playlists = playlists,
-                    selectedVideoIds = selectedTracks.keys,
-                    onToggleSelect = onToggleSelectTrack,
-                    onPlay = onPlayRemoteTrack,
-                    onEnqueue = onEnqueueTrack,
-                    onAddToPlaylist = onAddToPlaylist,
+                LazyColumn(
+                    contentPadding = PaddingValues(bottom = 12.dp),
                     modifier = Modifier.fillMaxSize(),
-                )
+                ) {
+                    if (filter == SearchFilter.ALL && response.browseItems.isNotEmpty()) {
+                        items(response.browseItems, key = { "all_pl_${it.browseId}" }) { item ->
+                            PlaylistSearchCard(
+                                item = item,
+                                authenticated = authenticated,
+                                busy = searching,
+                                onOpen = { onOpenBrowseItem(item) },
+                                onClone = { saveRemote -> onClonePlaylist(item, saveRemote) },
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                        }
+                    }
+                    items(response.tracks, key = { "tr_${it.videoId}" }) { track ->
+                        TrackSearchRow(
+                            track = track,
+                            playlists = playlists,
+                            isChecked = track.videoId in selectedTracks.keys,
+                            onToggleSelect = { onToggleSelectTrack(track) },
+                            onPlay = { onPlayRemoteTrack(track) },
+                            onEnqueue = { onEnqueueTrack(track) },
+                            onAddToPlaylist = { pid -> onAddToPlaylist(pid, track) },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                    }
+                }
             }
         }
 
@@ -292,6 +310,82 @@ fun SearchScreen(
 }
 
 @Composable
+private fun PlaylistSearchCard(
+    item: RemoteBrowseItem,
+    authenticated: Boolean,
+    busy: Boolean,
+    onOpen: () -> Unit,
+    onClone: (saveToYouTubeAccount: Boolean) -> Unit,
+) {
+    var cloneMenuOpen by remember { mutableStateOf(false) }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+            .padding(vertical = 8.dp, horizontal = 4.dp),
+    ) {
+        RemoteThumbnail(item.thumbnailUrl, item.title, size = 50.dp)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = item.subtitle.ifBlank { "Playlist" },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box {
+            OutlinedButton(
+                onClick = {
+                    if (authenticated) {
+                        cloneMenuOpen = true
+                    } else {
+                        onClone(false)
+                    }
+                },
+                enabled = !busy,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Icon(
+                    Icons.Default.BookmarkAdd,
+                    contentDescription = null,
+                    modifier = Modifier.padding(end = 4.dp),
+                )
+                Text("Lưu / Clone", maxLines = 1)
+            }
+            DropdownMenu(
+                expanded = cloneMenuOpen,
+                onDismissRequest = { cloneMenuOpen = false },
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Lưu bản sao Local (SQLite)") },
+                    onClick = {
+                        cloneMenuOpen = false
+                        onClone(false)
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Clone lên YouTube Music") },
+                    onClick = {
+                        cloneMenuOpen = false
+                        onClone(true)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun TrackSearchResultList(
     tracks: List<RemoteTrack>,
     playlists: List<PlaylistStats>,
@@ -307,81 +401,101 @@ private fun TrackSearchResultList(
         modifier = modifier,
     ) {
         items(tracks, key = { it.videoId }) { track ->
-            var menuOpen by remember { mutableStateOf(false) }
-            val isChecked = track.videoId in selectedVideoIds
+            TrackSearchRow(
+                track = track,
+                playlists = playlists,
+                isChecked = track.videoId in selectedVideoIds,
+                onToggleSelect = { onToggleSelect(track) },
+                onPlay = { onPlay(track) },
+                onEnqueue = { onEnqueue(track) },
+                onAddToPlaylist = { pid -> onAddToPlaylist(pid, track) },
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        }
+    }
+}
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        if (isChecked) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                        } else {
-                            MaterialTheme.colorScheme.background
+@Composable
+private fun TrackSearchRow(
+    track: RemoteTrack,
+    playlists: List<PlaylistStats>,
+    isChecked: Boolean,
+    onToggleSelect: () -> Unit,
+    onPlay: () -> Unit,
+    onEnqueue: () -> Unit,
+    onAddToPlaylist: (String) -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                if (isChecked) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                } else {
+                    MaterialTheme.colorScheme.background
+                },
+            )
+            .clickable(onClick = onPlay)
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+    ) {
+        Checkbox(
+            checked = isChecked,
+            onCheckedChange = { onToggleSelect() },
+        )
+        RemoteThumbnail(
+            url = track.thumbnailUrl,
+            contentDescription = track.title,
+            size = 42.dp,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = track.artistName,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = track.duration,
+            fontFamily = FontFamily.Monospace,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        IconButton(onClick = onEnqueue) {
+            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Thêm vào hàng đợi")
+        }
+        Box {
+            IconButton(
+                onClick = { menuOpen = true },
+                enabled = playlists.isNotEmpty(),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "Thêm vào Playlist")
+            }
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+            ) {
+                playlists.forEach { pl ->
+                    DropdownMenuItem(
+                        text = { Text(pl.playlist.title) },
+                        onClick = {
+                            menuOpen = false
+                            onAddToPlaylist(pl.playlist.id)
                         },
                     )
-                    .clickable { onPlay(track) }
-                    .padding(vertical = 6.dp, horizontal = 4.dp),
-            ) {
-                Checkbox(
-                    checked = isChecked,
-                    onCheckedChange = { onToggleSelect(track) },
-                )
-                RemoteThumbnail(
-                    url = track.thumbnailUrl,
-                    contentDescription = track.title,
-                    size = 42.dp,
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = track.artistName,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    text = track.duration,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                IconButton(onClick = { onEnqueue(track) }) {
-                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Thêm vào hàng đợi")
-                }
-                Box {
-                    IconButton(
-                        onClick = { menuOpen = true },
-                        enabled = playlists.isNotEmpty(),
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "Thêm vào Playlist")
-                    }
-                    DropdownMenu(
-                        expanded = menuOpen,
-                        onDismissRequest = { menuOpen = false },
-                    ) {
-                        playlists.forEach { pl ->
-                            DropdownMenuItem(
-                                text = { Text(pl.playlist.title) },
-                                onClick = {
-                                    menuOpen = false
-                                    onAddToPlaylist(pl.playlist.id, track)
-                                },
-                            )
-                        }
-                    }
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
         }
     }
 }

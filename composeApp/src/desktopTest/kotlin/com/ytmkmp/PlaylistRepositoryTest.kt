@@ -5,6 +5,12 @@ import com.ytmkmp.api.PlaylistPrivacy
 import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.data.PlaylistRepository
 import com.ytmkmp.db.YtmDatabase
+import com.ytmkmp.player.PlatformAudioEngine
+import com.ytmkmp.player.PlaybackController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -75,5 +81,27 @@ class PlaylistRepositoryTest {
         repo.upsertPlaybackProgress("vid_abc", positionMs = 95_000L, durationMs = 210_000L)
         val updated = repo.getAllPlaybackProgressMap()["vid_abc"]
         assertEquals(95_000L, updated?.positionMs)
+    }
+
+    @Test
+    fun playbackControllerTogglesVideoModeAndResetsOnBackground() = runBlocking {
+        val repo = createInMemoryRepo()
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val engine = PlatformAudioEngine()
+        val controller = PlaybackController(
+            engine = engine,
+            repository = repo,
+            scope = testScope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+        )
+        assertFalse(controller.state.value.videoMode)
+        controller.toggleVideoMode()
+        assertTrue(controller.state.value.videoMode)
+        controller.ensureAudioOnlyOnBackground()
+        assertFalse(controller.state.value.videoMode)
+
+        controller.release()
+        testScope.cancel()
     }
 }

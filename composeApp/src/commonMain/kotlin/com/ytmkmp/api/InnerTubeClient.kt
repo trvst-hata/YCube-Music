@@ -279,17 +279,7 @@ class InnerTubeClient(
         session: AuthSession,
         query: String,
         filter: SearchFilter = SearchFilter.SONGS,
-    ): List<RemoteTrack> {
-        if (query.isBlank()) return emptyList()
-        val body = buildJsonObject {
-            put("query", query.trim())
-            put("params", filter.params)
-        }
-        val root = postEndpoint(session, "search", body)
-        return root.findAllByKey("musicResponsiveListItemRenderer")
-            .mapNotNull { it.objOrNull()?.let(::parseListItemTrack) }
-            .distinctBy { it.videoId }
-    }
+    ): List<RemoteTrack> = searchCatalog(session, query, filter).tracks
 
     suspend fun createPlaylist(
         session: AuthSession,
@@ -674,23 +664,114 @@ class InnerTubeClient(
         filter: SearchFilter = SearchFilter.SONGS,
     ): SearchResponse {
         if (query.isBlank()) return SearchResponse()
-        val body = buildJsonObject {
-            put("query", query.trim())
-            put("params", filter.params)
-        }
-        val root = postEndpointOptionalAuth(session, "search", body)
+        val trimmed = query.trim()
+
         return when (filter) {
-            SearchFilter.SONGS, SearchFilter.VIDEOS -> {
+            SearchFilter.ALL -> {
+                val root = postEndpointOptionalAuth(
+                    session = session,
+                    endpoint = "search",
+                    body = buildJsonObject { put("query", trimmed) },
+                )
+                val tracks = root.findAllByKey("musicResponsiveListItemRenderer")
+                    .mapNotNull { it.objOrNull()?.let(::parseListItemTrack) }
+                    .distinctBy { it.videoId }
+                val playlists = root.findAllByKey("musicResponsiveListItemRenderer")
+                    .mapNotNull { el ->
+                        val obj = el.objOrNull() ?: return@mapNotNull null
+                        val bid = obj.findAllByKey("browseEndpoint").firstOrNull()
+                            ?.objOrNull()?.get("browseId").strOrNull().orEmpty()
+                        if (bid.startsWith("VL") || bid.startsWith("PL") || bid.startsWith("OLAK")) {
+                            parseBrowseItem(obj, "PLAYLIST")
+                        } else {
+                            null
+                        }
+                    }
+                    .distinctBy { it.browseId }
+                SearchResponse(tracks = tracks, browseItems = playlists)
+            }
+            SearchFilter.SONGS -> {
+                val root = postEndpointOptionalAuth(
+                    session = session,
+                    endpoint = "search",
+                    body = buildJsonObject {
+                        put("query", trimmed)
+                        put("params", filter.params)
+                    },
+                )
                 val tracks = root.findAllByKey("musicResponsiveListItemRenderer")
                     .mapNotNull { it.objOrNull()?.let(::parseListItemTrack) }
                     .distinctBy { it.videoId }
                 SearchResponse(tracks = tracks)
             }
-            SearchFilter.ARTISTS, SearchFilter.ALBUMS -> {
-                val items = root.findAllByKey("musicResponsiveListItemRenderer")
-                    .mapNotNull { it.objOrNull()?.let { obj -> parseBrowseItem(obj, filter) } }
-                    .distinctBy { it.browseId }
-                SearchResponse(browseItems = items)
+            SearchFilter.VIDEOS -> {
+                val ytmTracks = runCatching {
+                    val root = postEndpointOptionalAuth(
+                        session = session,
+                        endpoint = "search",
+                        body = buildJsonObject {
+                            put("query", trimmed)
+                            put("params", filter.params)
+                        },
+                    )
+                    root.findAllByKey("musicResponsiveListItemRenderer")
+                        .mapNotNull { it.objOrNull()?.let(::parseListItemTrack) }
+                }.getOrDefault(emptyList())
+
+                val wwwTracks = runCatching {
+                    val root = postEndpointOptionalAuth(
+                        session = null,
+                        endpoint = "search",
+                        body = buildJsonObject {
+                            put("query", trimmed)
+                            put("params", "EgIQAQ==")
+                        },
+                        context = InnerTubeJson.buildWebContext(),
+                        userAgent = DEFAULT_USER_AGENT,
+                        baseApi = WWW_BASE_API,
+                    )
+                    root.findAllByKey("videoRenderer")
+                        .mapNotNull { it.objOrNull()?.let(::parseWwwVideoRenderer) }
+                }.getOrDefault(emptyList())
+
+                val merged = (wwwTracks + ytmTracks).distinctBy { it.videoId }
+                SearchResponse(tracks = merged)
+            }
+            SearchFilter.PLAYLIST -> {
+                val ytmPlaylists = runCatching {
+                    val root = postEndpointOptionalAuth(
+                        session = session,
+                        endpoint = "search",
+                        body = buildJsonObject {
+                            put("query", trimmed)
+                            put("params", filter.params)
+                        },
+                    )
+                    root.findAllByKey("musicResponsiveListItemRenderer")
+                        .mapNotNull { it.objOrNull()?.let { obj -> parseBrowseItem(obj, "PLAYLIST") } }
+                }.getOrDefault(emptyList())
+
+                val wwwPlaylists = runCatching {
+                    val root = postEndpointOptionalAuth(
+                        session = null,
+                        endpoint = "search",
+                        body = buildJsonObject {
+                            put("query", trimmed)
+                            put("params", "EgIQAw==")
+                        },
+                        context = InnerTubeJson.buildWebContext(),
+                        userAgent = DEFAULT_USER_AGENT,
+                        baseApi = WWW_BASE_API,
+                    )
+                    val lockups = root.findAllByKey("lockupViewModel")
+                        .mapNotNull { it.objOrNull()?.let(::parseWwwLockupPlaylist) }
+                    val legacy = root.findAllByKey("playlistRenderer")
+                        .mapNotNull { it.objOrNull()?.let(::parseWwwPlaylistRenderer) }
+                    lockups + legacy
+                }.getOrDefault(emptyList())
+
+                val merged = (ytmPlaylists + wwwPlaylists).distinctBy { it.browseId.removePrefix("VL") }
+                SearchResponse(browseItems = merged)
             }
         }
     }
@@ -837,12 +918,13 @@ class InnerTubeClient(
         postEndpoint(session, endpoint, body)
     }
 
-    private fun parseBrowseItem(obj: JsonObject, filter: SearchFilter): RemoteBrowseItem? {
-        val browseId = obj["navigationEndpoint"].objOrNull()
+    private fun parseBrowseItem(obj: JsonObject, kindOverride: String): RemoteBrowseItem? {
+        val rawBrowseId = obj["navigationEndpoint"].objOrNull()
             ?.get("browseEndpoint").objOrNull()
             ?.get("browseId").strOrNull()
             ?: obj.findAllByKey("browseEndpoint").firstOrNull()?.objOrNull()?.get("browseId").strOrNull()
             ?: return null
+        val browseId = if (rawBrowseId.startsWith("PL")) "VL$rawBrowseId" else rawBrowseId
         val flexCols = obj["flexColumns"].arrOrNull().orEmpty()
         val title = flexCols.getOrNull(0)?.objOrNull()
             ?.get("musicResponsiveListItemFlexColumnRenderer").objOrNull()
@@ -858,7 +940,7 @@ class InnerTubeClient(
             title = title,
             subtitle = subtitle,
             thumbnailUrl = thumb,
-            kind = if (filter == SearchFilter.ARTISTS) "ARTIST" else "ALBUM",
+            kind = kindOverride,
         )
     }
 
@@ -929,6 +1011,95 @@ class InnerTubeClient(
             "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
 
         private val CHAPTER_LINE_REGEX = Regex("""(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s*[-–—:]?\s*(.+)""")
+
+        /**
+         * Parses a regular YouTube `videoRenderer` from `www.youtube.com/youtubei/v1/search`.
+         */
+        internal fun parseWwwVideoRenderer(obj: JsonObject): RemoteTrack? {
+            val videoId = obj["videoId"].strOrNull()?.takeIf { it.isNotBlank() } ?: return null
+            val title = obj["title"].objOrNull()?.let { t ->
+                t["simpleText"].strOrNull() ?: t.extractRunsText()
+            } ?: return null
+            val channel = obj["ownerText"].objOrNull()?.extractRunsText()
+                ?: obj["shortBylineText"].objOrNull()?.extractRunsText()
+                ?: obj["longBylineText"].objOrNull()?.extractRunsText()
+                ?: "YouTube"
+            val duration = obj["lengthText"].objOrNull()?.let { l ->
+                l["simpleText"].strOrNull() ?: l.extractRunsText()
+            } ?: "LIVE"
+            val thumb = obj["thumbnail"].objOrNull()
+                ?.findAllByKey("url")?.lastOrNull().strOrNull()
+                ?.let { if (it.startsWith("//")) "https:$it" else it }
+            return RemoteTrack(
+                videoId = videoId,
+                setVideoId = null,
+                title = title,
+                artistName = channel,
+                duration = duration,
+                durationSeconds = InnerTubeJson.parseDurationSeconds(duration),
+                thumbnailUrl = thumb,
+            )
+        }
+
+        /**
+         * Parses modern YouTube `lockupViewModel` playlist cards (`LOCKUP_CONTENT_TYPE_PLAYLIST`).
+         */
+        internal fun parseWwwLockupPlaylist(obj: JsonObject): RemoteBrowseItem? {
+            val contentType = obj["contentType"].strOrNull().orEmpty()
+            if (contentType.isNotBlank() && !contentType.contains("PLAYLIST", ignoreCase = true)) {
+                return null
+            }
+            val contentId = obj["contentId"].strOrNull()?.takeIf { it.isNotBlank() } ?: return null
+            val browseId = if (contentId.startsWith("VL")) contentId else "VL$contentId"
+            val lockupMeta = obj["metadata"].objOrNull()?.get("lockupMetadataViewModel")?.objOrNull() ?: return null
+            val title = lockupMeta["title"].objOrNull()?.get("content").strOrNull() ?: return null
+            val rows = lockupMeta["metadata"].objOrNull()
+                ?.get("contentMetadataViewModel").objOrNull()
+                ?.get("metadataRows").arrOrNull()
+                .orEmpty()
+            val subtitleParts = rows.flatMap { row ->
+                row.objOrNull()?.get("metadataParts").arrOrNull().orEmpty()
+                    .mapNotNull { it.objOrNull()?.get("text").objOrNull()?.get("content").strOrNull() }
+            }
+            val subtitle = subtitleParts.joinToString(" · ").ifBlank { "YouTube Playlist" }
+            val thumb = obj["contentImage"].objOrNull()
+                ?.findAllByKey("url")?.lastOrNull().strOrNull()
+                ?.let { if (it.startsWith("//")) "https:$it" else it }
+            return RemoteBrowseItem(
+                browseId = browseId,
+                title = title,
+                subtitle = subtitle,
+                thumbnailUrl = thumb,
+                kind = "PLAYLIST",
+            )
+        }
+
+        /**
+         * Parses legacy `playlistRenderer` items from YouTube search.
+         */
+        internal fun parseWwwPlaylistRenderer(obj: JsonObject): RemoteBrowseItem? {
+            val pid = obj["playlistId"].strOrNull()?.takeIf { it.isNotBlank() } ?: return null
+            val browseId = if (pid.startsWith("VL")) pid else "VL$pid"
+            val title = obj["title"].objOrNull()?.let { t ->
+                t["simpleText"].strOrNull() ?: t.extractRunsText()
+            } ?: return null
+            val owner = obj["shortBylineText"].objOrNull()?.extractRunsText()
+                ?: obj["longBylineText"].objOrNull()?.extractRunsText()
+                ?: "YouTube"
+            val countText = obj["videoCountText"].objOrNull()?.extractRunsText()
+                ?: obj["videoCount"].strOrNull()?.let { "$it videos" }
+                ?: "Playlist"
+            val thumb = obj["thumbnails"].arrOrNull()?.firstOrNull()?.objOrNull()
+                ?.findAllByKey("url")?.lastOrNull().strOrNull()
+                ?.let { if (it.startsWith("//")) "https:$it" else it }
+            return RemoteBrowseItem(
+                browseId = browseId,
+                title = title,
+                subtitle = "$owner · $countText",
+                thumbnailUrl = thumb,
+                kind = "PLAYLIST",
+            )
+        }
 
         /**
          * Extracts playlistId from YouTube / YouTube Music URLs (`?list=...`) or raw IDs (`PL...`, `VLPL...`).

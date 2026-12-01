@@ -86,10 +86,10 @@ enum class PlaylistPrivacy(val apiValue: String, val label: String) {
 }
 
 enum class SearchFilter(val params: String, val label: String) {
+    ALL("", "Tất cả"),
     SONGS("EgWKAQIIAWoKEAMQBBAJEAoQBQ==", "Bài hát"),
-    VIDEOS("EgWKAQIQAWoKEAMQBBAJEAoQBQ==", "Video âm nhạc"),
-    ARTISTS("EgWKAQIgAWoKEAMQBBAJEAoQBQ==", "Nghệ sĩ"),
-    ALBUMS("EgWKAQIYAWoKEAMQBBAJEAoQBQ==", "Album"),
+    VIDEOS("EgWKAQIQAWoKEAMQBBAJEAoQBQ==", "Video YouTube"),
+    PLAYLIST("EgeKAQQoAEABagwQDhAKEAkQAxAEEAU=", "Playlist"),
 }
 
 data class RemoveTrackItem(
@@ -106,6 +106,20 @@ object InnerTubeJson {
         putJsonObject("client") {
             put("clientName", "WEB_REMIX")
             put("clientVersion", "1.20241127.01.00")
+            put("hl", hl)
+            put("gl", gl)
+            visitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
+        }
+    }
+
+    fun buildWebContext(
+        hl: String = "en",
+        gl: String = "US",
+        visitorData: String? = null,
+    ): JsonObject = buildJsonObject {
+        putJsonObject("client") {
+            put("clientName", "WEB")
+            put("clientVersion", "2.20250212.01.00")
             put("hl", hl)
             put("gl", gl)
             visitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }

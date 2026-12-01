@@ -12,8 +12,11 @@ import androidx.core.content.ContextCompat
 import com.ytmkmp.auth.AuthStorage
 import com.ytmkmp.data.DatabaseDriverFactory
 import com.ytmkmp.player.PlatformAudioEngine
+import com.ytmkmp.player.PlaybackController
 
 class MainActivity : ComponentActivity() {
+    private var controllerRef: PlaybackController? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -35,7 +38,15 @@ class MainActivity : ComponentActivity() {
                 authStorage = authStorage,
                 driverFactory = driverFactory,
                 audioEngine = audioEngine,
+                onControllerReady = { controllerRef = it },
             )
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            controllerRef?.ensureAudioOnlyOnBackground()
         }
     }
 }

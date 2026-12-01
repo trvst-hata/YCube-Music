@@ -336,6 +336,17 @@ class PlaybackController(
         }
     }
 
+    fun ensureAudioOnlyOnBackground() {
+        val cur = _state.value
+        if (!cur.videoMode) return
+        val resumeMs = cur.positionMs
+        _state.update { it.copy(videoMode = false) }
+        val track = cur.currentTrack ?: return
+        if (!track.isDemoTrack && cur.currentIndex >= 0) {
+            playAtIndex(cur.currentIndex, explicitStartMs = resumeMs)
+        }
+    }
+
     private suspend fun resolveSavedProgressMs(videoId: String, durationMs: Long): Long {
         val saved = runCatching { repository.getPlaybackProgress(videoId) }.getOrNull() ?: return 0L
         val effectiveDur = if (durationMs > 0L) durationMs else saved.durationMs

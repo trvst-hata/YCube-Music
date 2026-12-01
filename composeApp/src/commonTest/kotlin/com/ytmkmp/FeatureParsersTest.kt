@@ -1,6 +1,7 @@
 package com.ytmkmp
 
 import com.ytmkmp.api.InnerTubeClient
+import com.ytmkmp.api.SearchFilter
 import com.ytmkmp.player.shouldAutoResumeProgress
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -118,5 +119,77 @@ class FeatureParsersTest {
         assertFalse(shouldAutoResumeProgress(positionMs = 4_500L, durationMs = 200_000L))
         assertTrue(shouldAutoResumeProgress(positionMs = 30_000L, durationMs = 200_000L))
         assertFalse(shouldAutoResumeProgress(positionMs = 195_000L, durationMs = 200_000L))
+    }
+
+    @Test
+    fun parsesWwwVideoAndPlaylistSearchPayloadsWithFourTabs() {
+        assertEquals(
+            listOf("Tất cả", "Bài hát", "Video YouTube", "Playlist"),
+            SearchFilter.entries.map { it.label },
+        )
+
+        val videoObj = json.parseToJsonElement(
+            """
+            {
+              "videoId": "pod_123",
+              "title": { "runs": [{ "text": "Late Night Podcast Ep 1" }] },
+              "ownerText": { "runs": [{ "text": "Chill Channel" }] },
+              "lengthText": { "simpleText": "45:10" },
+              "thumbnail": { "thumbnails": [{ "url": "//i.ytimg.com/vi/pod_123/hqdefault.jpg" }] }
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val track = InnerTubeClient.parseWwwVideoRenderer(videoObj)
+        assertNotNull(track)
+        assertEquals("pod_123", track.videoId)
+        assertEquals("Late Night Podcast Ep 1", track.title)
+        assertEquals("Chill Channel", track.artistName)
+        assertEquals(2710, track.durationSeconds)
+        assertEquals("https://i.ytimg.com/vi/pod_123/hqdefault.jpg", track.thumbnailUrl)
+
+        val lockupObj = json.parseToJsonElement(
+            """
+            {
+              "contentId": "PLabc_999",
+              "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+              "metadata": {
+                "lockupMetadataViewModel": {
+                  "title": { "content": "Best Acoustic Mix" },
+                  "metadata": {
+                    "contentMetadataViewModel": {
+                      "metadataRows": [
+                        { "metadataParts": [{ "text": { "content": "Curator" } }] },
+                        { "metadataParts": [{ "text": { "content": "120 videos" } }] }
+                      ]
+                    }
+                  }
+                }
+              },
+              "contentImage": { "url": "https://i.ytimg.com/pl.jpg" }
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val pl = InnerTubeClient.parseWwwLockupPlaylist(lockupObj)
+        assertNotNull(pl)
+        assertEquals("VLPLabc_999", pl.browseId)
+        assertEquals("Best Acoustic Mix", pl.title)
+        assertEquals("Curator · 120 videos", pl.subtitle)
+        assertEquals("PLAYLIST", pl.kind)
+
+        val legacyPlObj = json.parseToJsonElement(
+            """
+            {
+              "playlistId": "PLlegacy_1",
+              "title": { "simpleText": "Classic Rock Hits" },
+              "shortBylineText": { "runs": [{ "text": "Rock FM" }] },
+              "videoCount": "250"
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val legacyPl = InnerTubeClient.parseWwwPlaylistRenderer(legacyPlObj)
+        assertNotNull(legacyPl)
+        assertEquals("VLPLlegacy_1", legacyPl.browseId)
+        assertEquals("Classic Rock Hits", legacyPl.title)
+        assertTrue(legacyPl.subtitle.contains("250 videos"))
     }
 }

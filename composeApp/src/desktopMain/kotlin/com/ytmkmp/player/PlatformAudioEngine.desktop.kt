@@ -1,17 +1,25 @@
 package com.ytmkmp.player
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.awt.SwingPanel
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import javafx.application.Platform
-import javafx.embed.swing.JFXPanel
-import javafx.scene.Scene
-import javafx.scene.layout.StackPane
 import javafx.scene.media.Media
 import javafx.scene.media.MediaPlayer
-import javafx.scene.media.MediaView
 import javafx.util.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,21 +32,27 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.ImageInfo
+import uk.co.caprica.vlcj.factory.MediaPlayerFactory
 import uk.co.caprica.vlcj.factory.discovery.NativeDiscovery
 import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
-import uk.co.caprica.vlcj.player.component.CallbackMediaPlayerComponent
-import java.awt.Color
+import uk.co.caprica.vlcj.player.embedded.EmbeddedMediaPlayer
+import uk.co.caprica.vlcj.player.embedded.videosurface.callback.BufferFormat
+import uk.co.caprica.vlcj.player.embedded.videosurface.callback.BufferFormatCallback
+import uk.co.caprica.vlcj.player.embedded.videosurface.callback.RenderCallback
+import uk.co.caprica.vlcj.player.embedded.videosurface.callback.format.RV32BufferFormat
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.URI
+import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import javax.swing.JComponent
-import javax.swing.JPanel
-import javax.swing.SwingUtilities
 
 actual val preferMp4AudioForPlatform: Boolean = true
 
@@ -67,6 +81,9 @@ actual class PlatformAudioEngine {
     private val _lastError = MutableStateFlow<String?>(null)
     actual val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _videoFrame = MutableStateFlow<ImageBitmap?>(null)
+    internal val videoFrame: StateFlow<ImageBitmap?> = _videoFrame.asStateFlow()
+
     actual var onTrackEnded: (() -> Unit)? = null
     actual var onMediaNextRequested: (() -> Unit)? = null
     actual var onMediaPreviousRequested: (() -> Unit)? = null
@@ -75,18 +92,21 @@ actual class PlatformAudioEngine {
     private val proxy = LocalAudioStreamProxy(audioCacheDir)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    // vlcj backend (preferred when libvlc is present)
+    // vlcj headless callback backend (zero Swing/AWT components to avoid Wayland/X11 white screen)
     private var vlcChecked = false
     private var vlcAvailable = false
-    private var vlcComponent: CallbackMediaPlayerComponent? = null
+    private var vlcFactory: MediaPlayerFactory? = null
+    private var vlcPlayer: EmbeddedMediaPlayer? = null
     private var vlcPendingSeekMs: Long = 0L
     private var vlcTickerJob: Job? = null
+    private val renderVideoFrames = AtomicBoolean(false)
+    private var frameBufferWidth = 0
+    private var frameBufferHeight = 0
+    private var framePixelBytes = ByteArray(0)
 
-    // JavaFX fallback backend
+    // JavaFX fallback audio backend when libvlc is unavailable
     private var fxReady = false
     private var fxPlayer: MediaPlayer? = null
-    private var fxVideoPanel: JFXPanel? = null
-    private var fxMediaView: MediaView? = null
 
     @Synchronized
     private fun ensureVlcBackend(): Boolean {
@@ -95,8 +115,48 @@ actual class PlatformAudioEngine {
         vlcAvailable = runCatching {
             val found = NativeDiscovery().discover()
             if (!found) return@runCatching false
-            val comp = CallbackMediaPlayerComponent()
-            comp.mediaPlayer().events().addMediaPlayerEventListener(object : MediaPlayerEventAdapter() {
+
+            val factory = MediaPlayerFactory("--no-video-title-show", "--quiet")
+            val player = factory.mediaPlayers().newEmbeddedMediaPlayer()
+
+            val bufferCallback = object : BufferFormatCallback {
+                override fun getBufferFormat(sourceWidth: Int, sourceHeight: Int): BufferFormat {
+                    val w = sourceWidth.coerceAtLeast(2)
+                    val h = sourceHeight.coerceAtLeast(2)
+                    frameBufferWidth = w
+                    frameBufferHeight = h
+                    framePixelBytes = ByteArray(w * h * 4)
+                    return RV32BufferFormat(w, h)
+                }
+
+                override fun allocatedBuffers(buffers: Array<out ByteBuffer>) = Unit
+            }
+
+            val renderCallback = RenderCallback { _, nativeBuffers, bufferFormat ->
+                if (!renderVideoFrames.get() || nativeBuffers.isEmpty()) return@RenderCallback
+                val w = bufferFormat.width.coerceAtLeast(1)
+                val h = bufferFormat.height.coerceAtLeast(1)
+                val pitch = bufferFormat.pitches.firstOrNull() ?: (w * 4)
+                val buf = nativeBuffers[0].duplicate()
+                buf.rewind()
+                val required = pitch * h
+                val copyLen = minOf(required, buf.remaining())
+                if (copyLen < w * h * 4) return@RenderCallback
+                if (framePixelBytes.size < copyLen) {
+                    framePixelBytes = ByteArray(copyLen)
+                }
+                buf.get(framePixelBytes, 0, copyLen)
+
+                val info = ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
+                org.jetbrains.skia.Image.makeRaster(info, framePixelBytes, pitch).use { skiaImg ->
+                    _videoFrame.value = skiaImg.toComposeImageBitmap()
+                }
+            }
+
+            val videoSurface = factory.videoSurfaces().newVideoSurface(bufferCallback, renderCallback, true)
+            player.videoSurface().set(videoSurface)
+
+            player.events().addMediaPlayerEventListener(object : MediaPlayerEventAdapter() {
                 override fun playing(mediaPlayer: uk.co.caprica.vlcj.player.base.MediaPlayer?) {
                     _isBuffering.value = false
                     _isPlaying.value = true
@@ -149,7 +209,9 @@ actual class PlatformAudioEngine {
                     _lastError.value = "Lỗi phát vlcj media."
                 }
             })
-            vlcComponent = comp
+
+            vlcFactory = factory
+            vlcPlayer = player
             true
         }.getOrDefault(false)
         return vlcAvailable
@@ -159,7 +221,7 @@ actual class PlatformAudioEngine {
         vlcTickerJob?.cancel()
         vlcTickerJob = scope.launch {
             while (isActive) {
-                val mp = vlcComponent?.mediaPlayer()
+                val mp = vlcPlayer
                 if (mp != null && mp.status().isPlaying) {
                     val t = mp.status().time()
                     val len = mp.status().length()
@@ -189,32 +251,6 @@ actual class PlatformAudioEngine {
         }.getOrDefault(false)
     }
 
-    internal fun getOrCreateVideoSwingComponent(): JComponent {
-        if (ensureVlcBackend()) {
-            val comp = vlcComponent
-            if (comp != null) {
-                return comp.videoSurfaceComponent() as? JComponent ?: comp
-            }
-        }
-        if (fxVideoPanel == null && ensureJavaFxInitialized()) {
-            val panel = JFXPanel()
-            fxVideoPanel = panel
-            Platform.runLater {
-                val mv = MediaView(fxPlayer).apply {
-                    isPreserveRatio = true
-                }
-                fxMediaView = mv
-                val root = StackPane(mv).apply {
-                    style = "-fx-background-color: #09090B;"
-                }
-                mv.fitWidthProperty().bind(root.widthProperty())
-                mv.fitHeightProperty().bind(root.heightProperty())
-                panel.scene = Scene(root)
-            }
-        }
-        return fxVideoPanel ?: JPanel().apply { background = Color(0x09, 0x09, 0x0B) }
-    }
-
     actual fun playStream(
         url: String,
         track: QueueTrack,
@@ -226,6 +262,10 @@ actual class PlatformAudioEngine {
         _isBuffering.value = true
         _positionMs.value = startPositionMs.coerceAtLeast(0L)
         _positionSeconds.value = (startPositionMs / 1000L).toInt().coerceAtLeast(0)
+        renderVideoFrames.set(isVideo)
+        if (!isVideo) {
+            _videoFrame.value = null
+        }
 
         val proxiedUrl = proxy.registerStream(
             videoId = track.videoId,
@@ -236,17 +276,17 @@ actual class PlatformAudioEngine {
         )
 
         if (ensureVlcBackend()) {
-            val comp = vlcComponent
-            if (comp != null) {
+            val mp = vlcPlayer
+            if (mp != null) {
                 vlcPendingSeekMs = startPositionMs.coerceAtLeast(0L)
-                SwingUtilities.invokeLater {
+                scope.launch(Dispatchers.IO) {
                     runCatching {
                         val opts = if (isVideo) {
                             arrayOf(":network-caching=1200")
                         } else {
                             arrayOf(":no-video", ":network-caching=1000")
                         }
-                        comp.mediaPlayer().media().play(proxiedUrl, *opts)
+                        mp.media().play(proxiedUrl, *opts)
                     }.onFailure { err ->
                         _isBuffering.value = false
                         _lastError.value = "Lỗi khởi chạy vlcj: ${err.message}"
@@ -269,7 +309,6 @@ actual class PlatformAudioEngine {
                 val player = MediaPlayer(media)
                 player.volume = _volume.value.toDouble()
                 fxPlayer = player
-                fxMediaView?.mediaPlayer = player
 
                 media.setOnError {
                     _lastError.value = media.error?.message ?: "Lỗi giải mã media"
@@ -331,8 +370,8 @@ actual class PlatformAudioEngine {
     }
 
     actual fun pause() {
-        vlcComponent?.let { comp ->
-            SwingUtilities.invokeLater { runCatching { comp.mediaPlayer().controls().setPause(true) } }
+        vlcPlayer?.let { mp ->
+            scope.launch(Dispatchers.IO) { runCatching { mp.controls().setPause(true) } }
             _isPlaying.value = false
             return
         }
@@ -344,8 +383,8 @@ actual class PlatformAudioEngine {
     }
 
     actual fun resume() {
-        vlcComponent?.let { comp ->
-            SwingUtilities.invokeLater { runCatching { comp.mediaPlayer().controls().play() } }
+        vlcPlayer?.let { mp ->
+            scope.launch(Dispatchers.IO) { runCatching { mp.controls().play() } }
             return
         }
         if (!fxReady) return
@@ -361,8 +400,8 @@ actual class PlatformAudioEngine {
         _positionMs.value = clamped
         _positionSeconds.value = (clamped / 1000L).toInt()
 
-        vlcComponent?.let { comp ->
-            SwingUtilities.invokeLater { runCatching { comp.mediaPlayer().controls().setTime(clamped) } }
+        vlcPlayer?.let { mp ->
+            scope.launch(Dispatchers.IO) { runCatching { mp.controls().setTime(clamped) } }
             return
         }
         if (!fxReady) return
@@ -374,9 +413,9 @@ actual class PlatformAudioEngine {
     actual fun setVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
         _volume.value = clamped
-        vlcComponent?.let { comp ->
-            SwingUtilities.invokeLater {
-                runCatching { comp.mediaPlayer().audio().setVolume((clamped * 100f).toInt().coerceIn(0, 100)) }
+        vlcPlayer?.let { mp ->
+            scope.launch(Dispatchers.IO) {
+                runCatching { mp.audio().setVolume((clamped * 100f).toInt().coerceIn(0, 100)) }
             }
         }
         if (fxReady) {
@@ -387,9 +426,11 @@ actual class PlatformAudioEngine {
     actual fun stop() {
         _isPlaying.value = false
         _isBuffering.value = false
+        renderVideoFrames.set(false)
+        _videoFrame.value = null
         vlcTickerJob?.cancel()
-        vlcComponent?.let { comp ->
-            SwingUtilities.invokeLater { runCatching { comp.mediaPlayer().controls().stop() } }
+        vlcPlayer?.let { mp ->
+            scope.launch(Dispatchers.IO) { runCatching { mp.controls().stop() } }
         }
         if (fxReady) {
             Platform.runLater { disposeCurrentFxPlayer() }
@@ -406,19 +447,34 @@ actual class PlatformAudioEngine {
     }
 
     actual fun release() {
-        stop()
-        vlcComponent?.let { comp ->
-            SwingUtilities.invokeLater {
-                runCatching { comp.release() }
-            }
-        }
-        vlcComponent = null
+        renderVideoFrames.set(false)
+        _videoFrame.value = null
+        _isPlaying.value = false
+        _isBuffering.value = false
+        vlcTickerJob?.cancel()
+
+        val playerToRelease = vlcPlayer
+        val factoryToRelease = vlcFactory
+        vlcPlayer = null
+        vlcFactory = null
+
         scope.cancel()
         proxy.shutdown()
+
+        if (fxReady) {
+            runCatching { Platform.runLater { disposeCurrentFxPlayer() } }
+        }
+
+        if (playerToRelease != null || factoryToRelease != null) {
+            CoroutineScope(Dispatchers.IO).launch {
+                runCatching { playerToRelease?.controls()?.stop() }
+                runCatching { playerToRelease?.release() }
+                runCatching { factoryToRelease?.release() }
+            }
+        }
     }
 
     private fun disposeCurrentFxPlayer() {
-        fxMediaView?.mediaPlayer = null
         fxPlayer?.let { p ->
             runCatching { p.stop() }
             runCatching { p.dispose() }
@@ -432,10 +488,27 @@ actual fun PlatformVideoSurface(
     engine: PlatformAudioEngine,
     modifier: Modifier,
 ) {
-    SwingPanel(
-        factory = { engine.getOrCreateVideoSwingComponent() },
-        modifier = modifier,
-    )
+    val frame by engine.videoFrame.collectAsState()
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier.background(Color(0xFF09090B)),
+    ) {
+        val currentFrame = frame
+        if (currentFrame != null) {
+            Image(
+                bitmap = currentFrame,
+                contentDescription = "Khung hình Video",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(
+                text = "Đang tải khung hình Video...",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 /**
@@ -526,7 +599,7 @@ private class LocalAudioStreamProxy(
                     exchange.responseHeaders.set("Content-Range", contentRange)
                 }
 
-                if (exchange.requestMethod.equals("HEAD", ignoreCase = true)) {
+                if (exchange.requestMethod.equals("HEAD", ignoreCase = true) || status !in 200..299) {
                     exchange.sendResponseHeaders(status, -1)
                     exchange.close()
                     return

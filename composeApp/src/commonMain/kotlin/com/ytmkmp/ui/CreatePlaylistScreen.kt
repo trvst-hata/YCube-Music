@@ -369,7 +369,7 @@ private fun BatchSearchPane(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SearchFilter.entries.forEach { f ->
+            listOf(SearchFilter.ALL, SearchFilter.SONGS, SearchFilter.VIDEOS).forEach { f ->
                 FilterChip(
                     selected = filter == f,
                     onClick = { onFilterChange(f) },

@@ -500,6 +500,26 @@ fun YtmKmpApp(
                                     onPlayRemoteTrack = { rt ->
                                         controller.playSingleTrack(rt.toQueueTrack())
                                     },
+                                    onClonePlaylist = { item, saveToAccount ->
+                                        scope.launch {
+                                            searching = true
+                                            runCatching {
+                                                repository.importPlaylistFromUrl(
+                                                    session = session,
+                                                    urlOrId = item.browseId,
+                                                    saveToYouTubeAccount = saveToAccount,
+                                                    customTitle = item.title,
+                                                )
+                                            }.onSuccess { (newId, title, count) ->
+                                                refreshLocalState(newId)
+                                                val dest = if (saveToAccount) "tài khoản YouTube Music & SQLite" else "SQLite cục bộ"
+                                                showMessage("Đã lưu '$title' ($count bài) vào $dest.")
+                                            }.onFailure { err ->
+                                                showMessage("Clone playlist lỗi: ${err.message}")
+                                            }
+                                            searching = false
+                                        }
+                                    },
                                 )
 
                                 AppTab.LIBRARY -> LibraryScreen(
