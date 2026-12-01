@@ -104,4 +104,17 @@ class PlaylistRepositoryTest {
         controller.release()
         testScope.cancel()
     }
+
+    @Test
+    fun searchHistoryUpsertAndDeleteWorkOnSqlite() = runBlocking {
+        val repo = createInMemoryRepo()
+        repo.saveSearchQuery("lofi chill")
+        repo.saveSearchQuery("sơn tùng")
+        val list1 = repo.getRecentSearchQueries()
+        assertEquals(listOf("sơn tùng", "lofi chill"), list1)
+
+        repo.deleteSearchQuery("lofi chill")
+        val list2 = repo.getRecentSearchQueries()
+        assertEquals(listOf("sơn tùng"), list2)
+    }
 }

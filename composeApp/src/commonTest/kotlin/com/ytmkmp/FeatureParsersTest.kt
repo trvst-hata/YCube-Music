@@ -1,8 +1,10 @@
 package com.ytmkmp
 
 import com.ytmkmp.api.InnerTubeClient
+import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.api.SearchFilter
 import com.ytmkmp.player.shouldAutoResumeProgress
+import com.ytmkmp.ui.normalizeThumbnailUrl
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -216,5 +218,111 @@ class FeatureParsersTest {
             InnerTubeClient.detectPlaylistIdStrict("OLAK5uy_k9x8y7z654321"),
         )
         assertEquals("LM", InnerTubeClient.detectPlaylistIdStrict("LM"))
+    }
+
+    @Test
+    fun parsesYoutubeAutocompleteJsonpPayload() {
+        val raw = """window.google.ac.h(["lofi",[["lofi chill",0,[512]],["lofi study beats",0,[512]],["lofi chill",0,[512]]]])"""
+        val suggestions = InnerTubeClient.parseYoutubeSuggestPayload(raw)
+        assertEquals(listOf("lofi chill", "lofi study beats"), suggestions)
+        assertTrue(InnerTubeClient.parseYoutubeSuggestPayload("invalid").isEmpty())
+    }
+
+    @Test
+    fun reranksExactAndVietnameseNormalizedMatchesFirst() {
+        val list = listOf(
+            RemoteTrack("v1", null, "Top 100 Nhac Tre Remix", "Various", "5:00", 300),
+            RemoteTrack("v2", null, "Cắt Đôi Nỗi Sầu (Lofi)", "Tăng Duy Tân", "3:20", 200),
+            RemoteTrack("v3", null, "Cắt Đôi Nỗi Sầu", "Tăng Duy Tân", "3:10", 190),
+        )
+        val reranked = InnerTubeClient.rerankSearchTracks("cat doi noi sau", list)
+        assertEquals(listOf("v3", "v2", "v1"), reranked.map { it.videoId })
+    }
+
+    @Test
+    fun distinguishesUserCreatedAndSavedLibraryPlaylists() {
+        val createdJson = json.parseToJsonElement(
+            """
+            {
+              "navigationEndpoint": { "browseEndpoint": { "browseId": "VLPL_OWN_1" } },
+              "title": { "runs": [{ "text": "My Coding Mix" }] },
+              "subtitle": { "runs": [{ "text": "24 songs" }] },
+              "menu": {
+                "menuRenderer": {
+                  "items": [
+                    { "menuNavigationItemRenderer": { "navigationEndpoint": { "playlistEditEndpoint": { "playlistId": "PL_OWN_1" } } } }
+                  ]
+                }
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val created = InnerTubeClient.parseLibraryPlaylistTwoRow(createdJson)
+        assertNotNull(created)
+        assertEquals("PL_OWN_1", created.id)
+        assertTrue(created.isEditable)
+
+        val savedJson = json.parseToJsonElement(
+            """
+            {
+              "navigationEndpoint": { "browseEndpoint": { "browseId": "VLPL_SAVED_9" } },
+              "title": { "runs": [{ "text": "Lofi Girl Chill" }] },
+              "subtitle": {
+                "runs": [
+                  { "text": "Playlist" },
+                  { "text": " • " },
+                  { "text": "Lofi Girl", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCSJ4gkVC6NrvII8umztf0Ow" } } },
+                  { "text": " • 200 songs" }
+                ]
+              },
+              "menu": {
+                "menuRenderer": {
+                  "items": [
+                    { "toggleMenuServiceItemRenderer": { "defaultIcon": { "iconType": "LIBRARY_SAVED" } } }
+                  ]
+                }
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val saved = InnerTubeClient.parseLibraryPlaylistTwoRow(savedJson)
+        assertNotNull(saved)
+        assertEquals("PL_SAVED_9", saved.id)
+        assertFalse(saved.isEditable)
+
+        val savedListRowJson = json.parseToJsonElement(
+            """
+            {
+              "navigationEndpoint": { "browseEndpoint": { "browseId": "VLOLAK5uy_album_1" } },
+              "flexColumns": [
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Saved Album Playlist" }] } } },
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Channel X · 18 songs" }] } } }
+              ]
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val savedRow = InnerTubeClient.parseLibraryPlaylistListItem(savedListRowJson)
+        assertNotNull(savedRow)
+        assertFalse(savedRow.isEditable)
+    }
+
+    @Test
+    fun normalizesGoogleAndYoutubeThumbnailSizesForListsAndPlayer() {
+        assertEquals(
+            "https://lh3.googleusercontent.com/abc123=w120-h120-l90-rj",
+            normalizeThumbnailUrl("//lh3.googleusercontent.com/abc123=w1200-h1200-l90-rj", targetPx = 120),
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/abc123=w544-h544-l90-rj",
+            normalizeThumbnailUrl("https://lh3.googleusercontent.com/abc123=w120-h120", targetPx = 544),
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg",
+            normalizeThumbnailUrl("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg", targetPx = 120),
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+            normalizeThumbnailUrl("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg", targetPx = 544),
+        )
     }
 }

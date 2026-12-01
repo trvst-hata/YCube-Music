@@ -28,34 +28,113 @@ import androidx.compose.ui.unit.dp
 import com.ytmkmp.api.createPlatformHttpClient
 import io.ktor.client.request.get
 import io.ktor.client.statement.readRawBytes
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.min
 
 expect fun decodeImageBitmap(bytes: ByteArray): ImageBitmap?
+expect fun readDiskImageCache(key: String): ByteArray?
+expect fun writeDiskImageCache(key: String, bytes: ByteArray)
+expect fun clearDiskImageCache()
+
+private val GOOGLE_USERCONTENT_SIZE_REGEX = Regex("""=[whs]\d+[^/?#]*$""")
+
+/**
+ * Downscales or upscales known YouTube / Google image CDN URLs to match the rendered slot size,
+ * cutting decode memory and bandwidth dramatically inside scrolling lists (120px vs 544px).
+ */
+fun normalizeThumbnailUrl(url: String?, targetPx: Int = 120): String? {
+    val raw = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val httpsUrl = if (raw.startsWith("//")) "https:$raw" else raw
+    val safePx = targetPx.coerceIn(64, 1080)
+
+    if (httpsUrl.contains("googleusercontent.com") || httpsUrl.contains("ggpht.com")) {
+        return if (GOOGLE_USERCONTENT_SIZE_REGEX.containsMatchIn(httpsUrl)) {
+            GOOGLE_USERCONTENT_SIZE_REGEX.replace(httpsUrl, "=w${safePx}-h${safePx}-l90-rj")
+        } else if (!httpsUrl.contains("?") && !httpsUrl.substringAfterLast('/').contains('=')) {
+            "$httpsUrl=w${safePx}-h${safePx}-l90-rj"
+        } else {
+            httpsUrl
+        }
+    }
+
+    if (httpsUrl.contains("i.ytimg.com") || httpsUrl.contains("img.youtube.com")) {
+        return if (safePx <= 240) {
+            httpsUrl
+                .replace("/maxresdefault.jpg", "/mqdefault.jpg")
+                .replace("/sddefault.jpg", "/mqdefault.jpg")
+                .replace("/hqdefault.jpg", "/mqdefault.jpg")
+        } else {
+            httpsUrl
+                .replace("/mqdefault.jpg", "/hqdefault.jpg")
+                .replace("/default.jpg", "/hqdefault.jpg")
+        }
+    }
+
+    return httpsUrl
+}
 
 object ImageMemoryCache {
     private val client by lazy { createPlatformHttpClient() }
-    private val cache = LinkedHashMap<String, ImageBitmap>(64, 0.75f, true)
+    private val cache = LinkedHashMap<String, ImageBitmap>(128, 0.75f, true)
+    private val inFlight = mutableMapOf<String, CompletableDeferred<ImageBitmap?>>()
+    private val fetchSemaphore = Semaphore(4)
+    private const val MAX_RAM_ENTRIES = 200
+
+    fun getCachedImmediate(url: String): ImageBitmap? = synchronized(cache) { cache[url] }
 
     suspend fun load(url: String): ImageBitmap? {
-        synchronized(cache) {
-            cache[url]?.let { return it }
+        getCachedImmediate(url)?.let { return it }
+
+        val existingDeferred: CompletableDeferred<ImageBitmap?>?
+        val ownDeferred: CompletableDeferred<ImageBitmap?>?
+        synchronized(inFlight) {
+            val pending = inFlight[url]
+            if (pending != null) {
+                existingDeferred = pending
+                ownDeferred = null
+            } else {
+                existingDeferred = null
+                ownDeferred = CompletableDeferred<ImageBitmap?>().also { inFlight[url] = it }
+            }
         }
-        return withContext(Dispatchers.IO) {
-            runCatching {
-                val bytes = client.get(url).readRawBytes()
-                val bmp = decodeImageBitmap(bytes) ?: return@runCatching null
-                synchronized(cache) {
-                    if (cache.size > 150) {
-                        val firstKey = cache.keys.firstOrNull()
-                        if (firstKey != null) cache.remove(firstKey)
+        if (existingDeferred != null) {
+            return existingDeferred.await()
+        }
+
+        val deferred = ownDeferred!!
+        return try {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val diskBytes = readDiskImageCache(url)
+                    val bytes = diskBytes ?: fetchSemaphore.withPermit {
+                        client.get(url).readRawBytes().also { downloaded ->
+                            if (downloaded.isNotEmpty()) {
+                                writeDiskImageCache(url, downloaded)
+                            }
+                        }
                     }
-                    cache[url] = bmp
-                }
-                bmp
-            }.getOrNull()
+                    val bmp = decodeImageBitmap(bytes) ?: return@runCatching null
+                    synchronized(cache) {
+                        if (cache.size >= MAX_RAM_ENTRIES) {
+                            val firstKey = cache.keys.firstOrNull()
+                            if (firstKey != null) cache.remove(firstKey)
+                        }
+                        cache[url] = bmp
+                    }
+                    bmp
+                }.getOrNull()
+            }
+            deferred.complete(loaded)
+            loaded
+        } finally {
+            synchronized(inFlight) {
+                inFlight.remove(url)
+            }
         }
     }
 
@@ -63,6 +142,7 @@ object ImageMemoryCache {
 
     fun clear() {
         synchronized(cache) { cache.clear() }
+        clearDiskImageCache()
     }
 }
 
@@ -120,10 +200,14 @@ fun RemoteThumbnail(
     onBitmapLoaded: ((ImageBitmap?) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    val targetPx = if (size >= 140.dp) 544 else 120
+    val normalizedUrl = remember(url, targetPx) { normalizeThumbnailUrl(url, targetPx) }
+    var bitmap by remember(normalizedUrl) {
+        mutableStateOf<ImageBitmap?>(normalizedUrl?.let(ImageMemoryCache::getCachedImmediate))
+    }
 
-    LaunchedEffect(url) {
-        val loaded = if (!url.isNullOrBlank()) ImageMemoryCache.load(url) else null
+    LaunchedEffect(normalizedUrl) {
+        val loaded = if (normalizedUrl != null) ImageMemoryCache.load(normalizedUrl) else null
         bitmap = loaded
         onBitmapLoaded?.invoke(loaded)
     }

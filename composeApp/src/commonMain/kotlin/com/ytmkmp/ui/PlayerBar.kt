@@ -25,28 +25,27 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.ytmkmp.player.PlaybackProgressState
 import com.ytmkmp.player.PlayerUiState
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun MiniPlayerBar(
     state: PlayerUiState,
+    progressFlow: StateFlow<PlaybackProgressState>,
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val track = state.currentTrack
-    val maxSec = state.durationSeconds.coerceAtLeast(1)
-    val progress = if (track != null) {
-        (state.positionSeconds.toFloat() / maxSec.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -55,10 +54,7 @@ fun MiniPlayerBar(
     ) {
         Column {
             if (track != null) {
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier.fillMaxWidth().height(2.dp),
-                )
+                MiniPlayerProgressBar(progressFlow = progressFlow, fallbackDurationSec = track.durationSeconds)
             } else {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             }
@@ -108,12 +104,7 @@ fun MiniPlayerBar(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
-                            Text(
-                                text = "${formatMmSs(state.positionSeconds)}/${formatMmSs(maxSec)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
+                            MiniPlayerTimeLabel(progressFlow = progressFlow, fallbackDurationSec = track.durationSeconds)
                         }
                     }
 
@@ -143,6 +134,35 @@ fun MiniPlayerBar(
             }
         }
     }
+}
+
+@Composable
+private fun MiniPlayerProgressBar(
+    progressFlow: StateFlow<PlaybackProgressState>,
+    fallbackDurationSec: Int,
+) {
+    val progress by progressFlow.collectAsState()
+    val maxSec = progress.durationSeconds.takeIf { it > 0 } ?: fallbackDurationSec.coerceAtLeast(1)
+    val ratio = (progress.positionSeconds.toFloat() / maxSec.toFloat()).coerceIn(0f, 1f)
+    LinearProgressIndicator(
+        progress = { ratio },
+        modifier = Modifier.fillMaxWidth().height(2.dp),
+    )
+}
+
+@Composable
+private fun MiniPlayerTimeLabel(
+    progressFlow: StateFlow<PlaybackProgressState>,
+    fallbackDurationSec: Int,
+) {
+    val progress by progressFlow.collectAsState()
+    val maxSec = progress.durationSeconds.takeIf { it > 0 } ?: fallbackDurationSec.coerceAtLeast(1)
+    Text(
+        text = "${formatMmSs(progress.positionSeconds)}/${formatMmSs(maxSec)}",
+        style = MaterialTheme.typography.labelSmall,
+        fontFamily = FontFamily.Monospace,
+        color = MaterialTheme.colorScheme.primary,
+    )
 }
 
 fun formatMmSs(totalSeconds: Int): String {

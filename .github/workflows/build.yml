@@ -24,12 +24,12 @@ jobs:
       - name: Package single-file Linux AppImage
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.5.4"; fi
+          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.5.5"; fi
           APP_DIR="composeApp/build/AppDir"
           rm -rf "$APP_DIR"
           mkdir -p "$APP_DIR/usr"
           cp -a composeApp/build/compose/binaries/main/app/YCubeMusic/* "$APP_DIR/usr/"
-          cp "$APP_DIR/usr/lib/YCubeMusic.png" "$APP_DIR/ycube-music.png"
+          cp "$APP_DIR/usr/lib/YCubeMusic.png" "$APP_DIR/ycube-music.png" || cp composeApp/src/desktopMain/resources/icon.png "$APP_DIR/ycube-music.png"
           cat > "$APP_DIR/ycube-music.desktop" <<'EOF'
           [Desktop Entry]
           Type=Application
@@ -71,18 +71,18 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build Android Debug APK
+      - name: Build Android Release APK (R8/Proguard)
         run: |
-          chmod +x gradlew && ./gradlew :composeApp:assembleDebug --stacktrace
+          chmod +x gradlew && ./gradlew :composeApp:assembleRelease --stacktrace
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.5.4"; fi
-          APK_SRC=$(ls composeApp/build/outputs/apk/debug/*.apk | head -n 1)
-          mv "$APK_SRC" "composeApp/build/outputs/apk/debug/YCubeMusic-${VERSION}.apk"
+          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.5.5"; fi
+          APK_SRC=$(ls composeApp/build/outputs/apk/release/*.apk | head -n 1)
+          mv "$APK_SRC" "composeApp/build/outputs/apk/release/YCubeMusic-${VERSION}.apk"
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: composeApp/build/outputs/apk/debug/YCubeMusic-*.apk
+          path: composeApp/build/outputs/apk/release/YCubeMusic-*.apk
           if-no-files-found: error
 
   build-windows:
@@ -100,7 +100,7 @@ jobs:
         shell: bash
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.5.4"; fi
+          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.5.5"; fi
           EXE_SRC=$(ls composeApp/build/compose/binaries/main/exe/*.exe | head -n 1)
           MSI_SRC=$(ls composeApp/build/compose/binaries/main/msi/*.msi | head -n 1)
           if [ "$EXE_SRC" != "composeApp/build/compose/binaries/main/exe/YCubeMusic-${VERSION}.exe" ]; then

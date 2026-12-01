@@ -98,8 +98,8 @@ android {
         applicationId = "com.ytmkmp.player"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 10
-        versionName = "1.0.5.4"
+        versionCode = 11
+        versionName = "1.0.5.5"
     }
 
     packaging {
@@ -110,7 +110,13 @@ android {
 
     buildTypes {
         getByName("release") {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 
@@ -153,12 +159,14 @@ compose.desktop {
             modules("java.sql", "java.naming", "jdk.jsobject", "jdk.xml.dom", "jdk.unsupported", "jdk.httpserver")
 
             windows {
+                iconFile.set(project.file("src/desktopMain/resources/icon.ico"))
                 menuGroup = "YCube Music"
                 upgradeUuid = "8f4b2c19-9e77-41b0-a552-6a1f9c4e1201"
                 perUserInstall = true
             }
 
             linux {
+                iconFile.set(project.file("src/desktopMain/resources/icon.png"))
                 packageName = "ycube-music"
                 debMaintainer = "ycube-music@local"
             }

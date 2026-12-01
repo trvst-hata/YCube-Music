@@ -5,6 +5,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -19,6 +21,7 @@ import com.ytmkmp.data.DatabaseDriverFactory
 import com.ytmkmp.player.DesktopTrayController
 import com.ytmkmp.player.PlatformAudioEngine
 import com.ytmkmp.player.PlaybackController
+import javax.imageio.ImageIO
 
 fun main() {
     // Fix JavaFX WebView & Media rendering on Linux (Wayland/Mesa)
@@ -53,6 +56,14 @@ fun main() {
             }
         }
 
+        val windowIcon = remember {
+            runCatching {
+                Thread.currentThread().contextClassLoader.getResourceAsStream("icon.png")?.use { stream ->
+                    BitmapPainter(ImageIO.read(stream).toComposeImageBitmap())
+                }
+            }.getOrNull()
+        }
+
         Window(
             visible = windowVisible,
             onCloseRequest = {
@@ -65,6 +76,7 @@ fun main() {
                 }
             },
             title = "YCube Music",
+            icon = windowIcon,
             state = rememberWindowState(width = 1240.dp, height = 800.dp),
             onPreviewKeyEvent = { event ->
                 if (event.type == KeyEventType.KeyDown) {

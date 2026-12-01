@@ -116,7 +116,7 @@ fun HomeScreen(
                 }
             } else {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(resumePlaylists, key = { it.playlist.id }) { stats ->
+                    items(resumePlaylists, key = { it.playlist.id }, contentType = { "resume_card" }) { stats ->
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
                             shape = MaterialTheme.shapes.medium,
@@ -195,7 +195,7 @@ fun HomeScreen(
                 }
             }
         } else {
-            items(recommendations, key = { "rec_${it.videoId}" }) { track ->
+            items(recommendations, key = { "rec_${it.videoId}" }, contentType = { "home_track" }) { track ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -241,7 +241,7 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text("Nghe gần đây (${recentHistory.size})", style = MaterialTheme.typography.titleMedium)
             }
-            items(recentHistory.take(10), key = { "hist_${it.id}" }) { item ->
+            items(recentHistory.take(10), key = { "hist_${it.id}" }, contentType = { "home_history" }) { item ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier

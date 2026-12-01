@@ -56,6 +56,9 @@ class PlaybackController(
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
+    private val _progress = MutableStateFlow(PlaybackProgressState())
+    val progress: StateFlow<PlaybackProgressState> = _progress.asStateFlow()
+
     private var activeSession: AuthSession? = null
     private var activeShuffleRules: ShuffleRuleConfig = ShuffleRuleConfig()
     private var playJob: Job? = null
@@ -96,7 +99,7 @@ class PlaybackController(
         scope.launch {
             engine.positionMs.collect { posMs ->
                 if (_state.value.streamResolved) {
-                    _state.update {
+                    _progress.update {
                         it.copy(
                             positionMs = posMs,
                             positionSeconds = (posMs / 1000L).toInt(),
@@ -108,7 +111,7 @@ class PlaybackController(
         scope.launch {
             engine.durationMs.collect { durMs ->
                 if (_state.value.streamResolved && durMs > 0L) {
-                    _state.update {
+                    _progress.update {
                         it.copy(
                             durationMs = durMs,
                             durationSeconds = (durMs / 1000L).toInt(),
@@ -198,13 +201,16 @@ class PlaybackController(
         engine.stop()
 
         val initialPosMs = explicitStartMs ?: 0L
+        val initialDurSec = track.durationSeconds.coerceAtLeast(1)
+        _progress.value = PlaybackProgressState(
+            positionMs = initialPosMs,
+            durationMs = initialDurSec * 1000L,
+            positionSeconds = (initialPosMs / 1000L).toInt(),
+            durationSeconds = initialDurSec,
+        )
         _state.update {
             it.copy(
                 currentIndex = index,
-                positionMs = initialPosMs,
-                positionSeconds = (initialPosMs / 1000L).toInt(),
-                durationSeconds = track.durationSeconds.coerceAtLeast(1),
-                durationMs = track.durationSeconds.coerceAtLeast(1) * 1000L,
                 isPlaying = false,
                 isBuffering = true,
                 streamResolved = false,
@@ -224,10 +230,14 @@ class PlaybackController(
         if (track.isDemoTrack) {
             scope.launch {
                 val resumeMs = explicitStartMs ?: resolveSavedProgressMs(track.videoId, track.durationSeconds * 1000L)
-                _state.update {
+                _progress.update {
                     it.copy(
                         positionMs = resumeMs,
                         positionSeconds = (resumeMs / 1000L).toInt(),
+                    )
+                }
+                _state.update {
+                    it.copy(
                         isBuffering = false,
                         isPlaying = true,
                         streamResolved = false,
@@ -251,15 +261,19 @@ class PlaybackController(
                     durationSeconds = resolvedDurationSec,
                     thumbnailUrl = info.thumbnailUrl ?: track.thumbnailUrl,
                 )
+                _progress.update {
+                    it.copy(
+                        durationSeconds = resolvedDurationSec.coerceAtLeast(1),
+                        durationMs = resolvedDurationMs,
+                        positionMs = startMs,
+                        positionSeconds = (startMs / 1000L).toInt(),
+                    )
+                }
                 _state.update { cur ->
                     val updatedQueue = cur.queue.toMutableList()
                     if (index in updatedQueue.indices) updatedQueue[index] = updatedTrack
                     cur.copy(
                         queue = updatedQueue,
-                        durationSeconds = resolvedDurationSec.coerceAtLeast(1),
-                        durationMs = resolvedDurationMs,
-                        positionMs = startMs,
-                        positionSeconds = (startMs / 1000L).toInt(),
                         chapters = info.chapters,
                     )
                 }
@@ -328,7 +342,7 @@ class PlaybackController(
     fun toggleVideoMode() {
         val cur = _state.value
         val nextVideoMode = !cur.videoMode
-        val resumeMs = cur.positionMs
+        val resumeMs = _progress.value.positionMs
         _state.update { it.copy(videoMode = nextVideoMode) }
         val track = cur.currentTrack ?: return
         if (!track.isDemoTrack && cur.currentIndex >= 0) {
@@ -339,7 +353,7 @@ class PlaybackController(
     fun ensureAudioOnlyOnBackground() {
         val cur = _state.value
         if (!cur.videoMode) return
-        val resumeMs = cur.positionMs
+        val resumeMs = _progress.value.positionMs
         _state.update { it.copy(videoMode = false) }
         val track = cur.currentTrack ?: return
         if (!track.isDemoTrack && cur.currentIndex >= 0) {
@@ -439,7 +453,7 @@ class PlaybackController(
                     stopPeriodicProgressSaverAndFlush()
                 }
             } else {
-                playAtIndex(cur.currentIndex, explicitStartMs = cur.positionMs)
+                playAtIndex(cur.currentIndex, explicitStartMs = _progress.value.positionMs)
             }
             return
         }
@@ -458,9 +472,9 @@ class PlaybackController(
     fun seekTo(seconds: Int) = seekToMs(seconds.coerceAtLeast(0) * 1000L)
 
     fun seekToMs(positionMs: Long) {
-        val maxMs = _state.value.durationMs.coerceAtLeast(1000L)
+        val maxMs = _progress.value.durationMs.coerceAtLeast(1000L)
         val clamped = positionMs.coerceIn(0L, maxMs)
-        _state.update {
+        _progress.update {
             it.copy(
                 positionMs = clamped,
                 positionSeconds = (clamped / 1000L).toInt(),
@@ -493,7 +507,8 @@ class PlaybackController(
             engine.stop()
             demoTimerJob?.cancel()
             progressSaveJob?.cancel()
-            _state.update { it.copy(isPlaying = false, positionSeconds = 0, positionMs = 0L) }
+            _progress.update { it.copy(positionSeconds = 0, positionMs = 0L) }
+            _state.update { it.copy(isPlaying = false) }
         }
     }
 
@@ -501,7 +516,7 @@ class PlaybackController(
         persistCurrentProgressAsync()
         val cur = _state.value
         if (cur.queue.isEmpty()) return
-        if (cur.positionSeconds > 4) {
+        if (_progress.value.positionSeconds > 4) {
             seekTo(0)
             return
         }
@@ -582,8 +597,9 @@ class PlaybackController(
             engine.stop()
             demoTimerJob?.cancel()
             progressSaveJob?.cancel()
+            _progress.value = PlaybackProgressState()
             _state.update {
-                it.copy(queue = emptyList(), currentIndex = -1, isPlaying = false, positionSeconds = 0, positionMs = 0L)
+                it.copy(queue = emptyList(), currentIndex = -1, isPlaying = false)
             }
             return
         }
@@ -693,9 +709,10 @@ class PlaybackController(
 
     private fun persistCurrentProgressAsync() {
         val snapshot = _state.value
+        val prog = _progress.value
         val track = snapshot.currentTrack ?: return
-        val posMs = snapshot.positionMs
-        val durMs = snapshot.durationMs
+        val posMs = prog.positionMs
+        val durMs = prog.durationMs
         if (posMs <= 0L) return
         scope.launch {
             runCatching {
@@ -707,19 +724,21 @@ class PlaybackController(
 
     private suspend fun saveProgressSnapshot() {
         val snapshot = _state.value
+        val prog = _progress.value
         val track = snapshot.currentTrack ?: return
-        if (!snapshot.isPlaying || snapshot.positionMs <= 0L) return
+        if (!snapshot.isPlaying || prog.positionMs <= 0L) return
         runCatching {
-            repository.upsertPlaybackProgress(track.videoId, snapshot.positionMs, snapshot.durationMs)
+            repository.upsertPlaybackProgress(track.videoId, prog.positionMs, prog.durationMs)
             onProgressPersisted?.invoke()
         }
     }
 
     private suspend fun handleTrackEnded() {
         val cur = _state.value
+        val prog = _progress.value
         val finished = cur.currentTrack ?: return
         runCatching {
-            repository.upsertPlaybackProgress(finished.videoId, cur.durationMs, cur.durationMs)
+            repository.upsertPlaybackProgress(finished.videoId, prog.durationMs, prog.durationMs)
             onProgressPersisted?.invoke()
         }
         if (finished.localTrackId >= 0) {
@@ -737,11 +756,11 @@ class PlaybackController(
         demoTimerJob = scope.launch {
             while (_state.value.isPlaying && !_state.value.streamResolved) {
                 delay(1000L)
-                val cur = _state.value
-                val maxSec = cur.durationSeconds.coerceAtLeast(1)
-                val nextSec = cur.positionSeconds + 1
+                val curProg = _progress.value
+                val maxSec = curProg.durationSeconds.coerceAtLeast(1)
+                val nextSec = curProg.positionSeconds + 1
                 if (nextSec < maxSec) {
-                    _state.update {
+                    _progress.update {
                         it.copy(
                             positionSeconds = nextSec,
                             positionMs = nextSec * 1000L,

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -26,12 +27,15 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -46,12 +50,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,9 +77,15 @@ fun SearchScreen(
     browseDetailTracks: List<RemoteTrack>,
     playlists: List<PlaylistStats>,
     selectedTracks: Map<String, RemoteTrack>,
+    recentQueries: List<String>,
+    suggestions: List<String>,
     searching: Boolean,
+    loadingMore: Boolean,
     authenticated: Boolean,
+    onQueryChange: (String) -> Unit,
     onSearch: (String, SearchFilter) -> Unit,
+    onLoadMore: (SearchFilter) -> Unit,
+    onDeleteRecentQuery: (String) -> Unit,
     onOpenBrowseItem: (RemoteBrowseItem) -> Unit,
     onCloseBrowseDetail: () -> Unit,
     onToggleSelectTrack: (RemoteTrack) -> Unit,
@@ -87,7 +100,18 @@ fun SearchScreen(
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(SearchFilter.ALL) }
     var showReviewDialog by remember { mutableStateOf(false) }
+    var showSuggestionsBox by remember { mutableStateOf(false) }
     val selectedList = selectedTracks.values.toList()
+
+    fun submitSearch(targetQuery: String) {
+        val clean = targetQuery.trim()
+        if (clean.isEmpty()) return
+        query = clean
+        onQueryChange(clean)
+        showSuggestionsBox = false
+        onCloseBrowseDetail()
+        onSearch(clean, filter)
+    }
 
     if (showReviewDialog) {
         AlertDialog(
@@ -95,7 +119,7 @@ fun SearchScreen(
             title = { Text("Đã chọn ${selectedList.size} bài hát") },
             text = {
                 LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
-                    items(selectedList, key = { it.videoId }) { track ->
+                    items(selectedList, key = { it.videoId }, contentType = { "selected_review_track" }) { track ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -142,42 +166,129 @@ fun SearchScreen(
             ) {
                 OutlinedTextField(
                     value = query,
-                    onValueChange = { query = it },
+                    onValueChange = {
+                        query = it
+                        onQueryChange(it)
+                        showSuggestionsBox = true
+                    },
                     placeholder = { Text("Tìm bài hát, video YouTube, podcast, playlist...") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    query = ""
+                                    onQueryChange("")
+                                    showSuggestionsBox = true
+                                },
+                            ) {
+                                Icon(Icons.Default.Clear, contentDescription = "Xóa")
+                            }
+                        }
+                    },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(
                         onSearch = {
                             if (!searching && query.isNotBlank()) {
-                                onCloseBrowseDetail()
-                                onSearch(query, filter)
+                                submitSearch(query)
                             }
                         },
                     ),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .onFocusChanged { focusState ->
+                            if (focusState.isFocused) {
+                                showSuggestionsBox = true
+                            }
+                        },
                 )
                 Button(
-                    onClick = {
-                        onCloseBrowseDetail()
-                        onSearch(query, filter)
-                    },
+                    onClick = { submitSearch(query) },
                     enabled = !searching && query.isNotBlank(),
                 ) {
                     Text("Tìm")
                 }
             }
 
+            // Live YouTube Autocomplete + SQLite Recent Search History panel
+            val hasDropdownEntries = if (query.isBlank()) recentQueries.isNotEmpty() else suggestions.isNotEmpty()
+            if (showSuggestionsBox && hasDropdownEntries && browseDetailTitle == null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = MaterialTheme.shapes.small,
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
+                ) {
+                    LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                        if (query.isBlank()) {
+                            items(recentQueries, key = { "hist_q_$it" }, contentType = { "recent_query" }) { histQ ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { submitSearch(histQ) }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.History,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Spacer(modifier = Modifier.padding(horizontal = 6.dp))
+                                    Text(
+                                        text = histQ,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(onClick = { onDeleteRecentQuery(histQ) }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Xóa lịch sử")
+                                    }
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                            }
+                        } else {
+                            items(suggestions, key = { "sug_$it" }, contentType = { "autocomplete_suggestion" }) { sug ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { submitSearch(sug) }
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Search,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Spacer(modifier = Modifier.padding(horizontal = 6.dp))
+                                    Text(
+                                        text = sug,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(8.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(SearchFilter.entries) { f ->
+                items(SearchFilter.entries, key = { it.name }, contentType = { "search_filter_chip" }) { f ->
                     FilterChip(
                         selected = filter == f,
                         onClick = {
                             filter = f
                             if (query.isNotBlank()) {
-                                onCloseBrowseDetail()
-                                onSearch(query, f)
+                                submitSearch(query)
                             }
                         },
                         label = { Text(f.label) },
@@ -237,8 +348,21 @@ fun SearchScreen(
                         )
                     }
                 } else {
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        items(response.browseItems, key = { "pl_${it.browseId}" }) { item ->
+                    val playlistListState = rememberLazyListState()
+                    val reachedEnd by remember(response.nextContinuation, loadingMore, searching) {
+                        derivedStateOf {
+                            val total = playlistListState.layoutInfo.totalItemsCount
+                            val lastVisible = playlistListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                            total > 0 && lastVisible >= total - 4
+                        }
+                    }
+                    LaunchedEffect(reachedEnd, response.nextContinuation, loadingMore, searching) {
+                        if (reachedEnd && response.nextContinuation != null && !loadingMore && !searching) {
+                            onLoadMore(filter)
+                        }
+                    }
+                    LazyColumn(state = playlistListState, modifier = Modifier.fillMaxSize()) {
+                        items(response.browseItems, key = { "pl_${it.browseId}" }, contentType = { "search_playlist_card" }) { item ->
                             PlaylistSearchCard(
                                 item = item,
                                 authenticated = authenticated,
@@ -247,16 +371,35 @@ fun SearchScreen(
                                 onClone = { saveRemote -> onClonePlaylist(item, saveRemote) },
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                        }
+                        if (response.nextContinuation != null || loadingMore) {
+                            item(key = "pl_load_more", contentType = "load_more_footer") {
+                                SearchLoadMoreFooter(loadingMore = loadingMore, onLoadMore = { onLoadMore(filter) })
+                            }
                         }
                     }
                 }
             } else {
+                val mainListState = rememberLazyListState()
+                val reachedEnd by remember(response.nextContinuation, loadingMore, searching) {
+                    derivedStateOf {
+                        val total = mainListState.layoutInfo.totalItemsCount
+                        val lastVisible = mainListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                        total > 0 && lastVisible >= total - 4
+                    }
+                }
+                LaunchedEffect(reachedEnd, response.nextContinuation, loadingMore, searching) {
+                    if (reachedEnd && response.nextContinuation != null && !loadingMore && !searching) {
+                        onLoadMore(filter)
+                    }
+                }
                 LazyColumn(
+                    state = mainListState,
                     contentPadding = PaddingValues(bottom = 12.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     if (filter == SearchFilter.ALL && response.browseItems.isNotEmpty()) {
-                        items(response.browseItems, key = { "all_pl_${it.browseId}" }) { item ->
+                        items(response.browseItems, key = { "all_pl_${it.browseId}" }, contentType = { "search_playlist_card" }) { item ->
                             PlaylistSearchCard(
                                 item = item,
                                 authenticated = authenticated,
@@ -267,7 +410,7 @@ fun SearchScreen(
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                         }
                     }
-                    items(response.tracks, key = { "tr_${it.videoId}" }) { track ->
+                    items(response.tracks, key = { "tr_${it.videoId}" }, contentType = { "search_track_row" }) { track ->
                         TrackSearchRow(
                             track = track,
                             playlists = playlists,
@@ -278,6 +421,11 @@ fun SearchScreen(
                             onAddToPlaylist = { pid -> onAddToPlaylist(pid, track) },
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                    }
+                    if (response.nextContinuation != null || loadingMore) {
+                        item(key = "main_load_more", contentType = "load_more_footer") {
+                            SearchLoadMoreFooter(loadingMore = loadingMore, onLoadMore = { onLoadMore(filter) })
+                        }
                     }
                 }
             }
@@ -307,6 +455,25 @@ fun SearchScreen(
                         Text("Tạo Playlist Mới", maxLines = 1)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchLoadMoreFooter(
+    loadingMore: Boolean,
+    onLoadMore: () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+    ) {
+        if (loadingMore) {
+            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.padding(4.dp))
+        } else {
+            OutlinedButton(onClick = onLoadMore) {
+                Text("Tải thêm kết quả")
             }
         }
     }
@@ -403,7 +570,7 @@ private fun TrackSearchResultList(
         contentPadding = PaddingValues(bottom = 12.dp),
         modifier = modifier,
     ) {
-        items(tracks, key = { it.videoId }) { track ->
+        items(tracks, key = { it.videoId }, contentType = { "browse_track_row" }) { track ->
             TrackSearchRow(
                 track = track,
                 playlists = playlists,

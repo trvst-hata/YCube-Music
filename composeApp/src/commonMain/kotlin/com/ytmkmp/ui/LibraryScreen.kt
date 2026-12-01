@@ -186,7 +186,7 @@ fun LibraryScreen(
                     contentPadding = PaddingValues(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(playlists, key = { it.playlist.id }) { stats ->
+                    items(playlists, key = { it.playlist.id }, contentType = { "sidebar_playlist" }) { stats ->
                         PlaylistCardItem(
                             stats = stats,
                             selected = stats.playlist.id == activePlaylistId,
@@ -279,7 +279,7 @@ fun LibraryScreen(
                     .fillMaxWidth()
                     .height(64.dp),
             ) {
-                items(playlists, key = { it.playlist.id }) { stats ->
+                items(playlists, key = { it.playlist.id }, contentType = { "mobile_playlist_chip" }) { stats ->
                     PlaylistChip(
                         stats = stats,
                         selected = stats.playlist.id == activePlaylistId,
@@ -372,6 +372,12 @@ private fun PlaylistCardItem(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
+                    text = if (stats.playlist.isEditable != 0L) "Tự tạo" else "Đã lưu",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (stats.playlist.isEditable != 0L) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
                     text = "C${stats.playlist.currentCycle}",
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.labelSmall,
@@ -432,7 +438,7 @@ private fun PlaylistChip(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = "C${stats.playlist.currentCycle} · ${stats.playedTracks}/${stats.totalTracks}",
+                text = "C${stats.playlist.currentCycle} · ${stats.playedTracks}/${stats.totalTracks} · ${if (stats.playlist.isEditable != 0L) "Tự tạo" else "Đã lưu"}",
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -504,7 +510,7 @@ private fun TrackListPane(
                                     modifier = Modifier.height(14.dp).width(14.dp),
                                 )
                                 Text(
-                                    text = "Read-Only",
+                                    text = if (activeStats.playlist.isEditable != 0L) "Read-Only" else "Đã lưu (Chỉ đọc)",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = FontFamily.Monospace,
                                     color = MaterialTheme.colorScheme.primary,
@@ -571,7 +577,7 @@ private fun TrackListPane(
                 contentPadding = PaddingValues(bottom = if (selectedTrackIds.isNotEmpty()) 96.dp else 12.dp),
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             ) {
-                items(tracks, key = { it.id }) { track ->
+                items(tracks, key = { it.id }, contentType = { "library_track" }) { track ->
                     val isPlayed = track.isPlayedInCycle != 0L
                     val isSelected = track.id in selectedTrackIds
                     val isResumeTarget = activeStats?.playlist?.lastTrackId == track.videoId
@@ -1008,7 +1014,7 @@ private fun ImportPlaylistUrlDialog(
                         LazyColumn(
                             modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
                         ) {
-                            items(searchResults, key = { it.browseId }) { item ->
+                            items(searchResults, key = { it.browseId }, contentType = { "import_playlist_result" }) { item ->
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),

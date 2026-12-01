@@ -64,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -80,11 +81,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ytmkmp.api.VideoChapter
+import com.ytmkmp.player.PlaybackProgressState
 import com.ytmkmp.player.PlatformAudioEngine
 import com.ytmkmp.player.PlatformVideoSurface
 import com.ytmkmp.player.PlayerUiState
 import com.ytmkmp.player.QueueTrack
 import com.ytmkmp.player.RepeatMode
+import kotlinx.coroutines.flow.StateFlow
 
 private enum class NowPlayingTab(val label: String) {
     PLAYER("Đang phát"),
@@ -98,6 +101,7 @@ fun NowPlayingScreen(
     isWideScreen: Boolean,
     audioEngine: PlatformAudioEngine,
     state: PlayerUiState,
+    progressFlow: StateFlow<PlaybackProgressState>,
     onCollapse: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onPrevious: () -> Unit,
@@ -180,16 +184,11 @@ fun NowPlayingScreen(
                 }
 
                 if (track.localTrackId >= 0) {
-                    TextButton(
-                        onClick = { onSaveResumePoint(track, formatMmSs(state.positionSeconds)) },
-                    ) {
-                        Icon(
-                            Icons.Default.BookmarkAdd,
-                            contentDescription = "Lưu điểm dừng",
-                            modifier = Modifier.padding(end = 4.dp),
-                        )
-                        Text(formatMmSs(state.positionSeconds), fontFamily = FontFamily.Monospace)
-                    }
+                    SaveResumePointButton(
+                        track = track,
+                        progressFlow = progressFlow,
+                        onSaveResumePoint = onSaveResumePoint,
+                    )
                 } else {
                     Spacer(modifier = Modifier.width(48.dp))
                 }
@@ -242,6 +241,7 @@ fun NowPlayingScreen(
                         track = track,
                         audioEngine = audioEngine,
                         state = state,
+                        progressFlow = progressFlow,
                         artworkSize = 270.dp,
                         onBitmapLoaded = { bmp ->
                             if (bmp != null) dominantColor = extractDominantColor(bmp)
@@ -294,7 +294,7 @@ fun NowPlayingScreen(
                             when (rightSideTab) {
                                 NowPlayingTab.CHAPTERS -> ChaptersPanel(
                                     chapters = state.chapters,
-                                    positionMs = state.positionMs,
+                                    progressFlow = progressFlow,
                                     onSeekChapter = { onSeekMs(it.startTimeMs) },
                                     modifier = Modifier.weight(1f).fillMaxWidth(),
                                 )
@@ -322,6 +322,7 @@ fun NowPlayingScreen(
                             track = track,
                             audioEngine = audioEngine,
                             state = state,
+                            progressFlow = progressFlow,
                             artworkSize = 230.dp,
                             onBitmapLoaded = { bmp ->
                                 if (bmp != null) dominantColor = extractDominantColor(bmp)
@@ -346,7 +347,7 @@ fun NowPlayingScreen(
                         )
                         NowPlayingTab.CHAPTERS -> ChaptersPanel(
                             chapters = state.chapters,
-                            positionMs = state.positionMs,
+                            progressFlow = progressFlow,
                             onSeekChapter = { onSeekMs(it.startTimeMs) },
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -363,10 +364,30 @@ fun NowPlayingScreen(
 }
 
 @Composable
+private fun SaveResumePointButton(
+    track: QueueTrack,
+    progressFlow: StateFlow<PlaybackProgressState>,
+    onSaveResumePoint: (QueueTrack, String) -> Unit,
+) {
+    val progress by progressFlow.collectAsState()
+    TextButton(
+        onClick = { onSaveResumePoint(track, formatMmSs(progress.positionSeconds)) },
+    ) {
+        Icon(
+            Icons.Default.BookmarkAdd,
+            contentDescription = "Lưu điểm dừng",
+            modifier = Modifier.padding(end = 4.dp),
+        )
+        Text(formatMmSs(progress.positionSeconds), fontFamily = FontFamily.Monospace)
+    }
+}
+
+@Composable
 private fun PlayerControlsPanel(
     track: QueueTrack,
     audioEngine: PlatformAudioEngine,
     state: PlayerUiState,
+    progressFlow: StateFlow<PlaybackProgressState>,
     artworkSize: androidx.compose.ui.unit.Dp,
     onBitmapLoaded: (androidx.compose.ui.graphics.ImageBitmap?) -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -379,10 +400,6 @@ private fun PlayerControlsPanel(
     onToggleLike: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val maxSec = state.durationSeconds.coerceAtLeast(1)
-    var dragging by remember { mutableStateOf(false) }
-    var dragValue by remember { mutableFloatStateOf(0f) }
-    val displaySeconds = if (dragging) dragValue.toInt() else state.positionSeconds.coerceIn(0, maxSec)
     val isLiked = track.videoId in state.likedVideoIds
 
     Column(
@@ -447,38 +464,13 @@ private fun PlayerControlsPanel(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Seekbar
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-            Slider(
-                value = displaySeconds.toFloat(),
-                onValueChange = {
-                    dragging = true
-                    dragValue = it
-                },
-                onValueChangeFinished = {
-                    onSeekSeconds(dragValue.toInt())
-                    dragging = false
-                },
-                valueRange = 0f..maxSec.toFloat(),
-                modifier = Modifier.fillMaxWidth(),
+        // Seekbar (isolated leaf composable — prevents PlayerControlsPanel/parent recomposition)
+        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+            SeekBarSection(
+                progressFlow = progressFlow,
+                fallbackDurationSec = track.durationSeconds,
+                onSeekSeconds = onSeekSeconds,
             )
-            Row(
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = formatMmSs(displaySeconds),
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = formatMmSs(maxSec),
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -568,9 +560,55 @@ private fun PlayerControlsPanel(
 }
 
 @Composable
+private fun SeekBarSection(
+    progressFlow: StateFlow<PlaybackProgressState>,
+    fallbackDurationSec: Int,
+    onSeekSeconds: (Int) -> Unit,
+) {
+    val progress by progressFlow.collectAsState()
+    val maxSec = progress.durationSeconds.takeIf { it > 0 } ?: fallbackDurationSec.coerceAtLeast(1)
+    var dragging by remember { mutableStateOf(false) }
+    var dragValue by remember { mutableFloatStateOf(0f) }
+    val displaySeconds = if (dragging) dragValue.toInt() else progress.positionSeconds.coerceIn(0, maxSec)
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Slider(
+            value = displaySeconds.toFloat(),
+            onValueChange = {
+                dragging = true
+                dragValue = it
+            },
+            onValueChangeFinished = {
+                onSeekSeconds(dragValue.toInt())
+                dragging = false
+            },
+            valueRange = 0f..maxSec.toFloat(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = formatMmSs(displaySeconds),
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = formatMmSs(maxSec),
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
 private fun ChaptersPanel(
     chapters: List<VideoChapter>,
-    positionMs: Long,
+    progressFlow: StateFlow<PlaybackProgressState>,
     onSeekChapter: (VideoChapter) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -586,13 +624,18 @@ private fun ChaptersPanel(
         return
     }
 
-    val activeIdx = chapters.indexOfLast { it.startTimeMs <= positionMs }
+    val progress by progressFlow.collectAsState()
+    val activeIdx = chapters.indexOfLast { it.startTimeMs <= progress.positionMs }
 
     LazyColumn(
         contentPadding = PaddingValues(8.dp),
         modifier = modifier,
     ) {
-        itemsIndexed(chapters, key = { idx, c -> "${c.startTimeMs}_$idx" }) { idx, chapter ->
+        itemsIndexed(
+            items = chapters,
+            key = { idx, c -> "${c.startTimeMs}_$idx" },
+            contentType = { _, _ -> "chapter_item" },
+        ) { idx, chapter ->
             val isActive = idx == activeIdx
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -661,7 +704,11 @@ private fun QueuePanel(
         contentPadding = PaddingValues(8.dp),
         modifier = modifier,
     ) {
-        itemsIndexed(queue, key = { _, t -> t.queueKey }) { idx, item ->
+        itemsIndexed(
+            items = queue,
+            key = { _, t -> t.queueKey },
+            contentType = { _, _ -> "queue_item" },
+        ) { idx, item ->
             val isCurrent = idx == currentIndex
             var dragAccumulator by remember(item.queueKey) { mutableFloatStateOf(0f) }
 

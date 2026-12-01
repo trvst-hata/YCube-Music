@@ -109,7 +109,7 @@ fun ShuffleRulesScreen(
         Spacer(modifier = Modifier.height(8.dp))
 
         LazyColumn(modifier = Modifier.fillMaxSize()) {
-            items(recentHistory, key = { it.id }) { item ->
+            items(recentHistory, key = { it.id }, contentType = { "history_item" }) { item ->
                 Row(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),

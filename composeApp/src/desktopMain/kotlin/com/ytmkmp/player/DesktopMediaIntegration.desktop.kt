@@ -2,12 +2,14 @@ package com.ytmkmp.player
 
 import java.awt.BasicStroke
 import java.awt.Color
+import java.awt.Image
 import java.awt.MenuItem
 import java.awt.PopupMenu
 import java.awt.RenderingHints
 import java.awt.SystemTray
 import java.awt.TrayIcon
 import java.awt.image.BufferedImage
+import javax.imageio.ImageIO
 
 /**
  * Registers a native desktop System Tray controller (when supported by the OS)
@@ -81,7 +83,12 @@ class DesktopTrayController(
         trayIcon = null
     }
 
-    private fun createTrayGlyph(): BufferedImage {
+    private fun createTrayGlyph(): Image {
+        runCatching {
+            DesktopTrayController::class.java.getResourceAsStream("/icon.png")?.use { stream ->
+                return ImageIO.read(stream).getScaledInstance(32, 32, Image.SCALE_SMOOTH)
+            }
+        }
         val size = 32
         val img = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
         val g = img.createGraphics()

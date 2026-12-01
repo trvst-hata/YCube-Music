@@ -74,6 +74,7 @@ import com.ytmkmp.ui.NowPlayingScreen
 import com.ytmkmp.ui.SearchScreen
 import com.ytmkmp.ui.SettingsScreen
 import com.ytmkmp.ui.YtmAppTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class AppTab(val label: String) {
@@ -117,9 +118,14 @@ fun YtmKmpApp(
     var loadingHome by remember { mutableStateOf(false) }
 
     var searchResponse by remember { mutableStateOf(SearchResponse()) }
+    var searchQueryDraft by remember { mutableStateOf("") }
+    var submittedSearchQuery by remember { mutableStateOf("") }
+    var recentSearchQueries by remember { mutableStateOf<List<String>>(emptyList()) }
+    var autocompleteSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var browseDetailTitle by remember { mutableStateOf<String?>(null) }
     var browseDetailTracks by remember { mutableStateOf<List<RemoteTrack>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
+    var loadingMoreSearch by remember { mutableStateOf(false) }
 
     var batchSearchResults by remember { mutableStateOf<List<RemoteTrack>>(emptyList()) }
     var batchSearching by remember { mutableStateOf(false) }
@@ -140,6 +146,7 @@ fun YtmKmpApp(
         trackProgressMap = repository.getAllPlaybackProgressMap()
         shuffleRules = repository.getShuffleRules()
         recentHistory = repository.getRecentHistory()
+        recentSearchQueries = repository.getRecentSearchQueries()
         audioCacheBytes = audioEngine.getCacheSizeBytes()
         imageCacheCount = ImageMemoryCache.count()
     }
@@ -182,8 +189,25 @@ fun YtmKmpApp(
 
     LaunchedEffect(playerState) {
         onPlayerStateChanged?.invoke(playerState)
-        audioCacheBytes = controller.getAudioCacheSizeBytes()
-        imageCacheCount = ImageMemoryCache.count()
+    }
+
+    LaunchedEffect(playerState.currentTrack?.videoId, activeTab) {
+        if (activeTab == AppTab.SETTINGS || playerState.currentTrack != null) {
+            audioCacheBytes = controller.getAudioCacheSizeBytes()
+            imageCacheCount = ImageMemoryCache.count()
+        }
+    }
+
+    LaunchedEffect(searchQueryDraft) {
+        val trimmed = searchQueryDraft.trim()
+        if (trimmed.isEmpty()) {
+            autocompleteSuggestions = emptyList()
+            return@LaunchedEffect
+        }
+        delay(300L)
+        autocompleteSuggestions = runCatching {
+            repository.fetchAutocompleteSuggestions(trimmed)
+        }.getOrDefault(emptyList())
     }
 
     DisposableEffect(Unit) {
@@ -237,6 +261,7 @@ fun YtmKmpApp(
                         Column {
                             MiniPlayerBar(
                                 state = playerState,
+                                progressFlow = controller.progress,
                                 onExpand = {
                                     if (playerState.currentTrack != null) {
                                         showNowPlaying = true
@@ -450,15 +475,57 @@ fun YtmKmpApp(
                                     browseDetailTracks = browseDetailTracks,
                                     playlists = playlists,
                                     selectedTracks = batchSelectedTracks,
+                                    recentQueries = recentSearchQueries,
+                                    suggestions = autocompleteSuggestions,
                                     searching = searching,
+                                    loadingMore = loadingMoreSearch,
                                     authenticated = session != null,
+                                    onQueryChange = { draft -> searchQueryDraft = draft },
                                     onSearch = { q, filter ->
+                                        submittedSearchQuery = q
                                         scope.launch {
                                             searching = true
-                                            runCatching { repository.searchCatalog(session, q, filter) }
-                                                .onSuccess { searchResponse = it }
+                                            runCatching {
+                                                repository.saveSearchQuery(q)
+                                                recentSearchQueries = repository.getRecentSearchQueries()
+                                                repository.searchCatalog(session, q, filter)
+                                            }.onSuccess { searchResponse = it }
                                                 .onFailure { err -> showMessage("Tìm kiếm lỗi: ${err.message}") }
                                             searching = false
+                                        }
+                                    },
+                                    onLoadMore = { filter ->
+                                        val token = searchResponse.nextContinuation
+                                        if (token != null && !loadingMoreSearch && !searching) {
+                                            scope.launch {
+                                                loadingMoreSearch = true
+                                                runCatching {
+                                                    repository.searchCatalog(
+                                                        session = session,
+                                                        query = submittedSearchQuery,
+                                                        filter = filter,
+                                                        continuationToken = token,
+                                                    )
+                                                }.onSuccess { more ->
+                                                    val mergedTracks = (searchResponse.tracks + more.tracks).distinctBy { it.videoId }
+                                                    val mergedBrowse = (searchResponse.browseItems + more.browseItems)
+                                                        .distinctBy { it.browseId.removePrefix("VL") }
+                                                    searchResponse = SearchResponse(
+                                                        tracks = mergedTracks,
+                                                        browseItems = mergedBrowse,
+                                                        nextContinuation = more.nextContinuation,
+                                                    )
+                                                }.onFailure { err ->
+                                                    showMessage("Tải thêm lỗi: ${err.message}")
+                                                }
+                                                loadingMoreSearch = false
+                                            }
+                                        }
+                                    },
+                                    onDeleteRecentQuery = { target ->
+                                        scope.launch {
+                                            repository.deleteSearchQuery(target)
+                                            recentSearchQueries = repository.getRecentSearchQueries()
                                         }
                                     },
                                     onOpenBrowseItem = { item ->
@@ -717,6 +784,7 @@ fun YtmKmpApp(
                         isWideScreen = isWide,
                         audioEngine = audioEngine,
                         state = playerState,
+                        progressFlow = controller.progress,
                         onCollapse = { showNowPlaying = false },
                         onTogglePlayPause = { controller.togglePlayPause() },
                         onPrevious = { controller.previous() },

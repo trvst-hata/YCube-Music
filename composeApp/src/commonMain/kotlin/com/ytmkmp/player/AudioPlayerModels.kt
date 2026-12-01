@@ -1,6 +1,7 @@
 package com.ytmkmp.player
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Modifier
 import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.api.VideoChapter
@@ -13,6 +14,7 @@ enum class RepeatMode(val label: String) {
     ONE("Lặp 1 bài"),
 }
 
+@Immutable
 data class QueueTrack(
     val queueKey: String,
     val localTrackId: Long,
@@ -71,15 +73,20 @@ fun RemoteTrack.toQueueTrack(playlistId: String = "REMOTE", uniqueSuffix: String
     thumbnailUrl = thumbnailUrl,
 )
 
+@Immutable
+data class PlaybackProgressState(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val positionSeconds: Int = 0,
+    val durationSeconds: Int = 0,
+)
+
+@Immutable
 data class PlayerUiState(
     val queue: List<QueueTrack> = emptyList(),
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
-    val positionSeconds: Int = 0,
-    val durationSeconds: Int = 0,
-    val positionMs: Long = 0L,
-    val durationMs: Long = 0L,
     val volume: Float = 0.85f,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val smartShuffleEnabled: Boolean = false,

@@ -1,5 +1,6 @@
 package com.ytmkmp.api
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -13,14 +14,17 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
+@Immutable
 @Serializable
 data class RemotePlaylist(
     val id: String,
     val title: String,
     val trackCountHint: Int = 0,
     val thumbnailUrl: String? = null,
+    val isEditable: Boolean = true,
 )
 
+@Immutable
 @Serializable
 data class RemoteTrack(
     val videoId: String,
@@ -32,12 +36,14 @@ data class RemoteTrack(
     val thumbnailUrl: String? = null,
 )
 
+@Immutable
 @Serializable
 data class VideoChapter(
     val title: String,
     val startTimeMs: Long,
 )
 
+@Immutable
 @Serializable
 data class PlaybackInfo(
     val videoId: String,
@@ -56,6 +62,7 @@ data class PlaybackInfo(
     val requiresAuthHeaders: Boolean = false,
 )
 
+@Immutable
 @Serializable
 data class RemoteBrowseItem(
     val browseId: String,
@@ -65,18 +72,25 @@ data class RemoteBrowseItem(
     val kind: String = "ALBUM",
 )
 
+@Immutable
 data class SearchResponse(
     val tracks: List<RemoteTrack> = emptyList(),
     val browseItems: List<RemoteBrowseItem> = emptyList(),
+    val nextContinuation: String? = null,
 )
 
+@Immutable
 data class LyricsResult(
     val lyrics: String?,
     val source: String? = null,
 )
 
+@Immutable
 sealed interface PlaylistMoveOp {
+    @Immutable
     data class MoveBefore(val setVideoId: String, val successorSetVideoId: String) : PlaylistMoveOp
+
+    @Immutable
     data class MoveToEnd(val setVideoId: String) : PlaylistMoveOp
 }
 
@@ -92,6 +106,7 @@ enum class SearchFilter(val params: String, val label: String) {
     PLAYLIST("EgeKAQQoAEAB", "Playlist"),
 }
 
+@Immutable
 data class RemoveTrackItem(
     val videoId: String,
     val setVideoId: String,

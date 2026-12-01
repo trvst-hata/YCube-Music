@@ -1,5 +1,6 @@
 package com.ytmkmp.data
 
+import androidx.compose.runtime.Immutable
 import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.api.LyricsResult
 import com.ytmkmp.api.PlaybackInfo
@@ -23,12 +24,14 @@ import com.ytmkmp.shuffle.ShuffleTrackCandidate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+@Immutable
 data class PlaylistStats(
     val playlist: PlaylistEntity,
     val totalTracks: Int,
     val playedTracks: Int,
 )
 
+@Immutable
 data class SyncShuffleResult(
     val shufflePlan: ShufflePlanResult,
     val syncedToRemote: Boolean,
@@ -94,6 +97,7 @@ class PlaylistRepository(
                     playlistId = remotePl.id,
                     title = resolvedTitle.ifBlank { remotePl.title },
                     remoteTracks = tracks,
+                    isEditable = remotePl.isEditable,
                 )
                 syncedCount++
             }.onFailure { err ->
@@ -107,14 +111,18 @@ class PlaylistRepository(
     }
 
     suspend fun syncSinglePlaylist(session: AuthSession, playlistId: String) {
+        val existingEditable = withContext(Dispatchers.Default) {
+            q.selectPlaylistById(playlistId).executeAsOneOrNull()?.isEditable != 0L
+        }
         val (title, tracks) = client.fetchPlaylistTracks(session, playlistId)
-        upsertRemotePlaylist(playlistId, title, tracks)
+        upsertRemotePlaylist(playlistId, title, tracks, isEditable = existingEditable)
     }
 
     private suspend fun upsertRemotePlaylist(
         playlistId: String,
         title: String,
         remoteTracks: List<RemoteTrack>,
+        isEditable: Boolean = true,
     ) = withContext(Dispatchers.Default) {
         val now = currentUnixMillis()
         db.transaction {
@@ -126,6 +134,7 @@ class PlaylistRepository(
                 lastTrackId = existingPl?.lastTrackId,
                 lastTimestamp = existingPl?.lastTimestamp,
                 lastSyncedAt = now,
+                isEditable = if (isEditable) 1L else 0L,
             )
 
             val existingTracks = q.selectTracksByPlaylist(playlistId).executeAsList()
@@ -275,7 +284,25 @@ class PlaylistRepository(
         session: AuthSession?,
         query: String,
         filter: SearchFilter = SearchFilter.SONGS,
-    ): SearchResponse = client.searchCatalog(session, query, filter)
+        continuationToken: String? = null,
+    ): SearchResponse = client.searchCatalog(session, query, filter, continuationToken)
+
+    suspend fun fetchAutocompleteSuggestions(query: String): List<String> =
+        client.fetchAutocompleteSuggestions(query)
+
+    suspend fun getRecentSearchQueries(limit: Long = 10): List<String> = withContext(Dispatchers.Default) {
+        q.selectRecentSearchQueries(limit).executeAsList()
+    }
+
+    suspend fun saveSearchQuery(query: String) = withContext(Dispatchers.Default) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@withContext
+        q.upsertSearchQuery(query = trimmed, searchedAt = currentUnixMillis())
+    }
+
+    suspend fun deleteSearchQuery(query: String) = withContext(Dispatchers.Default) {
+        q.deleteSearchQuery(query)
+    }
 
     suspend fun fetchBrowseTracks(
         session: AuthSession?,
@@ -555,8 +582,8 @@ class PlaylistRepository(
         if (q.selectAllPlaylists().executeAsList().isNotEmpty()) return@withContext
         val now = currentUnixMillis()
         db.transaction {
-            q.upsertPlaylist("DEMO_FOCUS", "Late Night Coding", 1L, null, null, now)
-            q.upsertPlaylist("DEMO_VAULT", "Curated Favorites", 1L, null, null, now)
+            q.upsertPlaylist("DEMO_FOCUS", "Late Night Coding", 1L, null, null, now, 1L)
+            q.upsertPlaylist("DEMO_VAULT", "Curated Favorites", 1L, null, null, now, 1L)
 
             val demoTracks = listOf(
                 Triple("d1", "Aruarian Dance", "Nujabes"),

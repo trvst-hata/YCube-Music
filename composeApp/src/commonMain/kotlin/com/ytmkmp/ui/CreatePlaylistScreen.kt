@@ -95,7 +95,7 @@ fun CreatePlaylistScreen(
                             .fillMaxWidth()
                             .heightIn(max = 360.dp),
                     ) {
-                        items(selectedList, key = { it.videoId }) { track ->
+                        items(selectedList, key = { it.videoId }, contentType = { "selected_track" }) { track ->
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -418,7 +418,7 @@ private fun BatchSearchPane(
                 contentPadding = PaddingValues(vertical = 4.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                items(results, key = { it.videoId }) { track ->
+                items(results, key = { it.videoId }, contentType = { "batch_result" }) { track ->
                     val isChecked = track.videoId in selectedVideoIds
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

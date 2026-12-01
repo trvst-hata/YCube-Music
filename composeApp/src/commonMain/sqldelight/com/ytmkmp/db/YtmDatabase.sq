@@ -4,7 +4,8 @@ CREATE TABLE PlaylistEntity (
     currentCycle INTEGER NOT NULL DEFAULT 1,
     lastTrackId TEXT,
     lastTimestamp TEXT,
-    lastSyncedAt INTEGER NOT NULL DEFAULT 0
+    lastSyncedAt INTEGER NOT NULL DEFAULT 0,
+    isEditable INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE TrackEntity (
@@ -50,6 +51,13 @@ CREATE TABLE PlaybackProgress (
     updatedAt INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE SearchHistoryEntity (
+    query TEXT NOT NULL PRIMARY KEY,
+    searchedAt INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX idx_search_history_time ON SearchHistoryEntity(searchedAt DESC);
+
 -- Playlists
 selectAllPlaylists:
 SELECT * FROM PlaylistEntity ORDER BY title ASC;
@@ -58,11 +66,12 @@ selectPlaylistById:
 SELECT * FROM PlaylistEntity WHERE id = ?;
 
 upsertPlaylist:
-INSERT INTO PlaylistEntity(id, title, currentCycle, lastTrackId, lastTimestamp, lastSyncedAt)
-VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO PlaylistEntity(id, title, currentCycle, lastTrackId, lastTimestamp, lastSyncedAt, isEditable)
+VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
     title = excluded.title,
-    lastSyncedAt = excluded.lastSyncedAt;
+    lastSyncedAt = excluded.lastSyncedAt,
+    isEditable = excluded.isEditable;
 
 updatePlaylistCycle:
 UPDATE PlaylistEntity
@@ -145,3 +154,19 @@ SELECT * FROM PlaybackProgress WHERE videoId = ?;
 
 selectAllProgress:
 SELECT * FROM PlaybackProgress;
+
+-- Search History
+selectRecentSearchQueries:
+SELECT query FROM SearchHistoryEntity ORDER BY searchedAt DESC LIMIT ?;
+
+upsertSearchQuery:
+INSERT INTO SearchHistoryEntity(query, searchedAt)
+VALUES (?, ?)
+ON CONFLICT(query) DO UPDATE SET
+    searchedAt = excluded.searchedAt;
+
+deleteSearchQuery:
+DELETE FROM SearchHistoryEntity WHERE query = ?;
+
+clearSearchHistory:
+DELETE FROM SearchHistoryEntity;
