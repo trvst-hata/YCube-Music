@@ -8,8 +8,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -19,7 +22,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,15 +30,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import javafx.application.Platform
 import javafx.concurrent.Worker
-import javafx.embed.swing.JFXPanel
 import javafx.scene.Scene
 import javafx.scene.web.WebView
+import javafx.stage.Stage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -66,9 +68,9 @@ private val FALLBACK_FONT_CSS_DATA_URI: String by lazy {
 }
 
 private enum class DesktopAuthMode {
-    EMBEDDED_WEBVIEW,
-    MANUAL_COOKIE,
     BROWSER_SYNC,
+    MANUAL_COOKIE,
+    EMBEDDED_WEBVIEW,
 }
 
 @Composable
@@ -76,14 +78,16 @@ actual fun WebAuthDialog(
     onAuthSuccess: (AuthSession) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var mode by remember { mutableStateOf(DesktopAuthMode.EMBEDDED_WEBVIEW) }
-    var webViewError by remember { mutableStateOf<String?>(null) }
+    // Pure-Compose dialog: never embed heavyweight JFXPanel/SwingPanel inside Compose Dialog
+    // (on Linux Wayland/XWayland, JFXPanel inside Dialog freezes input & renders solid white).
+    var mode by remember { mutableStateOf(DesktopAuthMode.BROWSER_SYNC) }
+    var webViewStatus by remember { mutableStateOf<String?>(null) }
     var syncStatus by remember { mutableStateOf<String?>(null) }
     var syncingBrowser by remember { mutableStateOf(false) }
+    var webViewOpen by remember { mutableStateOf(false) }
     var currentUrl by remember { mutableStateOf(AuthSession.LOGIN_URL) }
-    var isLoading by remember { mutableStateOf(true) }
     var captured by remember { mutableStateOf(false) }
-    var jfxPanel by remember { mutableStateOf<JFXPanel?>(null) }
+    var fxStage by remember { mutableStateOf<Stage?>(null) }
     val scope = rememberCoroutineScope()
 
     val cookieManager = remember {
@@ -98,53 +102,87 @@ actual fun WebAuthDialog(
         val extracted = extractCookiesFromStore(cookieManager)
         if (extracted.hasRequiredCookies) {
             captured = true
+            fxStage?.let { st -> Platform.runLater { runCatching { st.close() } } }
             onAuthSuccess(extracted)
             return true
         }
         return false
     }
 
-    LaunchedEffect(mode) {
-        if (mode == DesktopAuthMode.EMBEDDED_WEBVIEW && jfxPanel == null) {
-            runCatching {
+    fun openExternalWebViewWindow() {
+        webViewStatus = "Đang mở cửa sổ WebView riêng..."
+        scope.launch(Dispatchers.IO) {
+            val initResult = runCatching {
+                runCatching { Platform.startup {} }
                 Platform.setImplicitExit(false)
-                val panel = JFXPanel()
-                jfxPanel = panel
                 Platform.runLater {
-                    val webView = WebView()
-                    val engine = webView.engine
-                    engine.userAgent = DESKTOP_WEBVIEW_UA
-                    engine.userStyleSheetLocation = FALLBACK_FONT_CSS_DATA_URI
+                    runCatching {
+                        fxStage?.close()
+                        val webView = WebView()
+                        val engine = webView.engine
+                        engine.userAgent = DESKTOP_WEBVIEW_UA
+                        engine.userStyleSheetLocation = FALLBACK_FONT_CSS_DATA_URI
 
-                    engine.loadWorker.runningProperty().addListener { _, _, running ->
-                        SwingUtilities.invokeLater { isLoading = running }
-                    }
-
-                    engine.loadWorker.stateProperty().addListener { _, _, state ->
-                        if (state == Worker.State.SUCCEEDED) {
-                            val loc = engine.location
-                            if (loc != null && loc.startsWith(AuthSession.YTM_ORIGIN)) {
-                                SwingUtilities.invokeLater { tryCaptureFromStore() }
+                        engine.loadWorker.stateProperty().addListener { _, _, state ->
+                            if (state == Worker.State.SUCCEEDED) {
+                                val loc = engine.location
+                                if (loc != null && loc.startsWith(AuthSession.YTM_ORIGIN)) {
+                                    SwingUtilities.invokeLater { tryCaptureFromStore() }
+                                }
                             }
                         }
-                    }
 
-                    engine.locationProperty().addListener { _, _, newUrl ->
-                        if (newUrl == null) return@addListener
+                        engine.locationProperty().addListener { _, _, newUrl ->
+                            if (newUrl == null) return@addListener
+                            SwingUtilities.invokeLater {
+                                currentUrl = newUrl
+                                if (newUrl.startsWith(AuthSession.YTM_ORIGIN)) {
+                                    tryCaptureFromStore()
+                                }
+                            }
+                        }
+
+                        val stage = Stage().apply {
+                            title = "Đăng nhập Google / YouTube Music"
+                            width = 900.0
+                            height = 660.0
+                            scene = Scene(webView)
+                            setOnCloseRequest {
+                                SwingUtilities.invokeLater {
+                                    webViewOpen = false
+                                    fxStage = null
+                                }
+                            }
+                        }
+                        fxStage = stage
+                        engine.load(AuthSession.LOGIN_URL)
+                        stage.show()
                         SwingUtilities.invokeLater {
-                            currentUrl = newUrl
-                            if (newUrl.startsWith(AuthSession.YTM_ORIGIN)) {
-                                tryCaptureFromStore()
-                            }
+                            webViewOpen = true
+                            webViewStatus = "Đã mở cửa sổ WebView riêng. Sau khi đăng nhập xong ở cửa sổ đó, app sẽ tự bắt cookie (hoặc bấm 'Trích xuất Cookie')."
+                        }
+                    }.onFailure { err ->
+                        SwingUtilities.invokeLater {
+                            webViewOpen = false
+                            webViewStatus = "WebView lỗi (${err.message}). Hãy dùng 'Trình duyệt hệ thống' hoặc 'Dán Cookie dự phòng'."
                         }
                     }
-
-                    engine.load(AuthSession.LOGIN_URL)
-                    panel.scene = Scene(webView)
                 }
-            }.onFailure { err ->
-                webViewError = "Không thể khởi tạo trình duyệt nhúng (${err.message}). Hãy dùng 'Dán Cookie dự phòng'."
-                mode = DesktopAuthMode.MANUAL_COOKIE
+            }
+            initResult.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    webViewOpen = false
+                    webViewStatus = "Không thể khởi tạo JavaFX WebView trên máy này (${err.message}). Hãy dùng 'Trình duyệt hệ thống' hoặc 'Dán Cookie dự phòng'."
+                    mode = DesktopAuthMode.MANUAL_COOKIE
+                }
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            fxStage?.let { st ->
+                runCatching { Platform.runLater { runCatching { st.close() } } }
             }
         }
     }
@@ -156,16 +194,19 @@ actual fun WebAuthDialog(
         Surface(
             shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.background,
-            modifier = Modifier.width(960.dp).height(680.dp),
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 820.dp)
+                .heightIn(min = 380.dp, max = 600.dp),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Top Bar with 3 Auth Modes
+                // Top Bar with 3 responsive Compose tabs
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
                     Text(
                         text = "Đăng nhập YouTube Music",
@@ -173,11 +214,11 @@ actual fun WebAuthDialog(
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(
-                        onClick = { mode = DesktopAuthMode.EMBEDDED_WEBVIEW },
+                        onClick = { mode = DesktopAuthMode.BROWSER_SYNC },
                     ) {
                         Text(
-                            "WebView nhúng",
-                            color = if (mode == DesktopAuthMode.EMBEDDED_WEBVIEW) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            "Trình duyệt hệ thống",
+                            color = if (mode == DesktopAuthMode.BROWSER_SYNC) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     TextButton(
@@ -189,11 +230,11 @@ actual fun WebAuthDialog(
                         )
                     }
                     TextButton(
-                        onClick = { mode = DesktopAuthMode.BROWSER_SYNC },
+                        onClick = { mode = DesktopAuthMode.EMBEDDED_WEBVIEW },
                     ) {
                         Text(
-                            "Trình duyệt hệ thống",
-                            color = if (mode == DesktopAuthMode.BROWSER_SYNC) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            "WebView nhúng",
+                            color = if (mode == DesktopAuthMode.EMBEDDED_WEBVIEW) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     OutlinedButton(onClick = onDismiss) {
@@ -206,24 +247,27 @@ actual fun WebAuthDialog(
                     DesktopAuthMode.BROWSER_SYNC -> {
                         Box(
                             contentAlignment = Alignment.Center,
-                            modifier = Modifier.fillMaxSize().padding(24.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(20.dp),
                         ) {
                             Surface(
                                 shape = MaterialTheme.shapes.medium,
                                 color = MaterialTheme.colorScheme.surface,
                                 tonalElevation = 2.dp,
-                                modifier = Modifier.width(560.dp),
+                                modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth(),
                             ) {
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                     modifier = Modifier.padding(20.dp),
                                 ) {
                                     Text(
-                                        text = "Đồng bộ trực tiếp từ Trình duyệt mặc định",
+                                        text = "Đồng bộ trực tiếp từ Trình duyệt hệ thống",
                                         style = MaterialTheme.typography.titleMedium,
                                     )
                                     Text(
-                                        text = "Tự động đọc cookie đăng nhập YouTube Music từ Brave / Chrome / Chromium / Firefox đang cài trên máy (không cần copy thủ công). Nếu chưa đăng nhập, bấm Mở YouTube Music trước.",
+                                        text = "Tự động đọc cookie đăng nhập YouTube Music từ Brave / Chrome / Chromium / Firefox / Edge đang cài trên máy. Nếu chưa đăng nhập, bấm Mở YouTube Music trước rồi quay lại bấm Đồng bộ.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -274,12 +318,12 @@ actual fun WebAuthDialog(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         TextButton(onClick = { mode = DesktopAuthMode.MANUAL_COOKIE }) {
-                                            Text("Dán Cookie dự phòng thủ công")
+                                            Text("Hoặc Dán Cookie dự phòng thủ công")
                                         }
                                     }
 
                                     if (syncStatus != null) {
-                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Spacer(modifier = Modifier.height(2.dp))
                                         Text(
                                             text = syncStatus!!,
                                             style = MaterialTheme.typography.bodySmall,
@@ -291,76 +335,80 @@ actual fun WebAuthDialog(
                         }
                     }
 
-                    DesktopAuthMode.EMBEDDED_WEBVIEW -> {
-                        val activePanel = jfxPanel
-                        if (activePanel == null) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    Text("Đang khởi tạo trình duyệt nhúng...")
-                                    OutlinedButton(onClick = { mode = DesktopAuthMode.MANUAL_COOKIE }) {
-                                        Text("Dán Cookie dự phòng")
-                                    }
-                                }
-                            }
-                        } else {
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                                ) {
-                                    Text(
-                                        text = currentUrl,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TextButton(
-                                        onClick = {
-                                            if (!tryCaptureFromStore()) {
-                                                webViewError = "Chưa phát hiện đủ cookie SAPISID + SID trong WebView. Hãy hoàn tất đăng nhập YouTube Music hoặc dùng Dán Cookie dự phòng."
-                                            }
-                                        },
-                                    ) {
-                                        Text("Trích xuất Cookie")
-                                    }
-                                }
-                                if (webViewError != null) {
-                                    Text(
-                                        text = webViewError!!,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-                                    )
-                                }
-                                if (isLoading) {
-                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                }
-                                SwingPanel(
-                                    factory = { activePanel },
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
-                        }
-                    }
-
                     DesktopAuthMode.MANUAL_COOKIE -> {
                         Box(
                             contentAlignment = Alignment.Center,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState()),
                         ) {
                             FallbackCookieInputCard(
-                                statusHint = webViewError,
+                                statusHint = webViewStatus,
                                 onAuthSuccess = onAuthSuccess,
-                                onBackToWebView = { mode = DesktopAuthMode.EMBEDDED_WEBVIEW },
+                                onBackToWebView = { mode = DesktopAuthMode.BROWSER_SYNC },
                                 onDismiss = onDismiss,
                             )
+                        }
+                    }
+
+                    DesktopAuthMode.EMBEDDED_WEBVIEW -> {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(20.dp),
+                        ) {
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 2.dp,
+                                modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth(),
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.padding(20.dp),
+                                ) {
+                                    Text(
+                                        text = "Đăng nhập qua WebView (Cửa sổ riêng)",
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                    Text(
+                                        text = "Mở cửa sổ trình duyệt JavaFX tách riêng khỏi hộp thoại Compose (tránh lỗi kẹt/trắng màn hình trên Linux Wayland). Nếu Google chặn trình duyệt nhúng hoặc không hiển thị, hãy chuyển sang tab 'Trình duyệt hệ thống' hoặc 'Dán Cookie dự phòng'.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = "URL: $currentUrl",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = { openExternalWebViewWindow() }) {
+                                            Text(if (webViewOpen) "Mở lại cửa sổ WebView" else "Mở cửa sổ WebView")
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (!tryCaptureFromStore()) {
+                                                    webViewStatus = "Chưa thấy đủ cookie SAPISID + SID trong WebView. Hãy hoàn tất đăng nhập hoặc dùng 'Trình duyệt hệ thống' / 'Dán Cookie dự phòng'."
+                                                }
+                                            },
+                                        ) {
+                                            Text("Trích xuất Cookie")
+                                        }
+                                    }
+
+                                    if (webViewStatus != null) {
+                                        Text(
+                                            text = webViewStatus!!,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

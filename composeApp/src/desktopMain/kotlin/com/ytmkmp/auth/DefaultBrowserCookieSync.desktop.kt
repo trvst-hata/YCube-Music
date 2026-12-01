@@ -47,9 +47,11 @@ object DefaultBrowserCookieSync {
                 Triple("Brave Origin", File(home, ".config/BraveSoftware/Brave-Origin"), listOf("brave-origin", "brave", "chrome")),
                 Triple("Brave", File(home, ".config/BraveSoftware/Brave-Browser"), listOf("brave", "chrome")),
                 Triple("Brave Flatpak", File(home, ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser"), listOf("brave", "chrome")),
+                Triple("Brave Snap", File(home, "snap/brave/current/.config/BraveSoftware/Brave-Browser"), listOf("brave", "chrome")),
                 Triple("Google Chrome", File(home, ".config/google-chrome"), listOf("chrome")),
                 Triple("Chrome Flatpak", File(home, ".var/app/com.google.Chrome/config/google-chrome"), listOf("chrome")),
                 Triple("Chromium", File(home, ".config/chromium"), listOf("chromium", "chrome")),
+                Triple("Chromium Snap", File(home, "snap/chromium/current/.config/chromium"), listOf("chromium", "chrome")),
                 Triple("Microsoft Edge", File(home, ".config/microsoft-edge"), listOf("microsoft-edge", "chrome")),
             )
 
@@ -119,10 +121,13 @@ object DefaultBrowserCookieSync {
 
     private fun findChromiumCookieFiles(rootDir: File): List<File> {
         val candidates = mutableListOf<File>()
-        File(rootDir, "Default/Cookies").takeIf { it.isFile }?.let { candidates += it }
-        rootDir.listFiles()?.filter { it.isDirectory && it.name.startsWith("Profile ") }?.forEach { prof ->
-            File(prof, "Cookies").takeIf { it.isFile }?.let { candidates += it }
+        fun addProfile(profDir: File) {
+            if (!profDir.isDirectory) return
+            File(profDir, "Cookies").takeIf { it.isFile }?.let { candidates += it }
+            File(profDir, "Network/Cookies").takeIf { it.isFile }?.let { candidates += it }
         }
+        addProfile(File(rootDir, "Default"))
+        rootDir.listFiles()?.filter { it.isDirectory && it.name.startsWith("Profile ") }?.forEach(::addProfile)
         return candidates
     }
 
