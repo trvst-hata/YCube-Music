@@ -269,11 +269,16 @@ class PlaybackController(
 
                 if (!resolvedUrl.isNullOrBlank()) {
                     val headers = buildMap {
-                        activeSession?.let { s ->
-                            put("Cookie", s.toCookieHeader())
+                        info.streamUserAgent?.takeIf { it.isNotBlank() }?.let { ua ->
+                            put("User-Agent", ua)
                         }
-                        put("Origin", AuthSession.YTM_ORIGIN)
-                        put("Referer", "${AuthSession.YTM_ORIGIN}/")
+                        if (info.requiresAuthHeaders) {
+                            activeSession?.let { s ->
+                                put("Cookie", s.toCookieHeader())
+                            }
+                            put("Origin", AuthSession.YTM_ORIGIN)
+                            put("Referer", "${AuthSession.YTM_ORIGIN}/")
+                        }
                     }
                     _state.update {
                         it.copy(

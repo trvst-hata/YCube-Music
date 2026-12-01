@@ -52,6 +52,8 @@ data class PlaybackInfo(
     val isVideoStream: Boolean = false,
     val shortDescription: String? = null,
     val chapters: List<VideoChapter> = emptyList(),
+    val streamUserAgent: String? = null,
+    val requiresAuthHeaders: Boolean = false,
 )
 
 @Serializable
@@ -96,36 +98,88 @@ data class RemoveTrackItem(
 )
 
 object InnerTubeJson {
-    fun buildContext(hl: String = "en", gl: String = "US"): JsonObject = buildJsonObject {
+    fun buildContext(
+        hl: String = "en",
+        gl: String = "US",
+        visitorData: String? = null,
+    ): JsonObject = buildJsonObject {
         putJsonObject("client") {
             put("clientName", "WEB_REMIX")
             put("clientVersion", "1.20241127.01.00")
             put("hl", hl)
             put("gl", gl)
+            visitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
         }
     }
 
-    fun buildAndroidMusicContext(hl: String = "en", gl: String = "US"): JsonObject = buildJsonObject {
+    fun buildAndroidMusicContext(
+        hl: String = "en",
+        gl: String = "US",
+        visitorData: String? = null,
+    ): JsonObject = buildJsonObject {
         putJsonObject("client") {
             put("clientName", "ANDROID_MUSIC")
-            put("clientVersion", "7.29.52")
+            put("clientVersion", "8.05.51")
             put("androidSdkVersion", 34)
             put("osName", "Android")
             put("osVersion", "14")
             put("hl", hl)
             put("gl", gl)
+            visitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
         }
     }
 
-    fun buildAndroidContext(hl: String = "en", gl: String = "US"): JsonObject = buildJsonObject {
+    fun buildAndroidContext(
+        hl: String = "en",
+        gl: String = "US",
+        visitorData: String? = null,
+    ): JsonObject = buildJsonObject {
         putJsonObject("client") {
             put("clientName", "ANDROID")
-            put("clientVersion", "19.45.36")
+            put("clientVersion", "20.10.38")
             put("androidSdkVersion", 34)
             put("osName", "Android")
             put("osVersion", "14")
             put("hl", hl)
             put("gl", gl)
+            visitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
+        }
+    }
+
+    fun buildIosContext(
+        hl: String = "en",
+        gl: String = "US",
+        visitorData: String? = null,
+    ): JsonObject = buildJsonObject {
+        putJsonObject("client") {
+            put("clientName", "IOS")
+            put("clientVersion", "20.10.4")
+            put("deviceMake", "Apple")
+            put("deviceModel", "iPhone16,2")
+            put("osName", "iPhone")
+            put("osVersion", "18.3.2.22D82")
+            put("hl", hl)
+            put("gl", gl)
+            visitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
+        }
+    }
+
+    fun buildAndroidVrContext(
+        hl: String = "en",
+        gl: String = "US",
+        visitorData: String? = null,
+    ): JsonObject = buildJsonObject {
+        putJsonObject("client") {
+            put("clientName", "ANDROID_VR")
+            put("clientVersion", "1.60.19")
+            put("deviceMake", "Oculus")
+            put("deviceModel", "Quest 3")
+            put("androidSdkVersion", 32)
+            put("osName", "Android")
+            put("osVersion", "12L")
+            put("hl", hl)
+            put("gl", gl)
+            visitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
         }
     }
 

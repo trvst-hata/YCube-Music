@@ -63,4 +63,46 @@ class PlaylistPaginationTest {
         assertEquals("MODERN_CMD_TOKEN_200", ref.token)
         assertTrue(ref.isCommand)
     }
+
+    @Test
+    fun prioritizesContinuationItemRendererOverUnrelatedNextContinuationData() {
+        val payload = json.parseToJsonElement(
+            """
+            {
+              "sectionListRenderer": {
+                "continuations": [
+                  { "nextContinuationData": { "continuation": "UNRELATED_SUGGESTIONS_TOKEN" } }
+                ],
+                "contents": [
+                  {
+                    "musicPlaylistShelfRenderer": {
+                      "contents": [
+                        {
+                          "continuationItemRenderer": {
+                            "continuationEndpoint": {
+                              "continuationCommand": {
+                                "token": "PLAYLIST_PAGE2_TOKEN"
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        val cmdOnly = InnerTubeClient.extractContinuationCommandOnly(payload)
+        assertNotNull(cmdOnly)
+        assertEquals("PLAYLIST_PAGE2_TOKEN", cmdOnly.token)
+        assertTrue(cmdOnly.isCommand)
+
+        val ref = InnerTubeClient.extractNextContinuation(payload)
+        assertNotNull(ref)
+        assertEquals("PLAYLIST_PAGE2_TOKEN", ref.token)
+        assertTrue(ref.isCommand)
+    }
 }

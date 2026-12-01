@@ -500,61 +500,72 @@ private class LocalAudioStreamProxy(
                 instanceFollowRedirects = true
                 connectTimeout = 8_000
                 readTimeout = 20_000
-                setRequestProperty(
-                    "User-Agent",
-                    "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14) gzip",
-                )
+                val hasCustomUa = entry.headers.keys.any { it.equals("User-Agent", ignoreCase = true) }
+                if (!hasCustomUa) {
+                    setRequestProperty(
+                        "User-Agent",
+                        "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+                    )
+                }
                 entry.headers.forEach { (k, v) -> setRequestProperty(k, v) }
                 if (!rangeHeader.isNullOrBlank()) {
                     setRequestProperty("Range", rangeHeader)
                 }
             }
 
-            val status = conn.responseCode
-            val contentType = conn.contentType ?: if (entry.cacheable) "audio/mp4" else "video/mp4"
-            val contentLength = conn.contentLengthLong
-            val contentRange = conn.getHeaderField("Content-Range")
-            val acceptRanges = conn.getHeaderField("Accept-Ranges") ?: "bytes"
+            try {
+                val status = conn.responseCode
+                val contentType = conn.contentType ?: if (entry.cacheable) "audio/mp4" else "video/mp4"
+                val contentLength = conn.contentLengthLong
+                val contentRange = conn.getHeaderField("Content-Range")
+                val acceptRanges = conn.getHeaderField("Accept-Ranges") ?: "bytes"
 
-            exchange.responseHeaders.set("Content-Type", contentType)
-            exchange.responseHeaders.set("Accept-Ranges", acceptRanges)
-            if (!contentRange.isNullOrBlank()) {
-                exchange.responseHeaders.set("Content-Range", contentRange)
-            }
-
-            if (exchange.requestMethod.equals("HEAD", ignoreCase = true)) {
-                exchange.sendResponseHeaders(status, -1)
-                exchange.close()
-                conn.disconnect()
-                return
-            }
-
-            val respLen = if (contentLength >= 0) contentLength else 0L
-            exchange.sendResponseHeaders(status, respLen)
-
-            val canCacheFull = entry.cacheable && status == 200 && rangeHeader.isNullOrBlank()
-            val tempCache = if (canCacheFull) File(cacheDir, "${entry.videoId}.part") else null
-            val cacheOut = tempCache?.outputStream()?.buffered()
-
-            conn.inputStream.use { input ->
-                exchange.responseBody.use { output ->
-                    val buf = ByteArray(32 * 1024)
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        output.write(buf, 0, read)
-                        cacheOut?.write(buf, 0, read)
-                    }
-                    output.flush()
+                exchange.responseHeaders.set("Content-Type", contentType)
+                exchange.responseHeaders.set("Accept-Ranges", acceptRanges)
+                if (!contentRange.isNullOrBlank()) {
+                    exchange.responseHeaders.set("Content-Range", contentRange)
                 }
+
+                if (exchange.requestMethod.equals("HEAD", ignoreCase = true)) {
+                    exchange.sendResponseHeaders(status, -1)
+                    exchange.close()
+                    return
+                }
+
+                val respLen = if (contentLength >= 0) contentLength else 0L
+                exchange.sendResponseHeaders(status, respLen)
+
+                val canCacheFull = entry.cacheable && status == 200 && rangeHeader.isNullOrBlank()
+                val tempCache = if (canCacheFull) File(cacheDir, "${entry.videoId}.part") else null
+                val cacheOut = tempCache?.outputStream()?.buffered()
+                var completed = false
+
+                try {
+                    val stream = if (status in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+                    stream.use { input ->
+                        exchange.responseBody.use { output ->
+                            val buf = ByteArray(32 * 1024)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                output.write(buf, 0, read)
+                                cacheOut?.write(buf, 0, read)
+                            }
+                            output.flush()
+                        }
+                    }
+                    completed = true
+                } finally {
+                    runCatching { cacheOut?.close() }
+                    if (completed && tempCache != null && tempCache.isFile && tempCache.length() > 1024L) {
+                        tempCache.renameTo(cachedFile)
+                    } else {
+                        tempCache?.delete()
+                    }
+                }
+            } finally {
+                conn.disconnect()
             }
-            cacheOut?.close()
-            if (tempCache != null && tempCache.isFile && tempCache.length() > 1024L) {
-                tempCache.renameTo(cachedFile)
-            } else {
-                tempCache?.delete()
-            }
-            conn.disconnect()
         } catch (_: Throwable) {
             runCatching { exchange.close() }
         }

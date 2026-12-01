@@ -10,7 +10,6 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
-import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
@@ -33,20 +32,28 @@ class PlaybackService : MediaSessionService() {
         val cache = getOrCreateCache(applicationContext)
         val okHttp = OkHttpClient.Builder()
             .followRedirects(true)
+            .addInterceptor { chain ->
+                val headers = activeRequestHeaders
+                val reqBuilder = chain.request().newBuilder()
+                val customUa = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+                reqBuilder.header(
+                    "User-Agent",
+                    customUa ?: "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+                )
+                headers.forEach { (k, v) ->
+                    if (!k.equals("User-Agent", ignoreCase = true)) {
+                        reqBuilder.header(k, v)
+                    }
+                }
+                chain.proceed(reqBuilder.build())
+            }
             .build()
 
         val upstreamFactory = OkHttpDataSource.Factory(okHttp)
-            .setUserAgent("com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14) gzip")
-
-        val headerInjectingFactory = DataSource.Factory {
-            upstreamFactory.createDataSource().apply {
-                activeRequestHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
-            }
-        }
 
         val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(cache)
-            .setUpstreamDataSourceFactory(headerInjectingFactory)
+            .setUpstreamDataSourceFactory(upstreamFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
         val player = ExoPlayer.Builder(this)

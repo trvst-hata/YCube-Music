@@ -11,8 +11,8 @@ actual fun createPlatformHttpClient(): HttpClient = HttpClient(CIO) {
         deflate()
     }
     install(HttpTimeout) {
-        connectTimeoutMillis = 8_000L
-        requestTimeoutMillis = 15_000L
-        socketTimeoutMillis = 15_000L
+        connectTimeoutMillis = 10_000L
+        requestTimeoutMillis = 30_000L
+        socketTimeoutMillis = 30_000L
     }
 }

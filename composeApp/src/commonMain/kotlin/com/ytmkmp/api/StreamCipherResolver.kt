@@ -2,16 +2,20 @@ package com.ytmkmp.api
 
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
 
 /**
  * Pure-Kotlin helper for parsing YouTube `signatureCipher` payloads,
- * extracting player JS signature/n-transform steps when encountered,
+ * extracting player JS signature/n-transform steps and `visitorData`/`sts`,
  * and manipulating URL query parameters cleanly across KMP targets.
  */
 object StreamCipherResolver {
     private var cachedPlayerJsUrl: String? = null
     private var cachedPlayerJsBody: String? = null
+    private var cachedVisitorData: String? = null
+    private var cachedSignatureTimestamp: Int? = null
 
     fun parseQueryParams(query: String): Map<String, String> {
         val out = linkedMapOf<String, String>()
@@ -183,6 +187,34 @@ object StreamCipherResolver {
         }
         return chars.joinToString("")
     }
+
+    /**
+     * Fetches and caches YouTube `VISITOR_DATA` and `STS` from `www.youtube.com` so mobile InnerTube
+     * player requests (`ANDROID`, `IOS`, `ANDROID_VR`) pass precondition checks reliably.
+     */
+    suspend fun getOrFetchVisitorData(httpClient: HttpClient): String? {
+        cachedVisitorData?.takeIf { it.isNotBlank() }?.let { return it }
+        return runCatching {
+            val html = httpClient.get("https://www.youtube.com/") {
+                header(HttpHeaders.UserAgent, InnerTubeClient.DEFAULT_USER_AGENT)
+            }.bodyAsText()
+            Regex(""""VISITOR_DATA"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.get(1)?.also {
+                cachedVisitorData = it
+            }
+            Regex(""""STS"\s*:\s*(\d+)""").find(html)?.groupValues?.get(1)?.toIntOrNull()?.let {
+                cachedSignatureTimestamp = it
+            }
+            cachedVisitorData
+        }.getOrNull()
+    }
+
+    internal fun updateVisitorDataIfPresent(visitorData: String?) {
+        if (!visitorData.isNullOrBlank() && cachedVisitorData.isNullOrBlank()) {
+            cachedVisitorData = visitorData
+        }
+    }
+
+    internal fun getCachedSignatureTimestamp(): Int? = cachedSignatureTimestamp
 
     private suspend fun fetchPlayerJsIfNeeded(httpClient: HttpClient): String? {
         cachedPlayerJsBody?.let { return it }

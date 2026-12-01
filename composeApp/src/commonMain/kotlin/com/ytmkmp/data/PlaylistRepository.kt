@@ -86,6 +86,7 @@ class PlaylistRepository(
     suspend fun syncLibraryFromYouTube(session: AuthSession): Int {
         val remotePlaylists = client.fetchLibraryPlaylists(session)
         var syncedCount = 0
+        var firstError: Throwable? = null
         for (remotePl in remotePlaylists) {
             runCatching {
                 val (resolvedTitle, tracks) = client.fetchPlaylistTracks(session, remotePl.id)
@@ -95,7 +96,12 @@ class PlaylistRepository(
                     remoteTracks = tracks,
                 )
                 syncedCount++
+            }.onFailure { err ->
+                if (firstError == null) firstError = err
             }
+        }
+        if (remotePlaylists.isNotEmpty() && syncedCount == 0 && firstError != null) {
+            throw firstError!!
         }
         return syncedCount
     }
