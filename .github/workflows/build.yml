@@ -24,7 +24,7 @@ jobs:
       - name: Package single-file Linux AppImage
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.5.5"; fi
+          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.6"; fi
           APP_DIR="composeApp/build/AppDir"
           rm -rf "$APP_DIR"
           mkdir -p "$APP_DIR/usr"
@@ -75,7 +75,7 @@ jobs:
         run: |
           chmod +x gradlew && ./gradlew :composeApp:assembleRelease --stacktrace
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.5.5"; fi
+          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.6"; fi
           APK_SRC=$(ls composeApp/build/outputs/apk/release/*.apk | head -n 1)
           mv "$APK_SRC" "composeApp/build/outputs/apk/release/YCubeMusic-${VERSION}.apk"
       - name: Upload Android APK
@@ -100,7 +100,7 @@ jobs:
         shell: bash
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.5.5"; fi
+          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.6"; fi
           EXE_SRC=$(ls composeApp/build/compose/binaries/main/exe/*.exe | head -n 1)
           MSI_SRC=$(ls composeApp/build/compose/binaries/main/msi/*.msi | head -n 1)
           if [ "$EXE_SRC" != "composeApp/build/compose/binaries/main/exe/YCubeMusic-${VERSION}.exe" ]; then
