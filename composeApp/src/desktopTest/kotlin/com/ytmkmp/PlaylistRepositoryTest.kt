@@ -62,4 +62,18 @@ class PlaylistRepositoryTest {
         assertEquals(2, saved.size)
         assertEquals(listOf("vid1", "vid2"), saved.map { it.videoId })
     }
+
+    @Test
+    fun playbackProgressUpsertAndReadWorkOnSqlite() = runBlocking {
+        val repo = createInMemoryRepo()
+        repo.upsertPlaybackProgress("vid_abc", positionMs = 42_500L, durationMs = 210_000L)
+
+        val row = repo.getPlaybackProgress("vid_abc")
+        assertEquals(42_500L, row?.positionMs)
+        assertEquals(210_000L, row?.durationMs)
+
+        repo.upsertPlaybackProgress("vid_abc", positionMs = 95_000L, durationMs = 210_000L)
+        val updated = repo.getAllPlaybackProgressMap()["vid_abc"]
+        assertEquals(95_000L, updated?.positionMs)
+    }
 }

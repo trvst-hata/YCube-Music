@@ -20,9 +20,11 @@ jobs:
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
       - name: Build Linux AppImage & DEB
-        run: chmod +x gradlew && ./gradlew :composeApp:packageAppImage :composeApp:packageDeb --stacktrace
+        run: chmod +x gradlew && ./gradlew :composeApp:desktopTest :composeApp:packageAppImage :composeApp:packageDeb --stacktrace
       - name: Package single-file Linux AppImage
         run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.5"; fi
           APP_DIR="composeApp/build/AppDir"
           rm -rf "$APP_DIR"
           mkdir -p "$APP_DIR/usr"
@@ -46,7 +48,7 @@ jobs:
           curl -fsSL -o /tmp/appimagetool.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x /tmp/appimagetool.AppImage
           mkdir -p composeApp/build/compose/binaries/main/appimage
-          ARCH=x86_64 /tmp/appimagetool.AppImage --appimage-extract-and-run "$APP_DIR" composeApp/build/compose/binaries/main/appimage/YCubeMusic-1.0.0-x86_64.AppImage
+          ARCH=x86_64 /tmp/appimagetool.AppImage --appimage-extract-and-run "$APP_DIR" "composeApp/build/compose/binaries/main/appimage/YCubeMusic-${VERSION}.AppImage"
       - name: Upload Linux installers
         uses: actions/upload-artifact@v4
         with:
@@ -66,12 +68,17 @@ jobs:
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
       - name: Build Android Debug APK
-        run: chmod +x gradlew && ./gradlew :composeApp:assembleDebug --stacktrace
+        run: |
+          chmod +x gradlew && ./gradlew :composeApp:assembleDebug --stacktrace
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.5"; fi
+          APK_SRC=$(ls composeApp/build/outputs/apk/debug/*.apk | head -n 1)
+          mv "$APK_SRC" "composeApp/build/outputs/apk/debug/YCubeMusic-${VERSION}.apk"
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: composeApp/build/outputs/apk/**/*.apk
+          path: composeApp/build/outputs/apk/debug/YCubeMusic-*.apk
           if-no-files-found: error
 
   build-windows:

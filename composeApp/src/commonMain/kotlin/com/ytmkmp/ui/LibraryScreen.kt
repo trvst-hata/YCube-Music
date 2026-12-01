@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
@@ -34,12 +35,14 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,7 +57,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.ytmkmp.api.PlaylistPrivacy
 import com.ytmkmp.data.PlaylistStats
+import com.ytmkmp.db.PlaybackProgress
 import com.ytmkmp.db.TrackEntity
 
 private sealed interface PendingDeleteAction {
@@ -75,9 +80,11 @@ private sealed interface PendingDeleteAction {
 @Composable
 fun LibraryScreen(
     isWideScreen: Boolean,
+    authenticated: Boolean,
     playlists: List<PlaylistStats>,
     activePlaylistId: String?,
     tracks: List<TrackEntity>,
+    trackProgressMap: Map<String, PlaybackProgress>,
     selectedTrackIds: Set<Long>,
     busy: Boolean,
     onSelectPlaylist: (String) -> Unit,
@@ -90,13 +97,27 @@ fun LibraryScreen(
     onMarkPlayed: (TrackEntity, Boolean) -> Unit,
     onPushToPlaylist: (String) -> Unit,
     onOpenCreatePlaylist: () -> Unit,
+    onImportPlaylistUrl: (urlOrId: String, saveToYouTubeAccount: Boolean, customTitle: String?, privacy: PlaylistPrivacy) -> Unit,
     onDeleteTracksExplicit: (playlistId: String, trackIds: Set<Long>) -> Unit,
     onDeletePlaylistExplicit: (playlistId: String) -> Unit,
 ) {
     var showPushMenu by remember { mutableStateOf(false) }
+    var showImportDialog by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<PendingDeleteAction?>(null) }
 
     val activeStats = playlists.firstOrNull { it.playlist.id == activePlaylistId }
+
+    if (showImportDialog) {
+        ImportPlaylistUrlDialog(
+            authenticated = authenticated,
+            busy = busy,
+            onDismiss = { showImportDialog = false },
+            onImport = { urlOrId, toAccount, title, privacy ->
+                showImportDialog = false
+                onImportPlaylistUrl(urlOrId, toAccount, title, privacy)
+            },
+        )
+    }
 
     pendingDelete?.let { action ->
         TwoStepDeleteConfirmDialog(
@@ -129,6 +150,9 @@ fun LibraryScreen(
                 ) {
                     Text("PLAYLISTS (${playlists.size})", style = MaterialTheme.typography.labelMedium)
                     Row {
+                        IconButton(onClick = { showImportDialog = true }, enabled = !busy) {
+                            Icon(Icons.Default.Link, contentDescription = "Import Playlist từ Link")
+                        }
                         IconButton(onClick = onOpenCreatePlaylist) {
                             Icon(Icons.Default.Add, contentDescription = "Tạo Playlist mới")
                         }
@@ -161,6 +185,7 @@ fun LibraryScreen(
                 activeStats = activeStats,
                 playlists = playlists,
                 tracks = tracks,
+                trackProgressMap = trackProgressMap,
                 selectedTrackIds = selectedTrackIds,
                 busy = busy,
                 showPushMenu = showPushMenu,
@@ -212,6 +237,10 @@ fun LibraryScreen(
             ) {
                 Text("Playlists", style = MaterialTheme.typography.titleMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedButton(onClick = { showImportDialog = true }, enabled = !busy) {
+                        Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
+                        Text("Import Link")
+                    }
                     OutlinedButton(onClick = onOpenCreatePlaylist) {
                         Text("Tạo mới")
                     }
@@ -240,6 +269,7 @@ fun LibraryScreen(
                 activeStats = activeStats,
                 playlists = playlists,
                 tracks = tracks,
+                trackProgressMap = trackProgressMap,
                 selectedTrackIds = selectedTrackIds,
                 busy = busy,
                 showPushMenu = showPushMenu,
@@ -392,6 +422,7 @@ private fun TrackListPane(
     activeStats: PlaylistStats?,
     playlists: List<PlaylistStats>,
     tracks: List<TrackEntity>,
+    trackProgressMap: Map<String, PlaybackProgress>,
     selectedTrackIds: Set<Long>,
     busy: Boolean,
     showPushMenu: Boolean,
@@ -515,6 +546,13 @@ private fun TrackListPane(
                     val isPlayed = track.isPlayedInCycle != 0L
                     val isSelected = track.id in selectedTrackIds
                     val isResumeTarget = activeStats?.playlist?.lastTrackId == track.videoId
+                    val progress = trackProgressMap[track.videoId]
+                    val progressRatio = if (progress != null && progress.durationMs > 0L) {
+                        (progress.positionMs.toFloat() / progress.durationMs.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    val hasResumeProgress = progress != null && progress.positionMs > 5_000L
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -560,6 +598,14 @@ private fun TrackListPane(
                                         fontFamily = FontFamily.Monospace,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
+                                } else if (hasResumeProgress) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Đã nghe ${formatMmSs((progress!!.positionMs / 1000L).toInt())}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
                                 }
                             }
                             Text(
@@ -569,6 +615,13 @@ private fun TrackListPane(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (hasResumeProgress && progressRatio > 0f) {
+                                Spacer(modifier = Modifier.height(3.dp))
+                                LinearProgressIndicator(
+                                    progress = { progressRatio },
+                                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                                )
+                            }
                         }
                         IconButton(onClick = { onPlayTrack(track) }) {
                             Icon(Icons.Default.PlayArrow, contentDescription = "Phát")
@@ -771,6 +824,103 @@ private fun TwoStepDeleteConfirmDialog(
             } else {
                 TextButton(onClick = onDismiss) { Text("Hủy") }
             }
+        },
+    )
+}
+
+@Composable
+private fun ImportPlaylistUrlDialog(
+    authenticated: Boolean,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onImport: (urlOrId: String, saveToYouTubeAccount: Boolean, customTitle: String?, privacy: PlaylistPrivacy) -> Unit,
+) {
+    var urlInput by remember { mutableStateOf("") }
+    var customTitle by remember { mutableStateOf("") }
+    var saveToAccount by remember { mutableStateOf(false) }
+    var privacy by remember { mutableStateOf(PlaylistPrivacy.PRIVATE) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.Link, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text("Import Playlist từ Link") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Dán link playlist công khai hoặc không công khai từ YouTube / YouTube Music (?list=...).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = { urlInput = it },
+                    label = { Text("URL hoặc Playlist ID *") },
+                    placeholder = { Text("https://music.youtube.com/playlist?list=PL...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = customTitle,
+                    onValueChange = { customTitle = it },
+                    label = { Text("Tên Playlist (tùy chọn)") },
+                    placeholder = { Text("Để trống để giữ nguyên tên gốc") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "Chế độ lưu bản sao",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !saveToAccount,
+                        onClick = { saveToAccount = false },
+                        label = { Text("Lưu cục bộ (SQLite)") },
+                    )
+                    FilterChip(
+                        selected = saveToAccount,
+                        onClick = { saveToAccount = true },
+                        label = { Text("Đẩy lên YouTube Music") },
+                    )
+                }
+                if (saveToAccount) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PlaylistPrivacy.entries.forEach { p ->
+                            FilterChip(
+                                selected = privacy == p,
+                                onClick = { privacy = p },
+                                label = { Text(p.label) },
+                            )
+                        }
+                    }
+                    if (!authenticated) {
+                        Text(
+                            text = "Cần đăng nhập Google để tạo bản sao lên tài khoản YouTube Music cá nhân.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = urlInput.isNotBlank() && !busy && (!saveToAccount || authenticated),
+                onClick = {
+                    onImport(
+                        urlInput.trim(),
+                        saveToAccount,
+                        customTitle.trim().takeIf { it.isNotBlank() },
+                        privacy,
+                    )
+                },
+            ) {
+                Text(if (saveToAccount) "Clone lên YTM" else "Lưu cục bộ")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Hủy") }
         },
     )
 }

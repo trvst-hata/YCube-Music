@@ -3,6 +3,11 @@ package com.ytmkmp.player
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -10,6 +15,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import androidx.media3.ui.PlayerView
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,11 +46,20 @@ actual class PlatformAudioEngine(
     private val _durationSeconds = MutableStateFlow(0)
     actual val durationSeconds: StateFlow<Int> = _durationSeconds.asStateFlow()
 
+    private val _positionMs = MutableStateFlow(0L)
+    actual val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
+    private val _durationMs = MutableStateFlow(0L)
+    actual val durationMs: StateFlow<Long> = _durationMs.asStateFlow()
+
     private val _volume = MutableStateFlow(1.0f)
     actual val volume: StateFlow<Float> = _volume.asStateFlow()
 
     private val _lastError = MutableStateFlow<String?>(null)
     actual val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    private val _activeController = MutableStateFlow<MediaController?>(null)
+    internal val activeController: StateFlow<MediaController?> = _activeController.asStateFlow()
 
     actual var onTrackEnded: (() -> Unit)? = null
     actual var onMediaNextRequested: (() -> Unit)? = null
@@ -67,7 +82,7 @@ actual class PlatformAudioEngine(
     private data class PendingPlayRequest(
         val url: String,
         val track: QueueTrack,
-        val startPositionSeconds: Int,
+        val startPositionMs: Long,
         val headers: Map<String, String>,
     )
 
@@ -84,11 +99,12 @@ actual class PlatformAudioEngine(
                 runCatching {
                     val controller = future.get()
                     mediaController = controller
+                    _activeController.value = controller
                     controller.addListener(playerListener)
                     controller.volume = _volume.value
                     pendingPlay?.let { req ->
                         pendingPlay = null
-                        dispatchPlay(controller, req.url, req.track, req.startPositionSeconds, req.headers)
+                        dispatchPlay(controller, req.url, req.track, req.startPositionMs, req.headers)
                     }
                 }.onFailure { err ->
                     _lastError.value = "Không kết nối được PlaybackService: ${err.message}"
@@ -110,7 +126,10 @@ actual class PlatformAudioEngine(
                 Player.STATE_READY -> {
                     _isBuffering.value = false
                     val durMs = mediaController?.duration ?: 0L
-                    if (durMs > 0L) _durationSeconds.value = (durMs / 1000L).toInt()
+                    if (durMs > 0L) {
+                        _durationMs.value = durMs
+                        _durationSeconds.value = (durMs / 1000L).toInt()
+                    }
                 }
                 Player.STATE_ENDED -> {
                     _isBuffering.value = false
@@ -134,9 +153,14 @@ actual class PlatformAudioEngine(
             while (isActive) {
                 val controller = mediaController
                 if (controller != null && controller.isPlaying) {
-                    _positionSeconds.value = (controller.currentPosition / 1000L).toInt().coerceAtLeast(0)
+                    val pos = controller.currentPosition.coerceAtLeast(0L)
+                    _positionMs.value = pos
+                    _positionSeconds.value = (pos / 1000L).toInt()
                     val durMs = controller.duration
-                    if (durMs > 0L) _durationSeconds.value = (durMs / 1000L).toInt()
+                    if (durMs > 0L) {
+                        _durationMs.value = durMs
+                        _durationSeconds.value = (durMs / 1000L).toInt()
+                    }
                 }
                 delay(500L)
             }
@@ -146,24 +170,25 @@ actual class PlatformAudioEngine(
     actual fun playStream(
         url: String,
         track: QueueTrack,
-        startPositionSeconds: Int,
+        startPositionMs: Long,
         headers: Map<String, String>,
+        isVideo: Boolean,
     ) {
         _lastError.value = null
         _isBuffering.value = true
         val controller = mediaController
         if (controller == null) {
-            pendingPlay = PendingPlayRequest(url, track, startPositionSeconds, headers)
+            pendingPlay = PendingPlayRequest(url, track, startPositionMs, headers)
             return
         }
-        dispatchPlay(controller, url, track, startPositionSeconds, headers)
+        dispatchPlay(controller, url, track, startPositionMs, headers)
     }
 
     private fun dispatchPlay(
         controller: MediaController,
         url: String,
         track: QueueTrack,
-        startPositionSeconds: Int,
+        startPositionMs: Long,
         headers: Map<String, String>,
     ) {
         PlaybackService.activeRequestHeaders = headers
@@ -180,8 +205,8 @@ actual class PlatformAudioEngine(
             .build()
 
         controller.setMediaItem(item)
-        if (startPositionSeconds > 0) {
-            controller.seekTo(startPositionSeconds * 1000L)
+        if (startPositionMs > 0L) {
+            controller.seekTo(startPositionMs)
         }
         controller.prepare()
         controller.play()
@@ -196,9 +221,13 @@ actual class PlatformAudioEngine(
         mediaController?.play()
     }
 
-    actual fun seekTo(seconds: Int) {
-        _positionSeconds.value = seconds.coerceAtLeast(0)
-        mediaController?.seekTo(seconds.coerceAtLeast(0) * 1000L)
+    actual fun seekTo(seconds: Int) = seekToMs(seconds.coerceAtLeast(0) * 1000L)
+
+    actual fun seekToMs(positionMs: Long) {
+        val clamped = positionMs.coerceAtLeast(0L)
+        _positionMs.value = clamped
+        _positionSeconds.value = (clamped / 1000L).toInt()
+        mediaController?.seekTo(clamped)
     }
 
     actual fun setVolume(volume: Float) {
@@ -226,6 +255,29 @@ actual class PlatformAudioEngine(
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         mediaController = null
+        _activeController.value = null
         scope.cancel()
     }
+}
+
+@Composable
+actual fun PlatformVideoSurface(
+    engine: PlatformAudioEngine,
+    modifier: Modifier,
+) {
+    val controller by engine.activeController.collectAsState()
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                useController = false
+                player = controller
+            }
+        },
+        update = { view ->
+            if (view.player !== controller) {
+                view.player = controller
+            }
+        },
+    )
 }

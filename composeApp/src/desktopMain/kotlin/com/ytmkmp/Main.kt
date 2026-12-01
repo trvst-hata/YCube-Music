@@ -56,9 +56,13 @@ fun main() {
         Window(
             visible = windowVisible,
             onCloseRequest = {
-                audioEngine.release()
-                trayController.uninstall()
-                exitApplication()
+                if (trayController.isInstalled) {
+                    windowVisible = false
+                } else {
+                    audioEngine.release()
+                    trayController.uninstall()
+                    exitApplication()
+                }
             },
             title = "YCube Music",
             state = rememberWindowState(width = 1240.dp, height = 800.dp),

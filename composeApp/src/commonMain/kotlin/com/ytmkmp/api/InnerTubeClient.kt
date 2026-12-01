@@ -163,12 +163,18 @@ class InnerTubeClient(
     suspend fun fetchPlaylistTracks(
         session: AuthSession,
         playlistId: String,
+    ): Pair<String, List<RemoteTrack>> = fetchPlaylistTracksOptionalAuth(session, playlistId)
+
+    suspend fun fetchPlaylistTracksOptionalAuth(
+        session: AuthSession?,
+        playlistId: String,
     ): Pair<String, List<RemoteTrack>> {
-        val browseId = if (playlistId.startsWith("VL") || playlistId == "LM") playlistId else "VL$playlistId"
+        val cleanId = playlistId.trim()
+        val browseId = if (cleanId.startsWith("VL") || cleanId == "LM") cleanId else "VL$cleanId"
         val tracks = mutableListOf<RemoteTrack>()
         val seenTrackKeys = mutableSetOf<String>()
         val seenTokens = mutableSetOf<String>()
-        var playlistTitle = playlistId
+        var playlistTitle = cleanId.removePrefix("VL")
         var continuation: ContinuationRef? = null
         var page = 0
 
@@ -178,12 +184,14 @@ class InnerTubeClient(
             } else {
                 buildJsonObject {}
             }
-            val root = postEndpoint(session, "browse", body, continuation)
+            val root = postEndpointOptionalAuth(session, "browse", body, continuation)
 
             if (page == 0) {
                 val headerTitle = root.findAllByKey("musicResponsiveHeaderRenderer")
                     .firstOrNull()?.objOrNull()?.get("title").objOrNull()?.extractRunsText()
                     ?: root.findAllByKey("musicDetailHeaderRenderer")
+                        .firstOrNull()?.objOrNull()?.get("title").objOrNull()?.extractRunsText()
+                    ?: root.findAllByKey("musicImmersiveHeaderRenderer")
                         .firstOrNull()?.objOrNull()?.get("title").objOrNull()?.extractRunsText()
                 if (!headerTitle.isNullOrBlank()) {
                     playlistTitle = headerTitle
@@ -216,6 +224,15 @@ class InnerTubeClient(
         } while (continuation != null && page < 100)
 
         return playlistTitle to tracks
+    }
+
+    suspend fun fetchPlaylistForImport(
+        session: AuthSession?,
+        urlOrId: String,
+    ): Pair<String, List<RemoteTrack>> {
+        val playlistId = extractPlaylistIdFromUrl(urlOrId)
+            ?: throw InnerTubeException("Không nhận diện được playlistId từ đường dẫn đã nhập.")
+        return fetchPlaylistTracksOptionalAuth(session, playlistId)
     }
 
     suspend fun searchSongs(
@@ -361,6 +378,7 @@ class InnerTubeClient(
         session: AuthSession?,
         videoId: String,
         preferMp4Audio: Boolean = false,
+        videoMode: Boolean = false,
     ): PlaybackInfo {
         val body = buildJsonObject {
             put("videoId", videoId)
@@ -368,11 +386,18 @@ class InnerTubeClient(
             put("racyCheckOk", true)
         }
 
-        // Try ANDROID_MUSIC first (direct unthrottled audio URLs), fall back to WEB_REMIX
-        val attempts = listOf(
-            InnerTubeJson.buildAndroidMusicContext() to ANDROID_MUSIC_USER_AGENT,
-            InnerTubeJson.buildContext() to DEFAULT_USER_AGENT,
-        )
+        val attempts = if (videoMode) {
+            listOf(
+                InnerTubeJson.buildAndroidContext() to ANDROID_USER_AGENT,
+                InnerTubeJson.buildContext() to DEFAULT_USER_AGENT,
+                InnerTubeJson.buildAndroidMusicContext() to ANDROID_MUSIC_USER_AGENT,
+            )
+        } else {
+            listOf(
+                InnerTubeJson.buildAndroidMusicContext() to ANDROID_MUSIC_USER_AGENT,
+                InnerTubeJson.buildContext() to DEFAULT_USER_AGENT,
+            )
+        }
 
         var lastInfo: PlaybackInfo? = null
         for ((ctx, ua) in attempts) {
@@ -390,34 +415,38 @@ class InnerTubeClient(
             val title = details?.get("title").strOrNull() ?: videoId
             val author = details?.get("author").strOrNull() ?: "Unknown Artist"
             val lengthSec = details?.get("lengthSeconds").strOrNull()?.toIntOrNull() ?: 0
+            val shortDesc = details?.get("shortDescription").strOrNull()
+            val descChapters = shortDesc?.let(::parseChaptersFromDescription).orEmpty()
             val thumb = details?.get("thumbnail").objOrNull()
                 ?.findAllByKey("url")?.lastOrNull().strOrNull()
                 ?.let { if (it.startsWith("//")) "https:$it" else it }
 
-            val adaptive = root["streamingData"].objOrNull()
-                ?.get("adaptiveFormats").arrOrNull()
+            val streamingData = root["streamingData"].objOrNull()
+            val adaptive = streamingData?.get("adaptiveFormats").arrOrNull()
                 ?.mapNotNull { it.objOrNull() }
                 .orEmpty()
-            val fallbackFormats = root["streamingData"].objOrNull()
-                ?.get("formats").arrOrNull()
+            val muxedFormats = streamingData?.get("formats").arrOrNull()
                 ?.mapNotNull { it.objOrNull() }
                 .orEmpty()
 
-            val audioOnly = adaptive.filter {
-                val mime = it["mimeType"].strOrNull().orEmpty()
-                mime.startsWith("audio/") && !mime.contains("video")
-            }
-            val candidatePool = audioOnly.ifEmpty {
-                fallbackFormats.filter { it["mimeType"].strOrNull()?.startsWith("audio/") == true }
-            }
-
-            val chosen = if (preferMp4Audio) {
-                candidatePool
-                    .filter { it["mimeType"].strOrNull()?.contains("audio/mp4") == true }
-                    .maxByOrNull { it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0 }
-                    ?: candidatePool.maxByOrNull { it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0 }
+            val chosen = if (videoMode) {
+                selectMuxedVideoFormat(muxedFormats)
             } else {
-                candidatePool.maxByOrNull { it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0 }
+                val audioOnly = adaptive.filter {
+                    val mime = it["mimeType"].strOrNull().orEmpty()
+                    mime.startsWith("audio/") && !mime.contains("video")
+                }
+                val candidatePool = audioOnly.ifEmpty {
+                    muxedFormats.filter { it["mimeType"].strOrNull()?.startsWith("audio/") == true }
+                }
+                if (preferMp4Audio) {
+                    candidatePool
+                        .filter { it["mimeType"].strOrNull()?.contains("audio/mp4") == true }
+                        .maxByOrNull { it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0 }
+                        ?: candidatePool.maxByOrNull { it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0 }
+                } else {
+                    candidatePool.maxByOrNull { it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0 }
+                }
             }
 
             val directUrl = chosen?.get("url").strOrNull()
@@ -435,6 +464,9 @@ class InnerTubeClient(
                 bitrate = bitrate,
                 durationSeconds = lengthSec,
                 thumbnailUrl = thumb,
+                isVideoStream = videoMode && !resolvedUrl.isNullOrBlank(),
+                shortDescription = shortDesc,
+                chapters = descChapters,
             )
             if (!resolvedUrl.isNullOrBlank()) {
                 return info
@@ -449,6 +481,24 @@ class InnerTubeClient(
             streamUrl = null,
             durationSeconds = 0,
         )
+    }
+
+    suspend fun fetchChapters(
+        session: AuthSession?,
+        videoId: String,
+        fallbackDescription: String? = null,
+    ): List<VideoChapter> {
+        val nextChapters = runCatching {
+            val nextBody = buildJsonObject { put("videoId", videoId) }
+            val nextRoot = postEndpointOptionalAuth(session, "next", nextBody)
+            parseChaptersFromNextPayload(nextRoot)
+        }.getOrDefault(emptyList())
+
+        if (nextChapters.isNotEmpty()) return nextChapters
+        if (!fallbackDescription.isNullOrBlank()) {
+            return parseChaptersFromDescription(fallbackDescription)
+        }
+        return emptyList()
     }
 
     suspend fun searchCatalog(
@@ -686,6 +736,97 @@ class InnerTubeClient(
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val ANDROID_MUSIC_USER_AGENT =
             "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14) gzip"
+        const val ANDROID_USER_AGENT =
+            "com.google.android.youtube/19.45.36 (Linux; U; Android 14) gzip"
+
+        private val CHAPTER_LINE_REGEX = Regex("""(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s*[-–—:]?\s*(.+)""")
+
+        /**
+         * Extracts playlistId from YouTube / YouTube Music URLs (`?list=...`) or raw IDs (`PL...`, `VLPL...`).
+         */
+        internal fun extractPlaylistIdFromUrl(input: String): String? {
+            val trimmed = input.trim()
+            if (trimmed.isEmpty()) return null
+
+            val listParam = Regex("""[?&]list=([A-Za-z0-9_-]+)""").find(trimmed)?.groupValues?.get(1)
+            if (!listParam.isNullOrBlank()) {
+                return listParam.removePrefix("VL")
+            }
+            if (!trimmed.contains("/") && !trimmed.contains("?") && !trimmed.contains(" ")) {
+                val cleaned = trimmed.removePrefix("VL")
+                if (cleaned.length >= 2) return cleaned
+            }
+            return null
+        }
+
+        /**
+         * Selects muxed video+audio stream from `streamingData.formats`:
+         * prioritizes itag 22 (720p MP4), then itag 18 (360p MP4), then highest bitrate video/mp4 or video/.
+         */
+        internal fun selectMuxedVideoFormat(formats: List<JsonObject>): JsonObject? {
+            if (formats.isEmpty()) return null
+            val videoCandidates = formats.filter {
+                val mime = it["mimeType"].strOrNull().orEmpty()
+                mime.startsWith("video/")
+            }.ifEmpty { formats }
+
+            videoCandidates.firstOrNull { it["itag"]?.jsonPrimitive?.intOrNull == 22 }?.let { return it }
+            videoCandidates.firstOrNull { it["itag"]?.jsonPrimitive?.intOrNull == 18 }?.let { return it }
+            return videoCandidates
+                .filter { it["mimeType"].strOrNull()?.contains("video/mp4") == true }
+                .maxByOrNull { it["height"]?.jsonPrimitive?.intOrNull ?: it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0 }
+                ?: videoCandidates.maxByOrNull { it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0 }
+        }
+
+        /**
+         * Parses structured chapters from InnerTube `next` endpoint (`macroMarkersListRenderer`).
+         */
+        internal fun parseChaptersFromNextPayload(root: JsonObject): List<VideoChapter> {
+            val markers = root.findAllByKey("macroMarkersListRenderer").firstOrNull()?.objOrNull()
+                ?: return emptyList()
+            val items = markers["contents"].arrOrNull().orEmpty()
+            val chapters = mutableListOf<VideoChapter>()
+            for (el in items) {
+                val item = el.objOrNull()?.get("macroMarkersListItemRenderer")?.objOrNull() ?: continue
+                val title = item["title"].objOrNull()?.extractRunsText()
+                    ?: item["title"].objOrNull()?.get("simpleText").strOrNull()
+                    ?: continue
+                val startSec = item["onTap"].objOrNull()
+                    ?.get("watchEndpoint").objOrNull()
+                    ?.get("startTimeSeconds")?.jsonPrimitive?.intOrNull
+                val startMs = if (startSec != null) {
+                    startSec * 1000L
+                } else {
+                    val timeText = item["timeDescription"].objOrNull()?.extractRunsText()
+                        ?: item["timeDescription"].objOrNull()?.get("simpleText").strOrNull()
+                        ?: continue
+                    InnerTubeJson.parseDurationSeconds(timeText) * 1000L
+                }
+                chapters += VideoChapter(title = title.trim(), startTimeMs = startMs.coerceAtLeast(0L))
+            }
+            return chapters.distinctBy { it.startTimeMs }.sortedBy { it.startTimeMs }
+        }
+
+        /**
+         * Parses timestamp chapters from `videoDetails.shortDescription` using regex fallback.
+         */
+        internal fun parseChaptersFromDescription(description: String): List<VideoChapter> {
+            if (description.isBlank()) return emptyList()
+            val chapters = mutableListOf<VideoChapter>()
+            for (line in description.lines()) {
+                val match = CHAPTER_LINE_REGEX.find(line.trim()) ?: continue
+                val hours = match.groupValues[1].toLongOrNull() ?: 0L
+                val mins = match.groupValues[2].toLongOrNull() ?: continue
+                val secs = match.groupValues[3].toLongOrNull() ?: continue
+                if (mins >= 60 && hours == 0L) continue
+                if (secs >= 60) continue
+                val title = match.groupValues[4].trim().trimStart('-', '–', '—', ':', ' ').trim()
+                if (title.isBlank()) continue
+                val totalMs = ((hours * 3600L) + (mins * 60L) + secs) * 1000L
+                chapters += VideoChapter(title = title, startTimeMs = totalMs)
+            }
+            return chapters.distinctBy { it.startTimeMs }.sortedBy { it.startTimeMs }
+        }
 
         /**
          * Extracts the next-page continuation token from both legacy `nextContinuationData`

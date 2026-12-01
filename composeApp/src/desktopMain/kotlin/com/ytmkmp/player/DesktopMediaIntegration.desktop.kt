@@ -24,9 +24,12 @@ class DesktopTrayController(
     private var trackLabelItem: MenuItem? = null
     private var playPauseItem: MenuItem? = null
 
-    fun install() {
-        if (!SystemTray.isSupported() || trayIcon != null) return
-        runCatching {
+    val isInstalled: Boolean get() = trayIcon != null
+
+    fun install(): Boolean {
+        if (!SystemTray.isSupported()) return false
+        if (trayIcon != null) return true
+        return runCatching {
             val tray = SystemTray.getSystemTray()
             val popup = PopupMenu()
 
@@ -35,7 +38,7 @@ class DesktopTrayController(
             val nextItem = MenuItem("Bài tiếp theo").apply { addActionListener { onNext() } }
             val prevItem = MenuItem("Bài trước").apply { addActionListener { onPrevious() } }
             val showItem = MenuItem("Hiện cửa sổ").apply { addActionListener { onShowWindow() } }
-            val exitItem = MenuItem("Thoát").apply { addActionListener { onExit() } }
+            val exitItem = MenuItem("Quit (Thoát)").apply { addActionListener { onExit() } }
 
             popup.add(trackItem)
             popup.addSeparator()
@@ -54,7 +57,8 @@ class DesktopTrayController(
             trayIcon = icon
             trackLabelItem = trackItem
             playPauseItem = toggleItem
-        }
+            true
+        }.getOrDefault(false)
     }
 
     fun updateState(trackTitle: String?, artist: String?, isPlaying: Boolean) {

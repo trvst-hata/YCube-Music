@@ -15,6 +15,19 @@ actual class DatabaseDriverFactory {
         val driver = JdbcSqliteDriver("jdbc:sqlite:${dbFile.absolutePath}", props)
         if (isNew) {
             YtmDatabase.Schema.create(driver)
+        } else {
+            driver.execute(
+                identifier = null,
+                sql = """
+                    CREATE TABLE IF NOT EXISTS PlaybackProgress (
+                        videoId TEXT NOT NULL PRIMARY KEY,
+                        positionMs INTEGER NOT NULL DEFAULT 0,
+                        durationMs INTEGER NOT NULL DEFAULT 0,
+                        updatedAt INTEGER NOT NULL DEFAULT 0
+                    )
+                """.trimIndent(),
+                parameters = 0,
+            )
         }
         return driver
     }

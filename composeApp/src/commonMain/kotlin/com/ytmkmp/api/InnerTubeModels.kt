@@ -33,6 +33,12 @@ data class RemoteTrack(
 )
 
 @Serializable
+data class VideoChapter(
+    val title: String,
+    val startTimeMs: Long,
+)
+
+@Serializable
 data class PlaybackInfo(
     val videoId: String,
     val title: String,
@@ -43,6 +49,9 @@ data class PlaybackInfo(
     val durationSeconds: Int = 0,
     val thumbnailUrl: String? = null,
     val likeStatus: String? = null,
+    val isVideoStream: Boolean = false,
+    val shortDescription: String? = null,
+    val chapters: List<VideoChapter> = emptyList(),
 )
 
 @Serializable
@@ -100,6 +109,18 @@ object InnerTubeJson {
         putJsonObject("client") {
             put("clientName", "ANDROID_MUSIC")
             put("clientVersion", "7.29.52")
+            put("androidSdkVersion", 34)
+            put("osName", "Android")
+            put("osVersion", "14")
+            put("hl", hl)
+            put("gl", gl)
+        }
+    }
+
+    fun buildAndroidContext(hl: String = "en", gl: String = "US"): JsonObject = buildJsonObject {
+        putJsonObject("client") {
+            put("clientName", "ANDROID")
+            put("clientVersion", "19.45.36")
             put("androidSdkVersion", 34)
             put("osName", "Android")
             put("osVersion", "14")

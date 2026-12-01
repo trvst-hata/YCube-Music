@@ -1,6 +1,9 @@
 package com.ytmkmp.player
 
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import com.ytmkmp.api.RemoteTrack
+import com.ytmkmp.api.VideoChapter
 import com.ytmkmp.db.TrackEntity
 import kotlinx.coroutines.flow.StateFlow
 
@@ -75,11 +78,15 @@ data class PlayerUiState(
     val isBuffering: Boolean = false,
     val positionSeconds: Int = 0,
     val durationSeconds: Int = 0,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
     val volume: Float = 0.85f,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val smartShuffleEnabled: Boolean = false,
+    val videoMode: Boolean = false,
     val streamResolved: Boolean = false,
     val likedVideoIds: Set<String> = emptySet(),
+    val chapters: List<VideoChapter> = emptyList(),
     val lyricsText: String? = null,
     val lyricsSource: String? = null,
     val loadingLyrics: Boolean = false,
@@ -95,6 +102,8 @@ expect class PlatformAudioEngine {
     val isBuffering: StateFlow<Boolean>
     val positionSeconds: StateFlow<Int>
     val durationSeconds: StateFlow<Int>
+    val positionMs: StateFlow<Long>
+    val durationMs: StateFlow<Long>
     val volume: StateFlow<Float>
     val lastError: StateFlow<String?>
 
@@ -105,16 +114,24 @@ expect class PlatformAudioEngine {
     fun playStream(
         url: String,
         track: QueueTrack,
-        startPositionSeconds: Int = 0,
+        startPositionMs: Long = 0L,
         headers: Map<String, String> = emptyMap(),
+        isVideo: Boolean = false,
     )
 
     fun pause()
     fun resume()
     fun seekTo(seconds: Int)
+    fun seekToMs(positionMs: Long)
     fun setVolume(volume: Float)
     fun stop()
     fun getCacheSizeBytes(): Long
     fun clearCache(): Long
     fun release()
 }
+
+@Composable
+expect fun PlatformVideoSurface(
+    engine: PlatformAudioEngine,
+    modifier: Modifier = Modifier,
+)

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,11 +38,14 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -66,6 +70,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -73,6 +78,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.ytmkmp.api.VideoChapter
+import com.ytmkmp.player.PlatformAudioEngine
+import com.ytmkmp.player.PlatformVideoSurface
 import com.ytmkmp.player.PlayerUiState
 import com.ytmkmp.player.QueueTrack
 import com.ytmkmp.player.RepeatMode
@@ -80,21 +88,25 @@ import com.ytmkmp.player.RepeatMode
 private enum class NowPlayingTab(val label: String) {
     PLAYER("Đang phát"),
     QUEUE("Hàng đợi"),
+    CHAPTERS("Chapters"),
     LYRICS("Lời bài hát"),
 }
 
 @Composable
 fun NowPlayingScreen(
     isWideScreen: Boolean,
+    audioEngine: PlatformAudioEngine,
     state: PlayerUiState,
     onCollapse: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onSeekSeconds: (Int) -> Unit,
+    onSeekMs: (Long) -> Unit,
     onVolumeChange: (Float) -> Unit,
     onToggleSmartShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
+    onToggleVideoMode: () -> Unit,
     onToggleLike: () -> Unit,
     onSaveResumePoint: (QueueTrack, String) -> Unit,
     onSelectQueueIndex: (Int) -> Unit,
@@ -134,37 +146,36 @@ fun NowPlayingScreen(
             ),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Header Bar
+            // Top Header Bar with Song / Video Toggle
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 IconButton(onClick = onCollapse) {
                     Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Thu gọn")
                 }
 
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.weight(1f),
+                // Song / Video Mode Segmented Toggle
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "NOW PLAYING",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.primary,
+                    FilterChip(
+                        selected = !state.videoMode,
+                        onClick = { if (state.videoMode) onToggleVideoMode() },
+                        leadingIcon = { Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Song") },
                     )
-                    if (!state.statusNote.isNullOrBlank()) {
-                        Text(
-                            text = state.statusNote,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    FilterChip(
+                        selected = state.videoMode,
+                        onClick = { if (!state.videoMode) onToggleVideoMode() },
+                        enabled = !track.isDemoTrack,
+                        leadingIcon = { Icon(Icons.Default.Movie, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Video") },
+                    )
                 }
 
                 if (track.localTrackId >= 0) {
@@ -183,17 +194,33 @@ fun NowPlayingScreen(
                 }
             }
 
+            if (!state.statusNote.isNullOrBlank()) {
+                Text(
+                    text = state.statusNote,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                )
+            }
+
             if (!isWideScreen) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp, start = 8.dp, end = 8.dp),
                 ) {
                     NowPlayingTab.entries.forEach { tab ->
-                        val label = if (tab == NowPlayingTab.QUEUE) "${tab.label} (${state.queue.size})" else tab.label
+                        val label = when (tab) {
+                            NowPlayingTab.QUEUE -> "Hàng đợi (${state.queue.size})"
+                            NowPlayingTab.CHAPTERS -> "Chapters (${state.chapters.size})"
+                            else -> tab.label
+                        }
                         FilterChip(
                             selected = activeTab == tab,
                             onClick = { activeTab = tab },
-                            label = { Text(label) },
+                            label = { Text(label, maxLines = 1) },
                         )
                     }
                 }
@@ -209,8 +236,9 @@ fun NowPlayingScreen(
                 ) {
                     PlayerControlsPanel(
                         track = track,
+                        audioEngine = audioEngine,
                         state = state,
-                        artworkSize = 280.dp,
+                        artworkSize = 270.dp,
                         onBitmapLoaded = { bmp ->
                             if (bmp != null) dominantColor = extractDominantColor(bmp)
                         },
@@ -245,6 +273,12 @@ fun NowPlayingScreen(
                                     label = { Text("Hàng đợi (${state.queue.size})") },
                                 )
                                 FilterChip(
+                                    selected = rightSideTab == NowPlayingTab.CHAPTERS,
+                                    onClick = { rightSideTab = NowPlayingTab.CHAPTERS },
+                                    leadingIcon = { Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text("Chapters (${state.chapters.size})") },
+                                )
+                                FilterChip(
                                     selected = rightSideTab == NowPlayingTab.LYRICS,
                                     onClick = { rightSideTab = NowPlayingTab.LYRICS },
                                     leadingIcon = { Icon(Icons.Default.Lyrics, contentDescription = null, modifier = Modifier.size(16.dp)) },
@@ -254,6 +288,12 @@ fun NowPlayingScreen(
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
                             when (rightSideTab) {
+                                NowPlayingTab.CHAPTERS -> ChaptersPanel(
+                                    chapters = state.chapters,
+                                    positionMs = state.positionMs,
+                                    onSeekChapter = { onSeekMs(it.startTimeMs) },
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                )
                                 NowPlayingTab.LYRICS -> LyricsPanel(
                                     state = state,
                                     onReload = { onLoadLyrics(true) },
@@ -276,8 +316,9 @@ fun NowPlayingScreen(
                     when (activeTab) {
                         NowPlayingTab.PLAYER -> PlayerControlsPanel(
                             track = track,
+                            audioEngine = audioEngine,
                             state = state,
-                            artworkSize = 240.dp,
+                            artworkSize = 230.dp,
                             onBitmapLoaded = { bmp ->
                                 if (bmp != null) dominantColor = extractDominantColor(bmp)
                             },
@@ -299,6 +340,12 @@ fun NowPlayingScreen(
                             onRemoveItem = onRemoveQueueItem,
                             modifier = Modifier.fillMaxSize(),
                         )
+                        NowPlayingTab.CHAPTERS -> ChaptersPanel(
+                            chapters = state.chapters,
+                            positionMs = state.positionMs,
+                            onSeekChapter = { onSeekMs(it.startTimeMs) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
                         NowPlayingTab.LYRICS -> LyricsPanel(
                             state = state,
                             onReload = { onLoadLyrics(true) },
@@ -314,6 +361,7 @@ fun NowPlayingScreen(
 @Composable
 private fun PlayerControlsPanel(
     track: QueueTrack,
+    audioEngine: PlatformAudioEngine,
     state: PlayerUiState,
     artworkSize: androidx.compose.ui.unit.Dp,
     onBitmapLoaded: (androidx.compose.ui.graphics.ImageBitmap?) -> Unit,
@@ -338,15 +386,32 @@ private fun PlayerControlsPanel(
         verticalArrangement = Arrangement.Center,
         modifier = modifier.verticalScroll(rememberScrollState()),
     ) {
-        RemoteThumbnail(
-            url = track.resolvedThumbnailUrl,
-            contentDescription = track.title,
-            size = artworkSize,
-            shape = RoundedCornerShape(16.dp),
-            onBitmapLoaded = onBitmapLoaded,
-        )
+        if (state.videoMode && !track.isDemoTrack) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF09090B))
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
+            ) {
+                PlatformVideoSurface(
+                    engine = audioEngine,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        } else {
+            RemoteThumbnail(
+                url = track.resolvedThumbnailUrl,
+                contentDescription = track.title,
+                size = artworkSize,
+                shape = RoundedCornerShape(16.dp),
+                onBitmapLoaded = onBitmapLoaded,
+            )
+        }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(18.dp))
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -494,6 +559,76 @@ private fun PlayerControlsPanel(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@Composable
+private fun ChaptersPanel(
+    chapters: List<VideoChapter>,
+    positionMs: Long,
+    onSeekChapter: (VideoChapter) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (chapters.isEmpty()) {
+        Box(contentAlignment = Alignment.Center, modifier = modifier.padding(16.dp)) {
+            Text(
+                text = "Video / bài hát này chưa có mốc thời gian (Chapters).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+        return
+    }
+
+    val activeIdx = chapters.indexOfLast { it.startTimeMs <= positionMs }
+
+    LazyColumn(
+        contentPadding = PaddingValues(8.dp),
+        modifier = modifier,
+    ) {
+        itemsIndexed(chapters, key = { idx, c -> "${c.startTimeMs}_$idx" }) { idx, chapter ->
+            val isActive = idx == activeIdx
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        if (isActive) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                        } else {
+                            Color.Transparent
+                        },
+                    )
+                    .clickable { onSeekChapter(chapter) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = formatMmSs((chapter.startTimeMs / 1000L).toInt()),
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = chapter.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (isActive) {
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        contentDescription = "Đang phát",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
         }
     }
 }

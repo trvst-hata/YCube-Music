@@ -52,6 +52,7 @@ import com.ytmkmp.data.PlaylistRepository
 import com.ytmkmp.data.PlaylistStats
 import com.ytmkmp.data.createDatabase
 import com.ytmkmp.db.PlayHistoryEntity
+import com.ytmkmp.db.PlaybackProgress
 import com.ytmkmp.db.TrackEntity
 import com.ytmkmp.player.PlatformAudioEngine
 import com.ytmkmp.player.PlaybackController
@@ -103,6 +104,7 @@ fun YtmKmpApp(
     var playlists by remember { mutableStateOf<List<PlaylistStats>>(emptyList()) }
     var activePlaylistId by remember { mutableStateOf<String?>(null) }
     var tracks by remember { mutableStateOf<List<TrackEntity>>(emptyList()) }
+    var trackProgressMap by remember { mutableStateOf<Map<String, PlaybackProgress>>(emptyMap()) }
     var selectedTrackIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var busy by remember { mutableStateOf(false) }
 
@@ -130,6 +132,7 @@ fun YtmKmpApp(
             ?: list.firstOrNull()?.playlist?.id
         activePlaylistId = nextId
         tracks = if (nextId != null) repository.getTracks(nextId) else emptyList()
+        trackProgressMap = repository.getAllPlaybackProgressMap()
         shuffleRules = repository.getShuffleRules()
         recentHistory = repository.getRecentHistory()
         audioCacheBytes = audioEngine.getCacheSizeBytes()
@@ -151,6 +154,9 @@ fun YtmKmpApp(
                         refreshLocalState(finished.playlistId)
                     }
                 }
+            },
+            onProgressPersisted = {
+                trackProgressMap = repository.getAllPlaybackProgressMap()
             },
         )
     }
@@ -498,9 +504,11 @@ fun YtmKmpApp(
 
                                 AppTab.LIBRARY -> LibraryScreen(
                                     isWideScreen = isWide,
+                                    authenticated = session != null,
                                     playlists = playlists,
                                     activePlaylistId = activePlaylistId,
                                     tracks = tracks,
+                                    trackProgressMap = trackProgressMap,
                                     selectedTrackIds = selectedTrackIds,
                                     busy = busy,
                                     onSelectPlaylist = { activePlaylistId = it },
@@ -582,6 +590,27 @@ fun YtmKmpApp(
                                         }
                                     },
                                     onOpenCreatePlaylist = { showCreatePlaylist = true },
+                                    onImportPlaylistUrl = { urlOrId, saveToAccount, customTitle, privacy ->
+                                        scope.launch {
+                                            busy = true
+                                            runCatching {
+                                                repository.importPlaylistFromUrl(
+                                                    session = session,
+                                                    urlOrId = urlOrId,
+                                                    saveToYouTubeAccount = saveToAccount,
+                                                    customTitle = customTitle,
+                                                    privacy = privacy,
+                                                )
+                                            }.onSuccess { (newId, title, count) ->
+                                                refreshLocalState(newId)
+                                                val targetDesc = if (saveToAccount) "tài khoản YouTube Music & SQLite" else "SQLite cục bộ"
+                                                showMessage("Đã import '$title' ($count bài) vào $targetDesc.")
+                                            }.onFailure { err ->
+                                                showMessage("Import lỗi: ${err.message}")
+                                            }
+                                            busy = false
+                                        }
+                                    },
                                     onDeleteTracksExplicit = { playlistId, trackIds ->
                                         scope.launch {
                                             busy = true
@@ -651,15 +680,18 @@ fun YtmKmpApp(
                 Surface(modifier = Modifier.fillMaxSize()) {
                     NowPlayingScreen(
                         isWideScreen = isWide,
+                        audioEngine = audioEngine,
                         state = playerState,
                         onCollapse = { showNowPlaying = false },
                         onTogglePlayPause = { controller.togglePlayPause() },
                         onPrevious = { controller.previous() },
                         onNext = { controller.next() },
                         onSeekSeconds = { controller.seekTo(it) },
+                        onSeekMs = { controller.seekToMs(it) },
                         onVolumeChange = { controller.setVolume(it) },
                         onToggleSmartShuffle = { controller.toggleSmartShuffle() },
                         onCycleRepeat = { controller.cycleRepeatMode() },
+                        onToggleVideoMode = { controller.toggleVideoMode() },
                         onToggleLike = { controller.toggleLikeCurrentTrack() },
                         onSaveResumePoint = { track, mmSs ->
                             scope.launch {

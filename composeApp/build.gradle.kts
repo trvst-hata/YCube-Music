@@ -69,6 +69,7 @@ kotlin {
             implementation(libs.media3.session)
             implementation(libs.media3.datasource.okhttp)
             implementation(libs.media3.common)
+            implementation(libs.media3.ui)
         }
 
         named("desktopMain").dependencies {
@@ -76,6 +77,7 @@ kotlin {
             implementation(libs.kotlinx.coroutines.swing)
             implementation(libs.ktor.client.cio)
             implementation(libs.sqldelight.sqlite.driver)
+            implementation(libs.vlcj)
 
             // Embedded JavaFX WebView for Google / YTMusic cookie login on Desktop
             implementation("org.openjfx:javafx-base:$javafxVersion:$javafxPlatform")
@@ -96,8 +98,8 @@ android {
         applicationId = "com.ytmkmp.player"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 6
+        versionName = "1.0.5"
     }
 
     packaging {
@@ -144,7 +146,7 @@ compose.desktop {
                 TargetFormat.Deb,
             )
             packageName = "YCubeMusic"
-            packageVersion = "1.0.0"
+            packageVersion = "1.0.5"
             description = "YCube Music — Standalone YouTube Music Smart Playlist & Player"
             vendor = "YCube"
 

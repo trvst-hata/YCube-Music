@@ -8,9 +8,11 @@ import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.api.RemoveTrackItem
 import com.ytmkmp.api.SearchFilter
 import com.ytmkmp.api.SearchResponse
+import com.ytmkmp.api.VideoChapter
 import com.ytmkmp.auth.AuthSession
 import com.ytmkmp.auth.currentUnixMillis
 import com.ytmkmp.db.PlayHistoryEntity
+import com.ytmkmp.db.PlaybackProgress
 import com.ytmkmp.db.PlaylistEntity
 import com.ytmkmp.db.TrackEntity
 import com.ytmkmp.db.YtmDatabase
@@ -287,14 +289,75 @@ class PlaylistRepository(
         session: AuthSession?,
         videoId: String,
         preferMp4Audio: Boolean = false,
-    ): PlaybackInfo = client.fetchPlaybackStream(session, videoId, preferMp4Audio)
+        videoMode: Boolean = false,
+    ): PlaybackInfo = client.fetchPlaybackStream(session, videoId, preferMp4Audio, videoMode)
+
+    suspend fun fetchChapters(
+        session: AuthSession?,
+        videoId: String,
+        fallbackDescription: String? = null,
+    ): List<VideoChapter> = client.fetchChapters(session, videoId, fallbackDescription)
+
+    suspend fun upsertPlaybackProgress(
+        videoId: String,
+        positionMs: Long,
+        durationMs: Long,
+    ) = withContext(Dispatchers.Default) {
+        if (videoId.isBlank()) return@withContext
+        q.upsertProgress(
+            videoId = videoId,
+            positionMs = positionMs.coerceAtLeast(0L),
+            durationMs = durationMs.coerceAtLeast(0L),
+            updatedAt = currentUnixMillis(),
+        )
+    }
+
+    suspend fun getPlaybackProgress(videoId: String): PlaybackProgress? = withContext(Dispatchers.Default) {
+        q.getProgressByVideoId(videoId).executeAsOneOrNull()
+    }
+
+    suspend fun getAllPlaybackProgressMap(): Map<String, PlaybackProgress> = withContext(Dispatchers.Default) {
+        q.selectAllProgress().executeAsList().associateBy { it.videoId }
+    }
+
+    suspend fun importPlaylistFromUrl(
+        session: AuthSession?,
+        urlOrId: String,
+        saveToYouTubeAccount: Boolean,
+        customTitle: String? = null,
+        privacy: PlaylistPrivacy = PlaylistPrivacy.PRIVATE,
+    ): Triple<String, String, Int> {
+        val (fetchedTitle, remoteTracks) = client.fetchPlaylistForImport(session, urlOrId)
+        val finalTitle = customTitle?.trim()?.takeIf { it.isNotBlank() } ?: fetchedTitle
+
+        return if (saveToYouTubeAccount) {
+            val activeSession = session
+                ?: error("Vui lòng đăng nhập tài khoản Google / YouTube Music để tạo bản sao lên tài khoản cá nhân.")
+            val newId = createAndSyncPlaylist(
+                session = activeSession,
+                title = finalTitle,
+                description = "Imported via YCube Music",
+                privacy = privacy,
+                initialTracks = remoteTracks,
+            )
+            Triple(newId, finalTitle, remoteTracks.size)
+        } else {
+            val sourceId = InnerTubeClient.extractPlaylistIdFromUrl(urlOrId) ?: currentUnixMillis().toString()
+            val localId = "LOCAL_${sourceId}_${currentUnixMillis()}"
+            upsertRemotePlaylist(localId, finalTitle, remoteTracks)
+            Triple(localId, finalTitle, remoteTracks.size)
+        }
+    }
+
+    private fun isLocalOnlyPlaylist(playlistId: String): Boolean =
+        playlistId.startsWith("DEMO_") || playlistId.startsWith("LOCAL_")
 
     suspend fun addRemoteTrackToPlaylist(
         session: AuthSession,
         targetPlaylistId: String,
         track: RemoteTrack,
     ) {
-        if (!targetPlaylistId.startsWith("DEMO_")) {
+        if (!isLocalOnlyPlaylist(targetPlaylistId)) {
             client.addTracksToPlaylist(session, targetPlaylistId, listOf(track.videoId))
             runCatching { syncSinglePlaylist(session, targetPlaylistId) }
                 .onFailure {
@@ -346,7 +409,7 @@ class PlaylistRepository(
         val toAdd = selected.filter { it.videoId !in existingTargetVids }
         if (toAdd.isEmpty()) return 0
 
-        if (session != null && !targetPlaylistId.startsWith("DEMO_")) {
+        if (session != null && !isLocalOnlyPlaylist(targetPlaylistId)) {
             client.addTracksToPlaylist(session, targetPlaylistId, toAdd.map { it.videoId })
         }
 
@@ -418,7 +481,7 @@ class PlaylistRepository(
         }
         if (targetTracks.isEmpty()) return 0
 
-        if (!playlistId.startsWith("DEMO_")) {
+        if (!isLocalOnlyPlaylist(playlistId)) {
             val activeSession = session
                 ?: error("Vui lòng đăng nhập YouTube Music trước khi xóa bài khỏi playlist gốc.")
 
@@ -469,7 +532,7 @@ class PlaylistRepository(
         playlistId: String,
         session: AuthSession?,
     ) {
-        if (!playlistId.startsWith("DEMO_")) {
+        if (!isLocalOnlyPlaylist(playlistId)) {
             val activeSession = session
                 ?: error("Vui lòng đăng nhập YouTube Music trước khi xóa playlist gốc.")
             client.deletePlaylist(activeSession, playlistId)
