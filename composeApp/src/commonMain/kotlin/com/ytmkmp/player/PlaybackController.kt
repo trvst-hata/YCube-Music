@@ -68,10 +68,9 @@ class PlaybackController(
         onSchedulePlatformTimer = { ms -> engine.scheduleSleepTimer(ms) },
         onSetPlatformEndOfTrack = { enabled -> engine.setSleepAfterCurrentTrack(enabled) },
         onCancelPlatformTimer = { engine.cancelSleepTimer() },
-        getCurrentVolume = { _state.value.volume },
-        setEngineVolume = { vol ->
-            engine.setVolume(vol)
-            _state.update { it.copy(volume = vol) }
+        onFadeScaleChanged = { scale ->
+            sleepFadeScale = scale.coerceIn(0f, 1f)
+            applyEffectiveEngineVolume()
         },
         onPausePlayback = { pauseFromSleepTimer() },
         onNotify = onNotify,
@@ -81,6 +80,7 @@ class PlaybackController(
     private var activeSession: AuthSession? = null
     private var activeShuffleRules: ShuffleRuleConfig = ShuffleRuleConfig()
     private var activeCycleStartedAt: Long = 0L
+    private var sleepFadeScale: Float = 1.0f
     private var playJob: Job? = null
     private var prefetchJob: Job? = null
     private var chaptersJob: Job? = null
@@ -145,17 +145,18 @@ class PlaybackController(
             }
         }
         scope.launch {
-            engine.volume.collect { vol ->
-                _state.update { it.copy(volume = vol) }
-            }
-        }
-        scope.launch {
             engine.lastError.collect { err ->
                 if (!err.isNullOrBlank()) {
                     _state.update { it.copy(statusNote = err) }
                 }
             }
         }
+    }
+
+    private fun applyEffectiveEngineVolume() {
+        val st = _state.value
+        val effective = (st.volume * st.preGainVolume * sleepFadeScale).coerceIn(0f, 1f)
+        engine.setVolume(effective)
     }
 
     fun updateSession(session: AuthSession?) {
@@ -176,8 +177,10 @@ class PlaybackController(
     suspend fun restoreColdStartSession(): Boolean {
         val saved = runCatching { repository.getAppPlaybackSession() }.getOrNull() ?: return false
         val savedSpeed = saved.playbackSpeed.toFloat().coerceIn(0.5f, 2.0f)
+        val savedPreGain = saved.preGainVolume.toFloat().coerceIn(PRE_GAIN_MIN, PRE_GAIN_MAX)
         engine.setPlaybackSpeed(savedSpeed)
-        _state.update { it.copy(playbackSpeed = savedSpeed) }
+        _state.update { it.copy(playbackSpeed = savedSpeed, preGainVolume = savedPreGain) }
+        applyEffectiveEngineVolume()
 
         if (_state.value.queue.isNotEmpty() || saved.videoId.isBlank()) return false
 
@@ -212,6 +215,7 @@ class PlaybackController(
                 activeCycle = saved.currentCycle.toInt().coerceAtLeast(1),
                 activeCompletedCycles = saved.completedCycles.toInt().coerceAtLeast(0),
                 playbackSpeed = savedSpeed,
+                preGainVolume = savedPreGain,
                 statusNote = if (posMs > 0L) {
                     "Đã khôi phục @ ${formatTimeMmSs((posMs / 1000L).toInt())} · Bấm Phát để nghe tiếp"
                 } else {
@@ -474,6 +478,7 @@ class PlaybackController(
                             },
                         )
                     }
+                    applyEffectiveEngineVolume()
                     engine.setPlaybackSpeed(_state.value.playbackSpeed)
                     engine.playStream(
                         url = resolvedUrl,
@@ -675,8 +680,18 @@ class PlaybackController(
 
     fun setVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
-        engine.setVolume(clamped)
         _state.update { it.copy(volume = clamped) }
+        applyEffectiveEngineVolume()
+    }
+
+    fun setPreGainVolume(preGain: Float) {
+        val clamped = preGain.coerceIn(PRE_GAIN_MIN, PRE_GAIN_MAX)
+        _state.update { it.copy(preGainVolume = clamped) }
+        applyEffectiveEngineVolume()
+        scope.launch {
+            runCatching { repository.savePreGainVolume(clamped) }
+            flushSnapshotSync()
+        }
     }
 
     fun setPlaybackSpeed(speed: Float) {
@@ -1013,6 +1028,7 @@ class PlaybackController(
                 completedCycles = snapshot.activeCompletedCycles,
                 cycleStartedAt = activeCycleStartedAt,
                 playbackSpeed = snapshot.playbackSpeed,
+                preGainVolume = snapshot.preGainVolume,
                 queueJson = queueJson,
             )
         }

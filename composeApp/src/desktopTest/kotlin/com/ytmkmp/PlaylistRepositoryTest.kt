@@ -5,6 +5,9 @@ import com.ytmkmp.api.PlaylistPrivacy
 import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.data.PlaylistRepository
 import com.ytmkmp.db.YtmDatabase
+import com.ytmkmp.player.PRE_GAIN_MAX
+import com.ytmkmp.player.PRE_GAIN_MIN
+import com.ytmkmp.player.PRE_GAIN_PRESETS
 import com.ytmkmp.player.PlatformAudioEngine
 import com.ytmkmp.player.PlaybackController
 import com.ytmkmp.player.QueueTrack
@@ -236,6 +239,7 @@ class PlaylistRepositoryTest {
         val tracks = repo.getTracks("DEMO_FOCUS")
 
         assertEquals(listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f), SUPPORTED_PLAYBACK_SPEEDS)
+        assertEquals(listOf(0.05f, 0.15f, 0.30f, 1.0f), PRE_GAIN_PRESETS)
 
         val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val engine1 = PlatformAudioEngine()
@@ -249,6 +253,9 @@ class PlaylistRepositoryTest {
 
         controller1.playPlaylistWithResume("DEMO_FOCUS", tracks)
         kotlinx.coroutines.delay(40L)
+        controller1.setVolume(0.80f)
+        controller1.setPreGainVolume(0.15f)
+        assertEquals(0.80f * 0.15f, engine1.volume.value, 0.001f)
         controller1.setPlaybackSpeed(1.5f)
         controller1.seekToMs(35_000L)
         kotlinx.coroutines.delay(40L)
@@ -271,10 +278,18 @@ class PlaylistRepositoryTest {
         assertTrue(restored)
         assertFalse(controller2.state.value.isPlaying)
         assertEquals(1.5f, controller2.state.value.playbackSpeed)
+        assertEquals(0.15f, controller2.state.value.preGainVolume, 0.001f)
+        assertEquals(0.85f * 0.15f, engine2.volume.value, 0.001f)
         assertEquals("DEMO_FOCUS", controller2.state.value.activePlaylistId)
         assertEquals("d1", controller2.state.value.currentTrack?.videoId)
         assertEquals(8, controller2.state.value.queue.size)
         assertEquals(35_000L, controller2.progress.value.positionMs)
+
+        // Verify lower/upper clamp bounds for preGainVolume
+        controller2.setPreGainVolume(0.001f)
+        assertEquals(PRE_GAIN_MIN, controller2.state.value.preGainVolume, 0.0001f)
+        controller2.setPreGainVolume(1.5f)
+        assertEquals(PRE_GAIN_MAX, controller2.state.value.preGainVolume, 0.0001f)
 
         controller2.release()
         scope2.cancel()
@@ -361,10 +376,13 @@ class PlaylistRepositoryTest {
     }
 
     @Test
-    fun sleepTimerFadeOutScalesVolumeAndRestoresOriginalVolumeAfterPause() = runBlocking {
+    fun sleepTimerFadeOutMultipliesPreGainAndRestoresPreGainVolumeAfterPause() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         var fakeClockMs = 10_000L
-        var volume = 0.80f
+        val masterVolume = 0.80f
+        var preGainVolume = 0.25f
+        var fadeScale = 1.0f
+        fun effectiveVolume(): Float = (masterVolume * preGainVolume * fadeScale).coerceIn(0f, 1f)
         var paused = false
 
         val manager = SleepTimerManager(
@@ -373,34 +391,38 @@ class PlaylistRepositoryTest {
             onSchedulePlatformTimer = {},
             onSetPlatformEndOfTrack = {},
             onCancelPlatformTimer = {},
-            getCurrentVolume = { volume },
-            setEngineVolume = { volume = it },
+            onFadeScaleChanged = { fadeScale = it },
             onPausePlayback = { paused = true },
             onNotify = {},
         )
 
         manager.startDurationMs(6_000L)
         kotlinx.coroutines.delay(50L)
-        assertEquals(0.80f, volume)
+        assertEquals(0.20f, effectiveVolume(), 0.001f)
 
-        // Move inside 5-second fade-out window (~2.5s left -> volume ~0.40)
+        // Move inside 5-second fade-out window (~2.5s left -> fadeScale ~0.5 -> effective ~0.10)
         fakeClockMs += 3_500L
         kotlinx.coroutines.delay(600L)
-        assertTrue(volume in 0.25f..0.55f, "Expected faded volume in 0.25..0.55 but was $volume")
+        assertTrue(effectiveVolume() in 0.06f..0.14f, "Expected faded volume in 0.06..0.14 but was ${effectiveVolume()}")
         assertFalse(paused)
 
-        // Extend by +5 minutes during fade-out should restore volume immediately
+        // Adjusting preGainVolume mid-fade should still preserve the new preGainVolume
+        preGainVolume = 0.15f
+
+        // Extend by +5 minutes during fade-out should restore fadeScale=1.0 -> 0.80 * 0.15 = 0.12
         manager.extendByMinutes(5)
-        assertEquals(0.80f, volume)
+        assertEquals(1.0f, fadeScale, 0.0001f)
+        assertEquals(0.80f * 0.15f, effectiveVolume(), 0.001f)
         assertTrue(manager.state.value.remainingMs > 290_000L)
 
-        // Trigger expiry cleanly and verify volume is restored after pause
+        // Trigger expiry cleanly and verify fadeScale=1.0 and preGainVolume (0.15f) remain intact after pause
         manager.startDurationMs(1_000L)
         fakeClockMs += 1_100L
         kotlinx.coroutines.delay(250L)
         assertTrue(paused)
         assertFalse(manager.state.value.isActive)
-        assertEquals(0.80f, volume)
+        assertEquals(0.15f, preGainVolume, 0.0001f)
+        assertEquals(0.80f * 0.15f, effectiveVolume(), 0.001f)
 
         manager.release()
         scope.cancel()

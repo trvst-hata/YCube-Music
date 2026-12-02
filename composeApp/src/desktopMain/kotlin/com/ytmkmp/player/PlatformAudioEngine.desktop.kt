@@ -53,6 +53,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
 
 actual val preferMp4AudioForPlatform: Boolean = true
 actual fun currentElapsedRealtimeMs(): Long = System.nanoTime() / 1_000_000L
@@ -172,7 +173,7 @@ actual class PlatformAudioEngine {
                 override fun playing(mediaPlayer: uk.co.caprica.vlcj.player.base.MediaPlayer?) {
                     _isBuffering.value = false
                     _isPlaying.value = true
-                    mediaPlayer?.audio()?.setVolume((_volume.value * 100f).toInt().coerceIn(0, 100))
+                    mediaPlayer?.audio()?.setVolume((_volume.value * 100f).roundToInt().coerceIn(0, 100))
                     mediaPlayer?.controls()?.setRate(currentPlaybackSpeed)
                     val seekTarget = vlcPendingSeekMs
                     if (seekTarget > 0L) {
@@ -427,9 +428,10 @@ actual class PlatformAudioEngine {
     actual fun setVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
         _volume.value = clamped
+        val vlcVol = (clamped * 100f).roundToInt().coerceIn(0, 100)
         vlcPlayer?.let { mp ->
             scope.launch(Dispatchers.IO) {
-                runCatching { mp.audio().setVolume((clamped * 100f).toInt().coerceIn(0, 100)) }
+                runCatching { mp.audio().setVolume(vlcVol) }
             }
         }
         if (fxReady) {

@@ -81,6 +81,7 @@ actual class DatabaseDriverFactory {
                         completedCycles INTEGER NOT NULL DEFAULT 0,
                         cycleStartedAt INTEGER NOT NULL DEFAULT 0,
                         playbackSpeed REAL NOT NULL DEFAULT 1.0,
+                        preGainVolume REAL NOT NULL DEFAULT 1.0,
                         queueJson TEXT NOT NULL,
                         updatedAt INTEGER NOT NULL DEFAULT 0
                     )
@@ -102,17 +103,18 @@ actual class DatabaseDriverFactory {
                 sql = "CREATE INDEX IF NOT EXISTS idx_search_history_time ON SearchHistoryEntity(searchedAt DESC)",
                 parameters = 0,
             )
-            ensurePlaylistColumn(driver, "isEditable", "INTEGER NOT NULL DEFAULT 1")
-            ensurePlaylistColumn(driver, "completedCycles", "INTEGER NOT NULL DEFAULT 0")
-            ensurePlaylistColumn(driver, "cycleStartedAt", "INTEGER NOT NULL DEFAULT 0")
+            ensureTableColumn(driver, "PlaylistEntity", "isEditable", "INTEGER NOT NULL DEFAULT 1")
+            ensureTableColumn(driver, "PlaylistEntity", "completedCycles", "INTEGER NOT NULL DEFAULT 0")
+            ensureTableColumn(driver, "PlaylistEntity", "cycleStartedAt", "INTEGER NOT NULL DEFAULT 0")
+            ensureTableColumn(driver, "AppPlaybackSession", "preGainVolume", "REAL NOT NULL DEFAULT 1.0")
         }
         return driver
     }
 
-    private fun ensurePlaylistColumn(driver: SqlDriver, column: String, definition: String) {
+    private fun ensureTableColumn(driver: SqlDriver, table: String, column: String, definition: String) {
         val found = driver.executeQuery(
             identifier = null,
-            sql = "PRAGMA table_info(PlaylistEntity)",
+            sql = "PRAGMA table_info($table)",
             mapper = { cursor ->
                 var match = false
                 while (cursor.next().value) {
@@ -127,7 +129,7 @@ actual class DatabaseDriverFactory {
         if (!found) {
             driver.execute(
                 identifier = null,
-                sql = "ALTER TABLE PlaylistEntity ADD COLUMN $column $definition",
+                sql = "ALTER TABLE $table ADD COLUMN $column $definition",
                 parameters = 0,
             )
         }

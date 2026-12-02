@@ -217,6 +217,7 @@ actual class PlatformAudioEngine(
         if (startPositionMs > 0L) {
             controller.seekTo(startPositionMs)
         }
+        controller.volume = _volume.value
         controller.setPlaybackSpeed(currentPlaybackSpeed)
         controller.prepare()
         controller.play()

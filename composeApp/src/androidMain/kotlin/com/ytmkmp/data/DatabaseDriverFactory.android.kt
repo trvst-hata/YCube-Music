@@ -71,6 +71,7 @@ actual class DatabaseDriverFactory(private val context: Context) {
                             completedCycles INTEGER NOT NULL DEFAULT 0,
                             cycleStartedAt INTEGER NOT NULL DEFAULT 0,
                             playbackSpeed REAL NOT NULL DEFAULT 1.0,
+                            preGainVolume REAL NOT NULL DEFAULT 1.0,
                             queueJson TEXT NOT NULL,
                             updatedAt INTEGER NOT NULL DEFAULT 0
                         )
@@ -85,17 +86,18 @@ actual class DatabaseDriverFactory(private val context: Context) {
                         """.trimIndent(),
                     )
                     db.execSQL("CREATE INDEX IF NOT EXISTS idx_search_history_time ON SearchHistoryEntity(searchedAt DESC)")
-                    ensurePlaylistColumn(db, "isEditable", "INTEGER NOT NULL DEFAULT 1")
-                    ensurePlaylistColumn(db, "completedCycles", "INTEGER NOT NULL DEFAULT 0")
-                    ensurePlaylistColumn(db, "cycleStartedAt", "INTEGER NOT NULL DEFAULT 0")
+                    ensureTableColumn(db, "PlaylistEntity", "isEditable", "INTEGER NOT NULL DEFAULT 1")
+                    ensureTableColumn(db, "PlaylistEntity", "completedCycles", "INTEGER NOT NULL DEFAULT 0")
+                    ensureTableColumn(db, "PlaylistEntity", "cycleStartedAt", "INTEGER NOT NULL DEFAULT 0")
+                    ensureTableColumn(db, "AppPlaybackSession", "preGainVolume", "REAL NOT NULL DEFAULT 1.0")
                 }
             },
         )
     }
 
-    private fun ensurePlaylistColumn(db: SupportSQLiteDatabase, column: String, definition: String) {
+    private fun ensureTableColumn(db: SupportSQLiteDatabase, table: String, column: String, definition: String) {
         var found = false
-        db.query("PRAGMA table_info(PlaylistEntity)").use { cursor ->
+        db.query("PRAGMA table_info($table)").use { cursor ->
             val nameIdx = cursor.getColumnIndex("name")
             while (cursor.moveToNext()) {
                 if (nameIdx >= 0 && cursor.getString(nameIdx) == column) {
@@ -105,7 +107,7 @@ actual class DatabaseDriverFactory(private val context: Context) {
             }
         }
         if (!found) {
-            db.execSQL("ALTER TABLE PlaylistEntity ADD COLUMN $column $definition")
+            db.execSQL("ALTER TABLE $table ADD COLUMN $column $definition")
         }
     }
 }

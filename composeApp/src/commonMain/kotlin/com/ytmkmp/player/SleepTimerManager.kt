@@ -14,7 +14,7 @@ import kotlinx.coroutines.launch
  * Coordinates the sleep timer using monotonic elapsed time so countdowns
  * do not drift when the screen turns off or the UI leaves composition.
  * Supports preset durations, custom durations, +5m extension, end-of-track,
- * and a smooth 5-second fade-out with volume restoration after pausing.
+ * and a smooth 5-second fade-out multiplier that preserves user volume & preGainVolume.
  */
 class SleepTimerManager(
     private val scope: CoroutineScope,
@@ -22,8 +22,7 @@ class SleepTimerManager(
     private val onSchedulePlatformTimer: (Long) -> Unit,
     private val onSetPlatformEndOfTrack: (Boolean) -> Unit,
     private val onCancelPlatformTimer: () -> Unit,
-    private val getCurrentVolume: () -> Float,
-    private val setEngineVolume: (Float) -> Unit,
+    private val onFadeScaleChanged: (Float) -> Unit,
     private val onPausePlayback: () -> Unit,
     private val onNotify: (String) -> Unit,
 ) {
@@ -32,7 +31,6 @@ class SleepTimerManager(
 
     private var timerJob: Job? = null
     private var endElapsedMs: Long = 0L
-    private var preFadeVolume: Float? = null
 
     fun startMinutes(minutes: Int) {
         startDurationMs(minutes.coerceAtLeast(1) * 60_000L)
@@ -40,7 +38,7 @@ class SleepTimerManager(
 
     fun startDurationMs(durationMs: Long) {
         val safeMs = durationMs.coerceAtLeast(1_000L)
-        restorePreFadeVolumeIfNeeded()
+        onFadeScaleChanged(1.0f)
         timerJob?.cancel()
         endElapsedMs = elapsedRealtimeProvider() + safeMs
         _state.value = SleepTimerState(
@@ -64,7 +62,7 @@ class SleepTimerManager(
         val remaining = (endElapsedMs - now).coerceAtLeast(0L)
         val newRemaining = remaining + addMs
         val newTotal = maxOf(current.totalDurationMs + addMs, newRemaining)
-        restorePreFadeVolumeIfNeeded()
+        onFadeScaleChanged(1.0f)
         endElapsedMs = now + newRemaining
         _state.value = SleepTimerState(
             mode = SleepTimerMode.DURATION,
@@ -79,7 +77,7 @@ class SleepTimerManager(
     }
 
     fun startEndOfTrack() {
-        restorePreFadeVolumeIfNeeded()
+        onFadeScaleChanged(1.0f)
         timerJob?.cancel()
         timerJob = null
         endElapsedMs = 0L
@@ -94,7 +92,7 @@ class SleepTimerManager(
         timerJob = null
         endElapsedMs = 0L
         onCancelPlatformTimer()
-        restorePreFadeVolumeIfNeeded()
+        onFadeScaleChanged(1.0f)
         _state.value = SleepTimerState()
         if (wasActive && !silent) {
             onNotify("Đã hủy hẹn giờ ngủ.")
@@ -126,9 +124,10 @@ class SleepTimerManager(
                     break
                 }
                 if (remaining <= FADE_OUT_WINDOW_MS) {
-                    val baseVol = preFadeVolume ?: getCurrentVolume().also { preFadeVolume = it }
                     val scale = (remaining.toFloat() / FADE_OUT_WINDOW_MS.toFloat()).coerceIn(0f, 1f)
-                    setEngineVolume(baseVol * scale)
+                    onFadeScaleChanged(scale)
+                } else {
+                    onFadeScaleChanged(1.0f)
                 }
                 _state.update { cur ->
                     if (cur.mode == SleepTimerMode.DURATION) cur.copy(remainingMs = remaining) else cur
@@ -147,14 +146,8 @@ class SleepTimerManager(
         onCancelPlatformTimer()
         _state.value = SleepTimerState()
         onPausePlayback()
-        restorePreFadeVolumeIfNeeded()
+        onFadeScaleChanged(1.0f)
         onNotify("Hẹn giờ ngủ đã kết thúc — đã tạm dừng phát.")
-    }
-
-    private fun restorePreFadeVolumeIfNeeded() {
-        val saved = preFadeVolume ?: return
-        preFadeVolume = null
-        setEngineVolume(saved)
     }
 
     fun release() {

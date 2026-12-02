@@ -575,6 +575,7 @@ class PlaylistRepository(
         completedCycles: Int,
         cycleStartedAt: Long,
         playbackSpeed: Float,
+        preGainVolume: Float,
         queueJson: String,
     ) {
         q.upsertAppPlaybackSession(
@@ -586,7 +587,8 @@ class PlaylistRepository(
             currentCycle = currentCycle.coerceAtLeast(1).toLong(),
             completedCycles = completedCycles.coerceAtLeast(0).toLong(),
             cycleStartedAt = cycleStartedAt.coerceAtLeast(0L),
-            playbackSpeed = playbackSpeed.toDouble(),
+            playbackSpeed = playbackSpeed.coerceIn(0.5f, 2.0f).toDouble(),
+            preGainVolume = preGainVolume.coerceIn(0.02f, 1.0f).toDouble(),
             queueJson = queueJson,
             updatedAt = currentUnixMillis(),
         )
@@ -599,6 +601,13 @@ class PlaylistRepository(
     suspend fun savePlaybackSpeed(speed: Float) = withContext(Dispatchers.Default) {
         q.updateAppPlaybackSpeed(
             playbackSpeed = speed.coerceIn(0.5f, 2.0f).toDouble(),
+            updatedAt = currentUnixMillis(),
+        )
+    }
+
+    suspend fun savePreGainVolume(preGain: Float) = withContext(Dispatchers.Default) {
+        q.updateAppPreGainVolume(
+            preGainVolume = preGain.coerceIn(0.02f, 1.0f).toDouble(),
             updatedAt = currentUnixMillis(),
         )
     }

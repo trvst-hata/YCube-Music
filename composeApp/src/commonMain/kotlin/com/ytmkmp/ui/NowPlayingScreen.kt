@@ -10,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -85,6 +87,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ytmkmp.api.VideoChapter
+import com.ytmkmp.player.PRE_GAIN_MAX
+import com.ytmkmp.player.PRE_GAIN_MIN
+import com.ytmkmp.player.PRE_GAIN_PRESETS
 import com.ytmkmp.player.PlaybackProgressState
 import com.ytmkmp.player.PlatformAudioEngine
 import com.ytmkmp.player.PlatformVideoSurface
@@ -95,6 +100,8 @@ import com.ytmkmp.player.SUPPORTED_PLAYBACK_SPEEDS
 import com.ytmkmp.player.SleepTimerMode
 import com.ytmkmp.player.SleepTimerState
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private enum class NowPlayingTab(val label: String) {
     PLAYER("Đang phát"),
@@ -117,6 +124,7 @@ fun NowPlayingScreen(
     onSeekSeconds: (Int) -> Unit,
     onSeekMs: (Long) -> Unit,
     onVolumeChange: (Float) -> Unit,
+    onPreGainChange: (Float) -> Unit,
     onPlaybackSpeedChange: (Float) -> Unit,
     onAdvanceCycle: (String) -> Unit,
     onToggleSmartShuffle: () -> Unit,
@@ -272,6 +280,7 @@ fun NowPlayingScreen(
                         onNext = onNext,
                         onSeekSeconds = onSeekSeconds,
                         onVolumeChange = onVolumeChange,
+                        onPreGainChange = onPreGainChange,
                         onPlaybackSpeedChange = onPlaybackSpeedChange,
                         onAdvanceCycle = onAdvanceCycle,
                         onToggleSmartShuffle = onToggleSmartShuffle,
@@ -359,6 +368,7 @@ fun NowPlayingScreen(
                             onNext = onNext,
                             onSeekSeconds = onSeekSeconds,
                             onVolumeChange = onVolumeChange,
+                            onPreGainChange = onPreGainChange,
                             onPlaybackSpeedChange = onPlaybackSpeedChange,
                             onAdvanceCycle = onAdvanceCycle,
                             onToggleSmartShuffle = onToggleSmartShuffle,
@@ -414,6 +424,7 @@ private fun SaveResumePointButton(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlayerControlsPanel(
     track: QueueTrack,
@@ -428,6 +439,7 @@ private fun PlayerControlsPanel(
     onNext: () -> Unit,
     onSeekSeconds: (Int) -> Unit,
     onVolumeChange: (Float) -> Unit,
+    onPreGainChange: (Float) -> Unit,
     onPlaybackSpeedChange: (Float) -> Unit,
     onAdvanceCycle: (String) -> Unit,
     onToggleSmartShuffle: () -> Unit,
@@ -588,11 +600,63 @@ private fun PlayerControlsPanel(
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
             )
             Text(
-                text = "${(state.volume * 100).toInt()}%",
+                text = "${(state.volume * 100).roundToInt()}%",
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+
+        // Pre-gain / Fine Low-Volume Attenuator (0.02f..1.0f)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), MaterialTheme.shapes.small)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "Pre-gain / Giảm âm nhỏ",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "${(state.preGainVolume * 100).roundToInt()}%",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (state.preGainVolume < 0.99f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Slider(
+                value = state.preGainVolume,
+                onValueChange = onPreGainChange,
+                valueRange = PRE_GAIN_MIN..PRE_GAIN_MAX,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                PRE_GAIN_PRESETS.forEach { preset ->
+                    val selected = abs(state.preGainVolume - preset) < 0.015f
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onPreGainChange(preset) },
+                        label = {
+                            Text(
+                                text = "${(preset * 100).roundToInt()}%",
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        },
+                    )
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(6.dp))

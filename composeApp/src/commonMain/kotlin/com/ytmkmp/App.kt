@@ -869,6 +869,7 @@ fun YtmKmpApp(
                         onSeekSeconds = { controller.seekTo(it) },
                         onSeekMs = { controller.seekToMs(it) },
                         onVolumeChange = { controller.setVolume(it) },
+                        onPreGainChange = { controller.setPreGainVolume(it) },
                         onPlaybackSpeedChange = { controller.setPlaybackSpeed(it) },
                         onAdvanceCycle = { pid ->
                             scope.launch {
