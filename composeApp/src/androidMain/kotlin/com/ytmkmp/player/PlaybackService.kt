@@ -156,7 +156,7 @@ class PlaybackService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         val posMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
         val durMs = exoPlayer?.duration?.takeIf { it > 0L } ?: 0L
-        runCatching { onSyncPersistState?.invoke(posMs, durMs) }
+        runCatching { onSyncPersistState?.invoke(posMs, durMs, "TASK_REMOVED") }
         val player = mediaSession?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
             stopSelf()
@@ -166,7 +166,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         val posMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
         val durMs = exoPlayer?.duration?.takeIf { it > 0L } ?: 0L
-        runCatching { onSyncPersistState?.invoke(posMs, durMs) }
+        runCatching { onSyncPersistState?.invoke(posMs, durMs, "APP_DESTROY") }
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -199,7 +199,7 @@ class PlaybackService : MediaSessionService() {
         var onSleepTimerExpired: (() -> Unit)? = null
 
         @Volatile
-        var onSyncPersistState: ((positionMs: Long, durationMs: Long) -> Unit)? = null
+        var onSyncPersistState: ((positionMs: Long, durationMs: Long, reason: String) -> Unit)? = null
 
         @Volatile
         var sleepAfterCurrentTrack: Boolean = false

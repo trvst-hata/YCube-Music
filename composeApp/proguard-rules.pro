@@ -1,5 +1,10 @@
+# Keep Android Manifest components & services
+-keep public class com.ytmkmp.MainActivity { *; }
+-keep public class com.ytmkmp.player.PlaybackService { *; }
+-keep public class com.ytmkmp.player.SleepTimerReceiver { *; }
+
 # Keep Kotlinx Serialization models & serializers
--keepattributes *Annotation*, InnerClasses
+-keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.SerializationKt
 -keep,includedescriptorclasses class com.ytmkmp.**$$serializer { *; }
 -keepclassmembers class com.ytmkmp.** {
@@ -9,14 +14,21 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# Keep SQLDelight database classes
+# Keep SQLDelight database classes & drivers
 -keep class com.ytmkmp.db.** { *; }
+-keep class app.cash.sqldelight.** { *; }
+
+# Keep Compose runtime & UI resources
+-keep class androidx.compose.runtime.** { *; }
+-keep class org.jetbrains.compose.** { *; }
 
 # Keep Media3 & ExoPlayer reflection targets
 -keep class androidx.media3.** { *; }
 -dontwarn androidx.media3.**
 
 # Keep Ktor / OkHttp / Coroutines safely
+-keep class io.ktor.** { *; }
+-dontwarn io.ktor.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.conscrypt.**

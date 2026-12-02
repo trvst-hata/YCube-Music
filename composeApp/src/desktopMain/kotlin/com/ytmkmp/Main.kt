@@ -43,7 +43,7 @@ fun main() {
                 onPrevious = { controllerRef?.previous() },
                 onShowWindow = { windowVisible = true },
                 onExit = {
-                    controllerRef?.flushSnapshotSync()
+                    controllerRef?.flushSnapshotSync(reason = "TRAY_EXIT")
                     audioEngine.release()
                     exitApplication()
                 },
@@ -53,12 +53,12 @@ fun main() {
         DisposableEffect(Unit) {
             trayController.install()
             val shutdownHook = Thread {
-                runCatching { controllerRef?.flushSnapshotSync() }
+                runCatching { controllerRef?.flushSnapshotSync(reason = "JVM_SHUTDOWN") }
             }
             runCatching { Runtime.getRuntime().addShutdownHook(shutdownHook) }
             onDispose {
                 runCatching { Runtime.getRuntime().removeShutdownHook(shutdownHook) }
-                controllerRef?.flushSnapshotSync()
+                controllerRef?.flushSnapshotSync(reason = "WINDOW_DISPOSE")
                 trayController.uninstall()
             }
         }

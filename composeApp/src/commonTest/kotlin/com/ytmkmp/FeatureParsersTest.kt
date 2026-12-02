@@ -325,4 +325,83 @@ class FeatureParsersTest {
             normalizeThumbnailUrl("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg", targetPx = 544),
         )
     }
+
+    @Test
+    fun extractPlaylistPageScopeNodesPrioritizesSpecificContainersInOrder() {
+        val page0Root = json.parseToJsonElement(
+            """
+            {
+              "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                  "secondaryContents": {
+                    "sectionListRenderer": {
+                      "contents": [
+                        {
+                          "musicPlaylistShelfRenderer": {
+                            "playlistId": "PL_MAIN",
+                            "contents": [{ "id": "track_1" }, { "id": "track_2" }]
+                          }
+                        },
+                        {
+                          "musicShelfRenderer": {
+                            "title": { "runs": [{ "text": "Recommended songs" }] },
+                            "contents": [{ "id": "rec_1" }]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        val page0Scopes = InnerTubeClient.extractPlaylistPageScopeNodes(page0Root, page = 0)
+        assertEquals(1, page0Scopes.size)
+        assertEquals("PL_MAIN", page0Scopes.first()["playlistId"]?.jsonPrimitive?.content)
+
+        val page1Continuation = json.parseToJsonElement(
+            """
+            {
+              "continuationContents": {
+                "musicPlaylistShelfContinuation": {
+                  "marker": "primary_continuation",
+                  "contents": [{ "id": "track_101" }]
+                }
+              },
+              "onResponseReceivedActions": [
+                {
+                  "appendContinuationItemsAction": {
+                    "marker": "fallback_action"
+                  }
+                }
+              ]
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        val page1Scopes = InnerTubeClient.extractPlaylistPageScopeNodes(page1Continuation, page = 1)
+        assertEquals(1, page1Scopes.size)
+        assertEquals("primary_continuation", page1Scopes.first()["marker"]?.jsonPrimitive?.content)
+
+        val fallbackActionOnly = json.parseToJsonElement(
+            """
+            {
+              "onResponseReceivedActions": [
+                {
+                  "appendContinuationItemsAction": {
+                    "marker": "fallback_action",
+                    "continuationItems": [{ "id": "track_201" }]
+                  }
+                }
+              ]
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        val fallbackScopes = InnerTubeClient.extractPlaylistPageScopeNodes(fallbackActionOnly, page = 2)
+        assertEquals(1, fallbackScopes.size)
+        assertEquals("fallback_action", fallbackScopes.first()["marker"]?.jsonPrimitive?.content)
+    }
 }

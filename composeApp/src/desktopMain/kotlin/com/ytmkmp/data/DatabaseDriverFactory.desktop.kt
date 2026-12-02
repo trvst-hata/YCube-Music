@@ -103,6 +103,26 @@ actual class DatabaseDriverFactory {
                 sql = "CREATE INDEX IF NOT EXISTS idx_search_history_time ON SearchHistoryEntity(searchedAt DESC)",
                 parameters = 0,
             )
+            driver.execute(
+                identifier = null,
+                sql = """
+                    CREATE TABLE IF NOT EXISTS PlaybackLog (
+                        id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                        eventType TEXT NOT NULL,
+                        playlistId TEXT,
+                        videoId TEXT,
+                        positionMs INTEGER NOT NULL DEFAULT 0,
+                        detail TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent(),
+                parameters = 0,
+            )
+            driver.execute(
+                identifier = null,
+                sql = "CREATE INDEX IF NOT EXISTS idx_playback_log_created ON PlaybackLog(createdAt DESC, id DESC)",
+                parameters = 0,
+            )
             ensureTableColumn(driver, "PlaylistEntity", "isEditable", "INTEGER NOT NULL DEFAULT 1")
             ensureTableColumn(driver, "PlaylistEntity", "completedCycles", "INTEGER NOT NULL DEFAULT 0")
             ensureTableColumn(driver, "PlaylistEntity", "cycleStartedAt", "INTEGER NOT NULL DEFAULT 0")

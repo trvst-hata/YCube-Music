@@ -14,6 +14,7 @@ import com.ytmkmp.player.QueueTrack
 import com.ytmkmp.player.SUPPORTED_PLAYBACK_SPEEDS
 import com.ytmkmp.player.SleepTimerManager
 import com.ytmkmp.player.SleepTimerMode
+import com.ytmkmp.ui.filterPlaylistTracks
 import com.ytmkmp.ui.formatSleepCountdown
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -461,6 +462,166 @@ class PlaylistRepositoryTest {
 
         assertEquals("05:00", formatSleepCountdown(300_000L))
         assertEquals("1:00:00", formatSleepCountdown(3_600_000L))
+
+        controller.release()
+        testScope.cancel()
+    }
+
+    @Test
+    fun playbackLogRotationSanitizationAndClearWorkOnSqlite() = runBlocking {
+        val redacted = PlaylistRepository.sanitizeLogDetail(
+            "SAPISID=abc_secret_123; HSID=hsid_secret; Cookie=sid_cookie; Authorization=bearer_tok; track=Ok",
+        )
+        assertFalse(redacted.contains("abc_secret_123"))
+        assertFalse(redacted.contains("hsid_secret"))
+        assertFalse(redacted.contains("sid_cookie"))
+        assertFalse(redacted.contains("bearer_tok"))
+        assertTrue(redacted.contains("SAPISID=[REDACTED]"))
+        assertTrue(redacted.contains("Authorization=[REDACTED]"))
+        assertTrue(redacted.contains("track=Ok"))
+
+        val repo = createInMemoryRepo()
+        for (i in 1..15) {
+            kotlinx.coroutines.delay(2L)
+            repo.logPlaybackEvent(
+                eventType = "EVT_$i",
+                playlistId = "DEMO_FOCUS",
+                videoId = "d1",
+                positionMs = i * 1_000L,
+                detail = "SID=hidden_$i msg=$i",
+                maxEntries = 10L,
+            )
+        }
+
+        val logs = repo.getRecentPlaybackLogs(limit = 50L)
+        assertEquals(10, logs.size)
+        assertEquals("EVT_15", logs.first().eventType)
+        assertEquals("EVT_6", logs.last().eventType)
+        assertTrue(logs.none { it.detail.contains("hidden_") })
+
+        repo.clearPlaybackLogs()
+        assertTrue(repo.getRecentPlaybackLogs().isEmpty())
+    }
+
+    @Test
+    fun flushSnapshotSyncWritesDiagnosticLogWithReason() = runBlocking {
+        val repo = createInMemoryRepo()
+        repo.seedDemoDataIfEmpty()
+        val tracks = repo.getTracks("DEMO_FOCUS")
+
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlaybackController(
+            engine = PlatformAudioEngine(),
+            repository = repo,
+            scope = testScope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+        )
+
+        controller.playFromPlaylist(tracks, tracks.first())
+        kotlinx.coroutines.delay(40L)
+        controller.setPreGainVolume(0.30f)
+        controller.setPlaybackSpeed(1.25f)
+        controller.flushSnapshotSync(
+            overridePositionMs = 44_321L,
+            overrideDurationMs = 200_000L,
+            reason = "TASK_REMOVED",
+        )
+
+        val logs = repo.getRecentPlaybackLogs(limit = 20L)
+        val flushLog = logs.firstOrNull { it.eventType == "TASK_REMOVED" }
+        assertNotNull(flushLog)
+        assertEquals("DEMO_FOCUS", flushLog.playlistId)
+        assertEquals(44_321L, flushLog.positionMs)
+        assertTrue(flushLog.detail.contains("speed=1.25"))
+        assertTrue(flushLog.detail.contains("preGain=0.3"))
+
+        controller.release()
+        val afterReleaseLogs = repo.getRecentPlaybackLogs(limit = 20L)
+        assertTrue(afterReleaseLogs.any { it.eventType == "APP_RELEASE" })
+        testScope.cancel()
+    }
+
+    @Test
+    fun filterPlaylistTracksPreservesOriginalIndexAndPlaysExactTrack() = runBlocking {
+        val repo = createInMemoryRepo()
+        repo.seedDemoDataIfEmpty()
+        val tracks = repo.getTracks("DEMO_FOCUS")
+
+        val allEntries = filterPlaylistTracks(tracks, "")
+        assertEquals(8, allEntries.size)
+        assertEquals((1..8).toList(), allEntries.map { it.originalIndex })
+
+        val byArtist = filterPlaylistTracks(tracks, "tycho")
+        assertEquals(1, byArtist.size)
+        assertEquals(7, byArtist.first().originalIndex)
+        assertEquals("d7", byArtist.first().track.videoId)
+
+        val multiToken = filterPlaylistTracks(tracks, "  boards   roygbiv ")
+        assertEquals(1, multiToken.size)
+        assertEquals(6, multiToken.first().originalIndex)
+        assertEquals("d6", multiToken.first().track.videoId)
+
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlaybackController(
+            engine = PlatformAudioEngine(),
+            repository = repo,
+            scope = testScope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+        )
+        controller.playFromPlaylist(tracks, byArtist.first().track)
+        kotlinx.coroutines.delay(40L)
+        assertEquals(8, controller.state.value.queue.size)
+        assertEquals(6, controller.state.value.currentIndex)
+        assertEquals("d7", controller.state.value.currentTrack?.videoId)
+
+        controller.release()
+        testScope.cancel()
+    }
+
+    @Test
+    fun createPlaylistAndSingleTrackResumePreserveExactOrderAndMilliseconds() = runBlocking {
+        val repo = createInMemoryRepo()
+        val ordered = (0..4).map { idx ->
+            RemoteTrack(
+                videoId = "ord_$idx",
+                setVideoId = null,
+                title = "Ordered Song $idx",
+                artistName = "Artist $idx",
+                duration = "3:20",
+                durationSeconds = 200,
+            )
+        }
+        val clonedId = repo.createAndSyncPlaylist(
+            session = null,
+            title = "Ordered Clone",
+            description = "Preserve order",
+            privacy = PlaylistPrivacy.PRIVATE,
+            initialTracks = ordered,
+        )
+        val stored = repo.getTracks(clonedId)
+        assertEquals(listOf("ord_0", "ord_1", "ord_2", "ord_3", "ord_4"), stored.map { it.videoId })
+        assertEquals(listOf(0L, 1L, 2L, 3L, 4L), stored.map { it.position })
+
+        // Verify single track playback resumes at exact milliseconds instead of truncated seconds
+        repo.upsertPlaybackProgress("d3", positionMs = 123_456L, durationMs = 225_000L)
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlaybackController(
+            engine = PlatformAudioEngine(),
+            repository = repo,
+            scope = testScope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+        )
+        val demoResumeTrack = QueueTrack("single_d3", -1L, "DEMO_TEST", "d3", null, "Resonance", "HOME", "3:45", 225, null)
+        controller.playSingleTrack(demoResumeTrack, startPositionMs = 123_456L)
+        kotlinx.coroutines.delay(50L)
+        assertEquals("d3", controller.state.value.currentTrack?.videoId)
+        assertTrue(
+            controller.progress.value.positionMs in 123_456L..125_000L,
+            "Expected exact ms resume >= 123456, got ${controller.progress.value.positionMs}",
+        )
 
         controller.release()
         testScope.cancel()

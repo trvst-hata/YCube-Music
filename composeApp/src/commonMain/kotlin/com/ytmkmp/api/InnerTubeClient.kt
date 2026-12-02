@@ -225,19 +225,7 @@ class InnerTubeClient(
                 }
             }
 
-            val scopeNodes: List<JsonObject> = if (page == 0) {
-                val primary = root.findAllByKey("musicPlaylistShelfRenderer").mapNotNull { it.objOrNull() }
-                    .ifEmpty { root.findAllByKey("musicShelfRenderer").mapNotNull { it.objOrNull() } }
-                primary.ifEmpty { listOf(root) }
-            } else {
-                val contNodes = buildList {
-                    addAll(root.findAllByKey("musicPlaylistShelfContinuation").mapNotNull { it.objOrNull() })
-                    addAll(root.findAllByKey("musicShelfContinuation").mapNotNull { it.objOrNull() })
-                    addAll(root.findAllByKey("appendContinuationItemsAction").mapNotNull { it.objOrNull() })
-                    addAll(root.findAllByKey("reloadContinuationItemsCommand").mapNotNull { it.objOrNull() })
-                }
-                contNodes.ifEmpty { listOf(root) }
-            }
+            val scopeNodes = extractPlaylistPageScopeNodes(root, page)
 
             for (scopeNode in scopeNodes) {
                 for (renderer in scopeNode.findAllByKey("musicResponsiveListItemRenderer")) {
@@ -1085,6 +1073,20 @@ class InnerTubeClient(
 
         private val CHAPTER_LINE_REGEX = Regex("""(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s*[-–—:]?\s*(.+)""")
         private val SUGGEST_JSON = Json { ignoreUnknownKeys = true; isLenient = true }
+
+        internal fun extractPlaylistPageScopeNodes(root: JsonObject, page: Int): List<JsonObject> {
+            return if (page == 0) {
+                root.findAllByKey("musicPlaylistShelfRenderer").mapNotNull { it.objOrNull() }
+                    .ifEmpty { root.findAllByKey("musicShelfRenderer").mapNotNull { it.objOrNull() } }
+                    .ifEmpty { listOf(root) }
+            } else {
+                root.findAllByKey("musicPlaylistShelfContinuation").mapNotNull { it.objOrNull() }
+                    .ifEmpty { root.findAllByKey("musicShelfContinuation").mapNotNull { it.objOrNull() } }
+                    .ifEmpty { root.findAllByKey("appendContinuationItemsAction").mapNotNull { it.objOrNull() } }
+                    .ifEmpty { root.findAllByKey("reloadContinuationItemsCommand").mapNotNull { it.objOrNull() } }
+                    .ifEmpty { listOf(root) }
+            }
+        }
 
         /**
          * Parses Google/YouTube JSONP suggest payload (`window.google.ac.h(["q", [["sug", 0, ...]]])`).

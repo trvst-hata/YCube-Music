@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ytmkmp.auth.AuthSession
 import com.ytmkmp.db.PlaybackHistory
+import com.ytmkmp.db.PlaybackLog
 import com.ytmkmp.player.SleepTimerMode
 import com.ytmkmp.player.SleepTimerState
 import com.ytmkmp.shuffle.ShuffleRuleConfig
@@ -58,6 +59,7 @@ fun SettingsScreen(
     session: AuthSession?,
     config: ShuffleRuleConfig,
     recentHistory: List<PlaybackHistory>,
+    playbackLogs: List<PlaybackLog>,
     audioCacheBytes: Long,
     imageCacheCount: Int,
     sleepTimerFlow: StateFlow<SleepTimerState>,
@@ -66,6 +68,7 @@ fun SettingsScreen(
     onLogout: () -> Unit,
     onSaveRules: (ShuffleRuleConfig) -> Unit,
     onClearCache: () -> Unit,
+    onClearLogs: () -> Unit,
     onStartSleepTimerMinutes: (Int) -> Unit,
     onStartSleepAfterCurrentTrack: () -> Unit,
     onCancelSleepTimer: () -> Unit,
@@ -275,6 +278,43 @@ fun SettingsScreen(
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        }
+
+        // Diagnostic Playback Logs (Rotating SQLite Log, no sensitive data)
+        item {
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Nhật ký chẩn đoán phát nền (${playbackLogs.size})", style = MaterialTheme.typography.titleSmall)
+                if (playbackLogs.isNotEmpty()) {
+                    OutlinedButton(onClick = onClearLogs) {
+                        Text("Xóa log", maxLines = 1)
+                    }
+                }
+            }
+        }
+        items(playbackLogs.take(40), key = { it.id }, contentType = { "playback_log_item" }) { log ->
+            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                Text(
+                    text = "[${log.eventType}] ${log.videoId.orEmpty()} @ ${log.positionMs / 1000L}s",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (log.detail.isNotBlank()) {
+                    Text(
+                        text = log.detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
         }
     }
 }

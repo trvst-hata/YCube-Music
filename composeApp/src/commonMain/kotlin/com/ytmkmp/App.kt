@@ -58,6 +58,7 @@ import com.ytmkmp.data.PlaylistRepository
 import com.ytmkmp.data.PlaylistStats
 import com.ytmkmp.data.createDatabase
 import com.ytmkmp.db.PlaybackHistory
+import com.ytmkmp.db.PlaybackLog
 import com.ytmkmp.db.PlaybackProgress
 import com.ytmkmp.db.TrackEntity
 import com.ytmkmp.player.PlatformAudioEngine
@@ -139,6 +140,7 @@ fun YtmKmpApp(
 
     var shuffleRules by remember { mutableStateOf(ShuffleRuleConfig()) }
     var recentHistory by remember { mutableStateOf<List<PlaybackHistory>>(emptyList()) }
+    var playbackLogs by remember { mutableStateOf<List<PlaybackLog>>(emptyList()) }
     var audioCacheBytes by remember { mutableStateOf(0L) }
     var imageCacheCount by remember { mutableStateOf(0) }
 
@@ -152,6 +154,7 @@ fun YtmKmpApp(
         trackProgressMap = repository.getAllPlaybackProgressMap()
         shuffleRules = repository.getShuffleRules()
         recentHistory = repository.getPlaybackHistory()
+        playbackLogs = repository.getRecentPlaybackLogs()
         recentSearchQueries = repository.getRecentSearchQueries()
         audioCacheBytes = audioEngine.getCacheSizeBytes()
         imageCacheCount = ImageMemoryCache.count()
@@ -176,6 +179,7 @@ fun YtmKmpApp(
             onProgressPersisted = {
                 trackProgressMap = repository.getAllPlaybackProgressMap()
                 recentHistory = repository.getPlaybackHistory()
+                playbackLogs = repository.getRecentPlaybackLogs()
                 playlists = repository.getAllPlaylistsWithStats()
             },
         )
@@ -460,7 +464,7 @@ fun YtmKmpApp(
                                     },
                                     onPlayHistoryItem = { hist ->
                                         val canResume = shouldAutoResumeProgress(hist.positionMs, hist.durationMs)
-                                        val startSec = if (canResume) (hist.positionMs / 1000L).toInt() else null
+                                        val startMs = if (canResume) hist.positionMs else 0L
                                         controller.playSingleTrack(
                                             QueueTrack(
                                                 queueKey = "hist_${hist.videoId}",
@@ -474,7 +478,7 @@ fun YtmKmpApp(
                                                 durationSeconds = (hist.durationMs / 1000L).toInt(),
                                                 thumbnailUrl = hist.thumbnailUrl,
                                             ),
-                                            startPositionSeconds = startSec,
+                                            startPositionMs = startMs,
                                         )
                                     },
                                     onRefreshRecommendations = ::loadHomeFeed,
@@ -782,7 +786,7 @@ fun YtmKmpApp(
                                 AppTab.HISTORY -> HistoryScreen(
                                     historyItems = recentHistory,
                                     onPlayHistoryItem = { hist, resumeFromSaved ->
-                                        val startSec = if (resumeFromSaved) (hist.positionMs / 1000L).toInt() else 0
+                                        val startMs = if (resumeFromSaved) hist.positionMs else 0L
                                         controller.playSingleTrack(
                                             QueueTrack(
                                                 queueKey = "hist_${hist.videoId}",
@@ -796,7 +800,7 @@ fun YtmKmpApp(
                                                 durationSeconds = (hist.durationMs / 1000L).toInt(),
                                                 thumbnailUrl = hist.thumbnailUrl,
                                             ),
-                                            startPositionSeconds = startSec,
+                                            startPositionMs = startMs,
                                         )
                                         showNowPlaying = true
                                     },
@@ -819,6 +823,7 @@ fun YtmKmpApp(
                                     session = session,
                                     config = shuffleRules,
                                     recentHistory = recentHistory,
+                                    playbackLogs = playbackLogs,
                                     audioCacheBytes = audioCacheBytes,
                                     imageCacheCount = imageCacheCount,
                                     sleepTimerFlow = controller.sleepTimer,
@@ -842,6 +847,13 @@ fun YtmKmpApp(
                                         audioCacheBytes = controller.getAudioCacheSizeBytes()
                                         imageCacheCount = ImageMemoryCache.count()
                                         showMessage("Đã xóa cache (${freed / 1024} KB audio + RAM ảnh bìa).")
+                                    },
+                                    onClearLogs = {
+                                        scope.launch {
+                                            repository.clearPlaybackLogs()
+                                            playbackLogs = emptyList()
+                                            showMessage("Đã xóa nhật ký phát.")
+                                        }
                                     },
                                     onStartSleepTimerMinutes = { mins -> controller.startSleepTimerMinutes(mins) },
                                     onStartSleepAfterCurrentTrack = { controller.startSleepAfterCurrentTrack() },

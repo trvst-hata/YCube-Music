@@ -1,5 +1,6 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
@@ -98,8 +99,39 @@ android {
         applicationId = "com.ytmkmp.player"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 14
-        versionName = "1.0.8"
+        versionCode = 15
+        versionName = "1.0.9"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            val props = Properties()
+            val propsFile = rootProject.file("keystore/keystore.properties")
+            if (propsFile.isFile) {
+                propsFile.inputStream().use { props.load(it) }
+            }
+            val envStoreFile = System.getenv("KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+            val propStoreFile = props.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+                ?.let { rootProject.file("keystore/$it") }
+            val fallbackStore = rootProject.file("keystore/ycube-release.jks")
+            val resolvedStore = envStoreFile?.let { file(it) } ?: propStoreFile ?: fallbackStore
+
+            if (resolvedStore.isFile) {
+                storeFile = resolvedStore
+                storePassword = System.getenv("KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+                    ?: props.getProperty("storePassword")
+                keyAlias = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() }
+                    ?: props.getProperty("keyAlias")
+                keyPassword = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+                    ?: props.getProperty("keyPassword")
+            }
+            enableV1Signing = true
+            enableV2Signing = true
+        }
     }
 
     packaging {
@@ -109,10 +141,21 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            val relSigning = signingConfigs.getByName("release")
+            if (relSigning.storeFile?.isFile == true) {
+                signingConfig = relSigning
+            }
+        }
         getByName("release") {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            val relSigning = signingConfigs.getByName("release")
+            signingConfig = if (relSigning.storeFile?.isFile == true) {
+                relSigning
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -152,7 +195,7 @@ compose.desktop {
                 TargetFormat.Deb,
             )
             packageName = "YCubeMusic"
-            packageVersion = "1.0.8"
+            packageVersion = "1.0.9"
             description = "YCube Music — Standalone YouTube Music Smart Playlist & Player"
             vendor = "YCube"
 

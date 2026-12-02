@@ -86,6 +86,20 @@ actual class DatabaseDriverFactory(private val context: Context) {
                         """.trimIndent(),
                     )
                     db.execSQL("CREATE INDEX IF NOT EXISTS idx_search_history_time ON SearchHistoryEntity(searchedAt DESC)")
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS PlaybackLog (
+                            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                            eventType TEXT NOT NULL,
+                            playlistId TEXT,
+                            videoId TEXT,
+                            positionMs INTEGER NOT NULL DEFAULT 0,
+                            detail TEXT NOT NULL,
+                            createdAt INTEGER NOT NULL
+                        )
+                        """.trimIndent(),
+                    )
+                    db.execSQL("CREATE INDEX IF NOT EXISTS idx_playback_log_created ON PlaybackLog(createdAt DESC, id DESC)")
                     ensureTableColumn(db, "PlaylistEntity", "isEditable", "INTEGER NOT NULL DEFAULT 1")
                     ensureTableColumn(db, "PlaylistEntity", "completedCycles", "INTEGER NOT NULL DEFAULT 0")
                     ensureTableColumn(db, "PlaylistEntity", "cycleStartedAt", "INTEGER NOT NULL DEFAULT 0")

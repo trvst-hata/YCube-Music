@@ -101,6 +101,18 @@ CREATE TABLE SearchHistoryEntity (
 
 CREATE INDEX idx_search_history_time ON SearchHistoryEntity(searchedAt DESC);
 
+CREATE TABLE PlaybackLog (
+    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    eventType TEXT NOT NULL,
+    playlistId TEXT,
+    videoId TEXT,
+    positionMs INTEGER NOT NULL DEFAULT 0,
+    detail TEXT NOT NULL,
+    createdAt INTEGER NOT NULL
+);
+
+CREATE INDEX idx_playback_log_created ON PlaybackLog(createdAt DESC, id DESC);
+
 -- Playlists
 selectAllPlaylists:
 SELECT * FROM PlaylistEntity ORDER BY title ASC;
@@ -320,3 +332,20 @@ DELETE FROM SearchHistoryEntity WHERE query = ?;
 
 clearSearchHistory:
 DELETE FROM SearchHistoryEntity;
+
+-- Playback Event Logs (rotating diagnostic log, no cookies/secrets)
+insertPlaybackLog:
+INSERT INTO PlaybackLog(eventType, playlistId, videoId, positionMs, detail, createdAt)
+VALUES (?, ?, ?, ?, ?, ?);
+
+trimPlaybackLog:
+DELETE FROM PlaybackLog
+WHERE id NOT IN (
+    SELECT id FROM PlaybackLog ORDER BY createdAt DESC, id DESC LIMIT ?
+);
+
+selectRecentPlaybackLogs:
+SELECT * FROM PlaybackLog ORDER BY createdAt DESC, id DESC LIMIT ?;
+
+clearPlaybackLogs:
+DELETE FROM PlaybackLog;

@@ -71,6 +71,13 @@ gradle :composeApp:desktopTest
 
 ---
 
-## Tự động hóa CI/CD (GitHub Actions)
+## Tự động hóa CI/CD (GitHub Actions) & Chứng chỉ ký APK cố định
 
-File [`.github/workflows/build.yml`](.github/workflows/build.yml) đã được cấu hình sẵn: khi push code lên nhánh `main`/`master` hoặc tạo tag `v*`, GitHub Actions sẽ tự động chạy test, build `.apk`, `.exe`/`.msi`, `.AppImage`/`.deb` và đính kèm toàn bộ vào mục **GitHub Releases**.
+- Repo sử dụng cấu hình ký APK cố định trong `composeApp/build.gradle.kts` (`signingConfigs.release`), đọc từ GitHub Secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) và tự động fallback về `keystore/ycube-release.jks` + `keystore/keystore.properties` để mọi bản APK mới luôn cài cập nhật đè trực tiếp lên bản cũ mà không mất dữ liệu SQLite.
+- Để tự tạo keystore riêng và đưa lên GitHub Secrets:
+  ```bash
+  chmod +x keystore/generate_keystore.sh
+  ./keystore/generate_keystore.sh keystore/my-release.jks
+  ```
+  Sau đó khai báo 4 Secrets trong `Settings → Secrets and variables → Actions` trên GitHub: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
+- File [`.github/workflows/build.yml`](.github/workflows/build.yml) tự động chạy test, ký & kiểm tra chữ ký APK (`apksigner verify` + `keytool -printcert`), build `.apk`, `.exe`/`.msi`, `.AppImage`/`.deb` và đính kèm toàn bộ vào **GitHub Releases** khi push tag `v*`.

@@ -41,10 +41,11 @@ class MainActivity : ComponentActivity() {
                 audioEngine = audioEngine,
                 onControllerReady = { controller ->
                     controllerRef = controller
-                    PlaybackService.onSyncPersistState = { posMs, durMs ->
+                    PlaybackService.onSyncPersistState = { posMs, durMs, reason ->
                         controller.flushSnapshotSync(
                             overridePositionMs = posMs.takeIf { it > 0L },
                             overrideDurationMs = durMs.takeIf { it > 0L },
+                            reason = reason,
                         )
                     }
                 },
@@ -55,14 +56,14 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
-            controllerRef?.flushSnapshotSync()
+            controllerRef?.flushSnapshotSync(reason = "APP_BACKGROUND")
             controllerRef?.ensureAudioOnlyOnBackground()
         }
     }
 
     override fun onDestroy() {
         if (!isChangingConfigurations) {
-            controllerRef?.flushSnapshotSync()
+            controllerRef?.flushSnapshotSync(reason = "ACTIVITY_DESTROY")
         }
         super.onDestroy()
     }

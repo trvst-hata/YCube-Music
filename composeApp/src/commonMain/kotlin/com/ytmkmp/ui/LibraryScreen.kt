@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteForever
@@ -56,6 +57,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,6 +77,33 @@ import com.ytmkmp.data.PlaylistStats
 import com.ytmkmp.db.PlaybackProgress
 import com.ytmkmp.db.TrackEntity
 import kotlinx.coroutines.launch
+
+@Immutable
+data class PlaylistTrackEntry(
+    val originalIndex: Int,
+    val track: TrackEntity,
+)
+
+fun filterPlaylistTracks(tracks: List<TrackEntity>, query: String): List<PlaylistTrackEntry> {
+    val trimmed = query.trim()
+    val indexed = tracks.mapIndexed { idx, track ->
+        val orig = (track.position.toInt() + 1).takeIf { it > 0 } ?: (idx + 1)
+        PlaylistTrackEntry(originalIndex = orig, track = track)
+    }
+    if (trimmed.isEmpty()) return indexed
+    val normQuery = InnerTubeClient.normalizeSearchText(trimmed)
+    val tokens = normQuery.split(' ').filter { it.isNotEmpty() }
+    return indexed.filter { entry ->
+        val titleNorm = InnerTubeClient.normalizeSearchText(entry.track.title)
+        val artistNorm = InnerTubeClient.normalizeSearchText(entry.track.artistName)
+        val rawMatch = entry.track.title.contains(trimmed, ignoreCase = true) ||
+            entry.track.artistName.contains(trimmed, ignoreCase = true)
+        if (rawMatch) return@filter true
+        if (normQuery.isEmpty()) return@filter false
+        val combined = "$titleNorm $artistNorm"
+        tokens.all { combined.contains(it) }
+    }
+}
 
 private sealed interface PendingDeleteAction {
     data class Tracks(
@@ -512,6 +541,11 @@ private fun TrackListPane(
     onRequestDeletePlaylist: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var inPlaylistQuery by remember(activeStats?.playlist?.id) { mutableStateOf("") }
+    val filteredEntries = remember(tracks, inPlaylistQuery) {
+        filterPlaylistTracks(tracks, inPlaylistQuery)
+    }
+
     Box(modifier = modifier) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Toolbar with natural height (never steals weight from track LazyColumn)
@@ -627,141 +661,190 @@ private fun TrackListPane(
                     }
 
                     if (tracks.isNotEmpty()) {
+                        OutlinedTextField(
+                            value = inPlaylistQuery,
+                            onValueChange = { inPlaylistQuery = it },
+                            placeholder = { Text("Tìm tên video / bài hát trong playlist...") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (inPlaylistQuery.isNotEmpty()) {
+                                    IconButton(onClick = { inPlaylistQuery = "" }) {
+                                        Icon(Icons.Default.Clear, contentDescription = "Xóa từ khóa lọc")
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Checkbox(
-                                checked = selectedTrackIds.size == tracks.size && tracks.isNotEmpty(),
-                                onCheckedChange = { onToggleSelectAll() },
-                            )
-                            Text(
-                                text = "Chọn tất cả (${selectedTrackIds.size}/${tracks.size})",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(
+                                    checked = selectedTrackIds.size == tracks.size && tracks.isNotEmpty(),
+                                    onCheckedChange = { onToggleSelectAll() },
+                                )
+                                Text(
+                                    text = "Chọn tất cả (${selectedTrackIds.size}/${tracks.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (inPlaylistQuery.isNotBlank()) {
+                                Text(
+                                    text = "Tìm thấy ${filteredEntries.size}/${tracks.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                         }
                     }
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-            LazyColumn(
-                contentPadding = PaddingValues(bottom = if (selectedTrackIds.isNotEmpty()) 96.dp else 12.dp),
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            ) {
-                items(tracks, key = { it.id }, contentType = { "library_track" }) { track ->
-                    val isPlayed = track.isPlayedInCycle != 0L
-                    val isSelected = track.id in selectedTrackIds
-                    val isResumeTarget = activeStats?.playlist?.lastTrackId == track.videoId
-                    val progress = trackProgressMap[track.videoId]
-                    val progressRatio = if (progress != null && progress.durationMs > 0L) {
-                        (progress.positionMs.toFloat() / progress.durationMs.toFloat()).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    }
-                    val hasResumeProgress = progress != null && progress.positionMs > 5_000L
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .wrapContentHeight()
-                            .background(
-                                if (isSelected) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                                } else {
-                                    MaterialTheme.colorScheme.background
-                                },
-                            )
-                            .clickable { onPlayTrack(track) }
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
+            if (tracks.isNotEmpty() && filteredEntries.isEmpty() && inPlaylistQuery.isNotBlank()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Checkbox(
-                            checked = isSelected,
-                            onCheckedChange = { onToggleSelectTrack(track.id) },
-                        )
                         Text(
-                            text = (track.position + 1).toString().padStart(2, '0'),
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "Không có video/bài hát nào khớp \"$inPlaylistQuery\".",
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.width(30.dp),
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = track.title,
-                                style = MaterialTheme.typography.bodyMedium,
-                                textDecoration = if (isPlayed) TextDecoration.LineThrough else TextDecoration.None,
-                                color = if (isPlayed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis,
+                        OutlinedButton(onClick = { inPlaylistQuery = "" }) {
+                            Text("Xóa từ khóa tìm kiếm")
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(bottom = if (selectedTrackIds.isNotEmpty()) 96.dp else 12.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) {
+                    items(filteredEntries, key = { it.track.id }, contentType = { "library_track" }) { entry ->
+                        val track = entry.track
+                        val isPlayed = track.isPlayedInCycle != 0L
+                        val isSelected = track.id in selectedTrackIds
+                        val isResumeTarget = activeStats?.playlist?.lastTrackId == track.videoId
+                        val progress = trackProgressMap[track.videoId]
+                        val progressRatio = if (progress != null && progress.durationMs > 0L) {
+                            (progress.positionMs.toFloat() / progress.durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        val hasResumeProgress = progress != null && progress.positionMs > 5_000L
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .wrapContentHeight()
+                                .background(
+                                    if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                                    } else {
+                                        MaterialTheme.colorScheme.background
+                                    },
+                                )
+                                .clickable { onPlayTrack(track) }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                        ) {
+                            Checkbox(
+                                checked = isSelected,
+                                onCheckedChange = { onToggleSelectTrack(track.id) },
                             )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
+                            Text(
+                                text = entry.originalIndex.toString().padStart(2, '0'),
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.width(30.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "${track.artistName} · ${track.duration} · ${track.playCount} lượt",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
+                                    text = track.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textDecoration = if (isPlayed) TextDecoration.LineThrough else TextDecoration.None,
+                                    color = if (isPlayed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 4,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (isResumeTarget && !activeStats?.playlist?.lastTimestamp.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
                                     Text(
-                                        text = "PAUSED ${activeStats?.playlist?.lastTimestamp}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.primary,
+                                        text = "${track.artistName} · ${track.duration} · ${track.playCount} lượt",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                } else if (hasResumeProgress) {
-                                    Text(
-                                        text = "Đã nghe ${formatMmSs((progress!!.positionMs / 1000L).toInt())}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.primary,
+                                    if (isResumeTarget && !activeStats?.playlist?.lastTimestamp.isNullOrBlank()) {
+                                        Text(
+                                            text = "PAUSED ${activeStats?.playlist?.lastTimestamp}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    } else if (hasResumeProgress) {
+                                        Text(
+                                            text = "Đã nghe ${formatMmSs((progress!!.positionMs / 1000L).toInt())}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                                if (hasResumeProgress && progressRatio > 0f) {
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    LinearProgressIndicator(
+                                        progress = { progressRatio },
+                                        modifier = Modifier.fillMaxWidth().height(2.dp),
                                     )
                                 }
                             }
-                            if (hasResumeProgress && progressRatio > 0f) {
-                                Spacer(modifier = Modifier.height(3.dp))
-                                LinearProgressIndicator(
-                                    progress = { progressRatio },
-                                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                            IconButton(
+                                onClick = { onPlayTrack(track) },
+                                modifier = Modifier.width(38.dp),
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = "Phát")
+                            }
+                            IconButton(
+                                onClick = { onMarkPlayed(track, !isPlayed) },
+                                modifier = Modifier.width(38.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = "Đánh dấu đã nghe",
+                                    tint = if (isPlayed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(
+                                onClick = { onRequestDeleteTrack(track) },
+                                enabled = !busy,
+                                modifier = Modifier.width(38.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.DeleteOutline,
+                                    contentDescription = "Xóa khỏi YouTube Music",
+                                    tint = MaterialTheme.colorScheme.error,
                                 )
                             }
                         }
-                        IconButton(
-                            onClick = { onPlayTrack(track) },
-                            modifier = Modifier.width(38.dp),
-                        ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = "Phát")
-                        }
-                        IconButton(
-                            onClick = { onMarkPlayed(track, !isPlayed) },
-                            modifier = Modifier.width(38.dp),
-                        ) {
-                            Icon(
-                                Icons.Default.Check,
-                                contentDescription = "Đánh dấu đã nghe",
-                                tint = if (isPlayed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        IconButton(
-                            onClick = { onRequestDeleteTrack(track) },
-                            enabled = !busy,
-                            modifier = Modifier.width(38.dp),
-                        ) {
-                            Icon(
-                                Icons.Default.DeleteOutline,
-                                contentDescription = "Xóa khỏi YouTube Music",
-                                tint = MaterialTheme.colorScheme.error,
-                            )
-                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                 }
             }
         }

@@ -15,6 +15,7 @@ import com.ytmkmp.auth.currentUnixMillis
 import com.ytmkmp.db.AppPlaybackSession
 import com.ytmkmp.db.PlayHistoryEntity
 import com.ytmkmp.db.PlaybackHistory
+import com.ytmkmp.db.PlaybackLog
 import com.ytmkmp.db.PlaybackProgress
 import com.ytmkmp.db.PlaylistEntity
 import com.ytmkmp.db.PlaylistResumeState
@@ -612,6 +613,49 @@ class PlaylistRepository(
         )
     }
 
+    fun logPlaybackEventSync(
+        eventType: String,
+        playlistId: String? = null,
+        videoId: String? = null,
+        positionMs: Long = 0L,
+        detail: String = "",
+        maxEntries: Long = MAX_PLAYBACK_LOG_ENTRIES,
+    ) {
+        val safeDetail = sanitizeLogDetail(detail).take(500)
+        val safeEvent = eventType.trim().ifBlank { "INFO" }.take(40)
+        val now = currentUnixMillis()
+        db.transaction {
+            q.insertPlaybackLog(
+                eventType = safeEvent,
+                playlistId = playlistId?.take(120),
+                videoId = videoId?.take(64),
+                positionMs = positionMs.coerceAtLeast(0L),
+                detail = safeDetail,
+                createdAt = now,
+            )
+            q.trimPlaybackLog(maxEntries.coerceAtLeast(10L))
+        }
+    }
+
+    suspend fun logPlaybackEvent(
+        eventType: String,
+        playlistId: String? = null,
+        videoId: String? = null,
+        positionMs: Long = 0L,
+        detail: String = "",
+        maxEntries: Long = MAX_PLAYBACK_LOG_ENTRIES,
+    ) = withContext(Dispatchers.Default) {
+        logPlaybackEventSync(eventType, playlistId, videoId, positionMs, detail, maxEntries)
+    }
+
+    suspend fun getRecentPlaybackLogs(limit: Long = 100L): List<PlaybackLog> = withContext(Dispatchers.Default) {
+        q.selectRecentPlaybackLogs(limit.coerceAtLeast(1L)).executeAsList()
+    }
+
+    suspend fun clearPlaybackLogs() = withContext(Dispatchers.Default) {
+        q.clearPlaybackLogs()
+    }
+
     suspend fun importPlaylistFromUrl(
         session: AuthSession?,
         urlOrId: String,
@@ -875,6 +919,15 @@ class PlaylistRepository(
                 )
             }
             q.insertTrack("DEMO_VAULT", "v1", "set_v1", "Time", "Hans Zimmer", "4:35", 275L, 0L, 0L, 0L, 0L)
+        }
+    }
+
+    companion object {
+        const val MAX_PLAYBACK_LOG_ENTRIES = 500L
+
+        internal fun sanitizeLogDetail(raw: String): String {
+            return raw
+                .replace(Regex("""(?i)(SAPISID|HSID|SSID|SID|APISID|Cookie|Authorization)\s*[=:]\s*[^;\s]+"""), "$1=[REDACTED]")
         }
     }
 }

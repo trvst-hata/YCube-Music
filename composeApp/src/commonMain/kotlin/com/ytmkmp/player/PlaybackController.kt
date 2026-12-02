@@ -148,6 +148,16 @@ class PlaybackController(
             engine.lastError.collect { err ->
                 if (!err.isNullOrBlank()) {
                     _state.update { it.copy(statusNote = err) }
+                    val st = _state.value
+                    runCatching {
+                        repository.logPlaybackEvent(
+                            eventType = "STREAM_ERROR",
+                            playlistId = st.activePlaylistId,
+                            videoId = st.currentTrack?.videoId,
+                            positionMs = _progress.value.positionMs,
+                            detail = err,
+                        )
+                    }
                 }
             }
         }
@@ -223,6 +233,15 @@ class PlaybackController(
                 },
             )
         }
+        runCatching {
+            repository.logPlaybackEvent(
+                eventType = "COLD_RESTORE",
+                playlistId = saved.playlistId,
+                videoId = track.videoId,
+                positionMs = posMs,
+                detail = "cycle=${saved.currentCycle}, speed=$savedSpeed, preGain=$savedPreGain",
+            )
+        }
         return true
     }
 
@@ -253,9 +272,9 @@ class PlaybackController(
 
         val targetTrack = when {
             forceTrack != null -> forceTrack
-            resumeValid && resume != null -> {
-                tracks.firstOrNull { it.videoId == resume.videoId }
-                    ?: tracks.getOrNull(resume.trackIndex.toInt())
+            resumeValid -> {
+                tracks.firstOrNull { it.videoId == resume!!.videoId }
+                    ?: tracks.getOrNull(resume!!.trackIndex.toInt())
                     ?: tracks.first()
             }
             else -> tracks.first()
@@ -263,7 +282,7 @@ class PlaybackController(
 
         val startMs = when {
             explicitStartPositionMs != null -> explicitStartPositionMs.coerceAtLeast(0L)
-            resumeValid && resume != null -> resume.positionMs
+            resumeValid -> resume!!.positionMs
             else -> null
         }
 
@@ -321,10 +340,14 @@ class PlaybackController(
         playAtIndex(idx, explicitStartMs = startPositionMs)
     }
 
-    fun playSingleTrack(track: QueueTrack, startPositionSeconds: Int? = null) {
+    fun playSingleTrack(
+        track: QueueTrack,
+        startPositionSeconds: Int? = null,
+        startPositionMs: Long? = startPositionSeconds?.let { it * 1000L },
+    ) {
         val existingIdx = _state.value.queue.indexOfFirst { it.videoId == track.videoId }
         if (existingIdx >= 0) {
-            playAtIndex(existingIdx, explicitStartMs = startPositionSeconds?.let { it * 1000L })
+            playAtIndex(existingIdx, explicitStartMs = startPositionMs)
         } else {
             val nextQueue = _state.value.queue + track.copy(queueKey = "single_${++seqCounter}_${track.videoId}")
             val idx = nextQueue.lastIndex
@@ -337,7 +360,7 @@ class PlaybackController(
                     } ?: it.activePlaylistId,
                 )
             }
-            playAtIndex(idx, explicitStartMs = startPositionSeconds?.let { it * 1000L })
+            playAtIndex(idx, explicitStartMs = startPositionMs)
         }
     }
 
@@ -488,6 +511,15 @@ class PlaybackController(
                         isVideo = info.isVideoStream,
                     )
                     runCatching { repository.recordPlaybackHistoryPlay(updatedTrack, startMs, resolvedDurationMs) }
+                    runCatching {
+                        repository.logPlaybackEvent(
+                            eventType = "PLAY_START",
+                            playlistId = _state.value.activePlaylistId,
+                            videoId = updatedTrack.videoId,
+                            positionMs = startMs,
+                            detail = "${updatedTrack.title} (${if (info.isVideoStream) "video" else "audio"})",
+                        )
+                    }
                     flushSnapshotSync(overridePositionMs = startMs, overrideDurationMs = resolvedDurationMs)
                     prefetchUpcomingTracks(index)
                 } else {
@@ -499,6 +531,15 @@ class PlaybackController(
                             statusNote = "Không lấy được luồng trực tiếp (hãy đăng nhập hoặc thử bài khác).",
                         )
                     }
+                    runCatching {
+                        repository.logPlaybackEvent(
+                            eventType = "STREAM_ERROR",
+                            playlistId = _state.value.activePlaylistId,
+                            videoId = track.videoId,
+                            positionMs = startMs,
+                            detail = "Empty stream URL for ${track.title}",
+                        )
+                    }
                     onNotify("Không lấy được luồng cho '${track.title}'.")
                 }
             }.onFailure { err ->
@@ -508,6 +549,15 @@ class PlaybackController(
                         isBuffering = false,
                         isPlaying = false,
                         statusNote = "Lỗi stream: ${err.message}",
+                    )
+                }
+                runCatching {
+                    repository.logPlaybackEvent(
+                        eventType = "STREAM_ERROR",
+                        playlistId = _state.value.activePlaylistId,
+                        videoId = track.videoId,
+                        positionMs = _progress.value.positionMs,
+                        detail = err.message ?: "Stream resolution failed",
                     )
                 }
             }
@@ -653,10 +703,21 @@ class PlaybackController(
         if (cur.isPlaying) {
             engine.pause()
             _state.update { it.copy(isPlaying = false) }
-            stopPeriodicProgressSaverAndFlush()
+            stopPeriodicProgressSaverAndFlush(reason = "PAUSE")
         } else {
             engine.resume()
             _state.update { it.copy(isPlaying = true) }
+            scope.launch {
+                runCatching {
+                    repository.logPlaybackEvent(
+                        eventType = "RESUME",
+                        playlistId = cur.activePlaylistId,
+                        videoId = track.videoId,
+                        positionMs = _progress.value.positionMs,
+                        detail = track.title,
+                    )
+                }
+            }
             startPeriodicProgressSaver()
         }
     }
@@ -689,7 +750,16 @@ class PlaybackController(
         _state.update { it.copy(preGainVolume = clamped) }
         applyEffectiveEngineVolume()
         scope.launch {
-            runCatching { repository.savePreGainVolume(clamped) }
+            runCatching {
+                repository.savePreGainVolume(clamped)
+                repository.logPlaybackEvent(
+                    eventType = "SPEED_PREGAIN",
+                    playlistId = _state.value.activePlaylistId,
+                    videoId = _state.value.currentTrack?.videoId,
+                    positionMs = _progress.value.positionMs,
+                    detail = "preGainVolume=$clamped",
+                )
+            }
             flushSnapshotSync()
         }
     }
@@ -699,7 +769,16 @@ class PlaybackController(
         engine.setPlaybackSpeed(clamped)
         _state.update { it.copy(playbackSpeed = clamped) }
         scope.launch {
-            runCatching { repository.savePlaybackSpeed(clamped) }
+            runCatching {
+                repository.savePlaybackSpeed(clamped)
+                repository.logPlaybackEvent(
+                    eventType = "SPEED_PREGAIN",
+                    playlistId = _state.value.activePlaylistId,
+                    videoId = _state.value.currentTrack?.videoId,
+                    positionMs = _progress.value.positionMs,
+                    detail = "playbackSpeed=$clamped",
+                )
+            }
             flushSnapshotSync()
         }
     }
@@ -749,6 +828,15 @@ class PlaybackController(
             }
         }
         onNotify("Đã chuyển sang Cycle #${updated.currentCycle} (đã qua ${updated.completedCycles} vòng).")
+        runCatching {
+            repository.logPlaybackEvent(
+                eventType = "NEXT_CYCLE",
+                playlistId = playlistId,
+                videoId = updated.videoId,
+                positionMs = 0L,
+                detail = "Manual advance to Cycle #${updated.currentCycle} (completed=${updated.completedCycles})",
+            )
+        }
     }
 
     fun next() {
@@ -967,7 +1055,7 @@ class PlaybackController(
                 statusNote = "Hẹn giờ ngủ: Đã tạm dừng",
             )
         }
-        stopPeriodicProgressSaverAndFlush()
+        stopPeriodicProgressSaverAndFlush(reason = "SLEEP_TIMER")
     }
 
     fun getAudioCacheSizeBytes(): Long = engine.getCacheSizeBytes()
@@ -975,12 +1063,13 @@ class PlaybackController(
 
     /**
      * Synchronously writes the latest track position, PlaylistResumeState, Cycle,
-     * PlaybackHistory position, and AppPlaybackSession directly to SQLite.
+     * PlaybackHistory position, AppPlaybackSession, and optional diagnostic log directly to SQLite.
      * Safe to invoke from Android onTaskRemoved/onDestroy and Desktop Tray Quit / ShutdownHook.
      */
     fun flushSnapshotSync(
         overridePositionMs: Long? = null,
         overrideDurationMs: Long? = null,
+        reason: String? = null,
     ) {
         val snapshot = _state.value
         val prog = _progress.value
@@ -1031,11 +1120,21 @@ class PlaybackController(
                 preGainVolume = snapshot.preGainVolume,
                 queueJson = queueJson,
             )
+
+            if (!reason.isNullOrBlank()) {
+                repository.logPlaybackEventSync(
+                    eventType = reason,
+                    playlistId = playlistId,
+                    videoId = track.videoId,
+                    positionMs = posMs,
+                    detail = "cycle=${snapshot.activeCycle}, speed=${snapshot.playbackSpeed}, preGain=${snapshot.preGainVolume}",
+                )
+            }
         }
     }
 
     fun release() {
-        flushSnapshotSync()
+        flushSnapshotSync(reason = "APP_RELEASE")
         playJob?.cancel()
         prefetchJob?.cancel()
         chaptersJob?.cancel()
@@ -1056,17 +1155,18 @@ class PlaybackController(
         }
     }
 
-    private fun stopPeriodicProgressSaverAndFlush() {
+    private fun stopPeriodicProgressSaverAndFlush(reason: String? = null) {
         progressSaveJob?.cancel()
-        flushSnapshotAsync()
+        flushSnapshotAsync(reason = reason)
     }
 
     private fun flushSnapshotAsync(
         overridePositionMs: Long? = null,
         overrideDurationMs: Long? = null,
+        reason: String? = null,
     ) {
         scope.launch {
-            flushSnapshotSync(overridePositionMs, overrideDurationMs)
+            flushSnapshotSync(overridePositionMs, overrideDurationMs, reason)
             runCatching { onProgressPersisted?.invoke() }
         }
     }
@@ -1086,7 +1186,7 @@ class PlaybackController(
         val prog = _progress.value
         val finished = cur.currentTrack ?: return
         val endDur = prog.durationMs.takeIf { it > 0L } ?: (finished.durationSeconds.coerceAtLeast(1) * 1000L)
-        flushSnapshotSync(overridePositionMs = endDur, overrideDurationMs = endDur)
+        flushSnapshotSync(overridePositionMs = endDur, overrideDurationMs = endDur, reason = "TRACK_END")
         runCatching { onProgressPersisted?.invoke() }
 
         if (finished.localTrackId >= 0) {
@@ -1098,12 +1198,13 @@ class PlaybackController(
         if (cur.repeatMode == RepeatMode.ONE) {
             playAtIndex(cur.currentIndex, explicitStartMs = 0L)
         } else {
-            val atLastInPlaylist = cur.activePlaylistId != null &&
+            val activePid = cur.activePlaylistId
+            val atLastInPlaylist = activePid != null &&
                 cur.currentIndex >= cur.queue.lastIndex &&
                 cur.repeatMode == RepeatMode.OFF
-            if (atLastInPlaylist && cur.activePlaylistId != null) {
+            if (atLastInPlaylist) {
                 runCatching {
-                    val nextResume = repository.advanceToNextCycle(cur.activePlaylistId)
+                    val nextResume = repository.advanceToNextCycle(activePid!!)
                     activeCycleStartedAt = nextResume.cycleStartedAt
                     _state.update {
                         it.copy(
@@ -1111,6 +1212,13 @@ class PlaybackController(
                             activeCompletedCycles = nextResume.completedCycles.toInt(),
                         )
                     }
+                    repository.logPlaybackEvent(
+                        eventType = "NEXT_CYCLE",
+                        playlistId = activePid,
+                        videoId = nextResume.videoId,
+                        positionMs = 0L,
+                        detail = "Auto advance to Cycle #${nextResume.currentCycle}",
+                    )
                     onNotify("Hoàn tất chu kỳ! Đã chuyển sang Cycle #${nextResume.currentCycle}.")
                 }
             }
