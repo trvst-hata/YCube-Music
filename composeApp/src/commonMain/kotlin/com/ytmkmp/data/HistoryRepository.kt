@@ -1,0 +1,245 @@
+package com.ytmkmp.data
+
+import com.ytmkmp.api.InnerTubeClient
+import com.ytmkmp.api.YouTubeHistoryItem
+import com.ytmkmp.auth.AuthSession
+import com.ytmkmp.auth.currentUnixMillis
+import com.ytmkmp.db.PlaybackHistory
+import com.ytmkmp.db.PlaybackProgress
+import com.ytmkmp.db.YtmDatabase
+import com.ytmkmp.player.QueueTrack
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal fun isLocalProgressNewerThanSync(
+    existing: PlaybackProgress?,
+    remotePositionMs: Long,
+    lastYtSyncAtMs: Long,
+): Boolean {
+    if (existing == null || existing.positionMs <= 0L) return false
+    if (lastYtSyncAtMs > 0L && existing.updatedAt > lastYtSyncAtMs && existing.positionMs > 5_000L) {
+        return true
+    }
+    if (lastYtSyncAtMs == 0L && existing.isWatchedOnYouTube == 0L && existing.positionMs > 5_000L) {
+        return true
+    }
+    if (remotePositionMs <= 0L && existing.positionMs > 5_000L) {
+        return true
+    }
+    return false
+}
+
+/**
+ * Manages unified SQLDelight persistence and conflict-safe merge between local playback progress/history
+ * and authenticated YouTube / YouTube Music watch history (`FEhistory` + `playbackStartConfig.startSeconds`).
+ */
+class HistoryRepository(
+    private val db: YtmDatabase,
+    private val client: InnerTubeClient = InnerTubeClient(),
+) {
+    private val q = db.ytmDatabaseQueries
+
+    suspend fun syncYouTubeWatchHistory(
+        session: AuthSession,
+        maxPages: Int = 5,
+        syncNowMs: Long = currentUnixMillis(),
+    ): Int {
+        val remoteItems = client.fetchYouTubeWatchHistory(session = session, maxPages = maxPages)
+        return mergeYouTubeHistoryItems(items = remoteItems, syncNowMs = syncNowMs)
+    }
+
+    suspend fun mergeYouTubeHistoryItems(
+        items: List<YouTubeHistoryItem>,
+        syncNowMs: Long = currentUnixMillis(),
+    ): Int = withContext(Dispatchers.Default) {
+        if (items.isEmpty()) return@withContext 0
+        db.transactionWithResult {
+            val lastSyncAt = q.getSyncMetaInt(KEY_LAST_YT_HISTORY_SYNC_AT).executeAsOneOrNull() ?: 0L
+            items.forEachIndexed { index, item ->
+                val remoteWatchedAt = (syncNowMs - index.toLong()).coerceAtLeast(1L)
+                val existingProg = q.getProgressByVideoId(item.videoId).executeAsOneOrNull()
+                val existingHist = q.getPlaybackHistoryByVideoId(item.videoId).executeAsOneOrNull()
+
+                val effectiveDurMs = item.durationMs.takeIf { it > 0L }
+                    ?: existingProg?.durationMs?.takeIf { it > 0L }
+                    ?: existingHist?.durationMs?.takeIf { it > 0L }
+                    ?: 0L
+                val remotePosMs = if (item.watchedPositionMs > 0L) {
+                    item.watchedPositionMs
+                } else {
+                    InnerTubeClient.computeWatchedPositionMs(item.percentDurationWatched, effectiveDurMs)
+                }
+
+                val keepLocalProg = isLocalProgressNewerThanSync(
+                    existing = existingProg,
+                    remotePositionMs = remotePosMs,
+                    lastYtSyncAtMs = lastSyncAt,
+                )
+
+                val pctLong = item.percentDurationWatched.coerceIn(0, 100).toLong()
+                val resolvedProgPos = if (keepLocalProg) existingProg!!.positionMs else remotePosMs
+
+                if (keepLocalProg) {
+                    q.markProgressWatchedOnYouTube(
+                        percentWatched = pctLong,
+                        videoId = item.videoId,
+                    )
+                } else {
+                    q.upsertYouTubeProgress(
+                        videoId = item.videoId,
+                        positionMs = resolvedProgPos,
+                        durationMs = effectiveDurMs,
+                        updatedAt = syncNowMs,
+                        isWatchedOnYouTube = 1L,
+                        youtubePercentWatched = pctLong,
+                    )
+                }
+
+                val keepLocalHist = existingHist != null && (
+                    keepLocalProg ||
+                        (lastSyncAt > 0L && existingHist.lastPlayedAt > lastSyncAt && existingHist.positionMs > 5_000L) ||
+                        (remotePosMs <= 0L && existingHist.positionMs > 5_000L)
+                    )
+
+                if (keepLocalHist) {
+                    q.markHistoryWatchedOnYouTube(
+                        title = item.title,
+                        artist = item.artistName,
+                        thumbnailUrl = item.thumbnailUrl,
+                        durationMs = effectiveDurMs,
+                        lastPlayedAt = remoteWatchedAt,
+                        percentWatched = pctLong,
+                        videoId = item.videoId,
+                    )
+                } else {
+                    q.upsertYouTubeHistoryEntry(
+                        videoId = item.videoId,
+                        title = item.title,
+                        artist = item.artistName,
+                        thumbnailUrl = item.thumbnailUrl,
+                        durationMs = effectiveDurMs,
+                        positionMs = resolvedProgPos,
+                        lastPlayedAt = remoteWatchedAt,
+                        youtubePercentWatched = pctLong,
+                    )
+                }
+            }
+            q.upsertSyncMetaInt(KEY_LAST_YT_HISTORY_SYNC_AT, syncNowMs)
+            items.size
+        }
+    }
+
+    suspend fun recordYouTubeStartSecondsIfNewer(
+        videoId: String,
+        startPositionMs: Long,
+        durationMs: Long,
+    ) = withContext(Dispatchers.Default) {
+        if (videoId.isBlank() || startPositionMs <= 0L) return@withContext
+        val now = currentUnixMillis()
+        db.transaction {
+            val existing = q.getProgressByVideoId(videoId).executeAsOneOrNull()
+            val lastSyncAt = q.getSyncMetaInt(KEY_LAST_YT_HISTORY_SYNC_AT).executeAsOneOrNull() ?: 0L
+            val effectiveDur = durationMs.takeIf { it > 0L } ?: existing?.durationMs ?: 0L
+            val pct = if (effectiveDur > 0L) {
+                ((startPositionMs.toDouble() / effectiveDur.toDouble()) * 100.0).toInt().coerceIn(0, 100).toLong()
+            } else {
+                0L
+            }
+            val keepLocal = isLocalProgressNewerThanSync(existing, startPositionMs, lastSyncAt)
+            if (keepLocal) {
+                q.markProgressWatchedOnYouTube(percentWatched = pct, videoId = videoId)
+            } else {
+                q.upsertYouTubeProgress(
+                    videoId = videoId,
+                    positionMs = startPositionMs,
+                    durationMs = effectiveDur,
+                    updatedAt = now,
+                    isWatchedOnYouTube = 1L,
+                    youtubePercentWatched = pct,
+                )
+            }
+        }
+    }
+
+    fun upsertPlaybackProgressSync(
+        videoId: String,
+        positionMs: Long,
+        durationMs: Long,
+        updatedAtMs: Long = currentUnixMillis(),
+    ) {
+        if (videoId.isBlank()) return
+        q.upsertProgress(
+            videoId = videoId,
+            positionMs = positionMs.coerceAtLeast(0L),
+            durationMs = durationMs.coerceAtLeast(0L),
+            updatedAt = updatedAtMs,
+        )
+    }
+
+    suspend fun upsertPlaybackProgress(
+        videoId: String,
+        positionMs: Long,
+        durationMs: Long,
+        updatedAtMs: Long = currentUnixMillis(),
+    ) = withContext(Dispatchers.Default) {
+        upsertPlaybackProgressSync(videoId, positionMs, durationMs, updatedAtMs)
+    }
+
+    suspend fun getPlaybackProgress(videoId: String): PlaybackProgress? = withContext(Dispatchers.Default) {
+        q.getProgressByVideoId(videoId).executeAsOneOrNull()
+    }
+
+    suspend fun getAllPlaybackProgressMap(): Map<String, PlaybackProgress> = withContext(Dispatchers.Default) {
+        q.selectAllProgress().executeAsList().associateBy { it.videoId }
+    }
+
+    suspend fun recordPlaybackHistoryPlay(
+        track: QueueTrack,
+        positionMs: Long,
+        durationMs: Long,
+    ) = withContext(Dispatchers.Default) {
+        if (track.videoId.isBlank()) return@withContext
+        val now = currentUnixMillis()
+        val safeDur = if (durationMs > 0L) durationMs else track.durationSeconds.coerceAtLeast(0) * 1000L
+        q.recordPlaybackHistoryPlay(
+            videoId = track.videoId,
+            title = track.title,
+            artist = track.artistName,
+            thumbnailUrl = track.resolvedThumbnailUrl,
+            durationMs = safeDur,
+            positionMs = positionMs.coerceAtLeast(0L),
+            lastPlayedAt = now,
+        )
+    }
+
+    fun updatePlaybackHistoryPositionSync(
+        videoId: String,
+        positionMs: Long,
+        durationMs: Long,
+    ) {
+        if (videoId.isBlank()) return
+        val now = currentUnixMillis()
+        q.updatePlaybackHistoryPosition(
+            positionMs = positionMs.coerceAtLeast(0L),
+            durationMs = durationMs.coerceAtLeast(0L),
+            lastPlayedAt = now,
+            videoId = videoId,
+        )
+    }
+
+    suspend fun getPlaybackHistory(limit: Long = 300): List<PlaybackHistory> = withContext(Dispatchers.Default) {
+        q.selectAllPlaybackHistory(limit).executeAsList()
+    }
+
+    suspend fun deletePlaybackHistoryItem(videoId: String) = withContext(Dispatchers.Default) {
+        q.deletePlaybackHistoryItem(videoId)
+    }
+
+    suspend fun clearAllPlaybackHistory() = withContext(Dispatchers.Default) {
+        q.clearPlaybackHistory()
+    }
+
+    companion object {
+        const val KEY_LAST_YT_HISTORY_SYNC_AT = "last_youtube_history_sync_at"
+    }
+}

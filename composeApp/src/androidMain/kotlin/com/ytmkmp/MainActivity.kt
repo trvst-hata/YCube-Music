@@ -17,6 +17,7 @@ import com.ytmkmp.player.PlaybackService
 
 class MainActivity : ComponentActivity() {
     private var controllerRef: PlaybackController? = null
+    private var audioEngineRef: PlatformAudioEngine? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -33,6 +34,7 @@ class MainActivity : ComponentActivity() {
         val authStorage = AuthStorage(applicationContext)
         val driverFactory = DatabaseDriverFactory(applicationContext)
         val audioEngine = PlatformAudioEngine(applicationContext)
+        audioEngineRef = audioEngine
 
         setContent {
             YtmKmpApp(
@@ -48,9 +50,24 @@ class MainActivity : ComponentActivity() {
                             reason = reason,
                         )
                     }
+                    PlaybackService.onSeekNotificationAction = { targetMs ->
+                        controller.updatePositionFromExternalSeek(targetMs)
+                    }
                 },
             )
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        audioEngineRef?.refreshPlaybackState()
+        controllerRef?.reconcileWithEngineState()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        audioEngineRef?.refreshPlaybackState()
+        controllerRef?.reconcileWithEngineState()
     }
 
     override fun onStop() {

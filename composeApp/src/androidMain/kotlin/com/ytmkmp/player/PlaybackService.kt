@@ -75,6 +75,8 @@ class PlaybackService : MediaSessionService() {
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
             .setLoadControl(loadControl)
+            .setSeekBackIncrementMs(10_000L)
+            .setSeekForwardIncrementMs(10_000L)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -87,11 +89,36 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying && player.mediaItemCount > 0) {
+                    val posMs = player.currentPosition.coerceAtLeast(0L)
+                    val durMs = player.duration.takeIf { it > 0L } ?: 0L
+                    runCatching { onSyncPersistState?.invoke(posMs, durMs, "SERVICE_PAUSED") }
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED && sleepAfterCurrentTrack) {
-                    sleepAfterCurrentTrack = false
-                    player.playWhenReady = false
-                    player.pause()
+                if (playbackState == Player.STATE_ENDED) {
+                    val posMs = player.currentPosition.coerceAtLeast(0L)
+                    val durMs = player.duration.takeIf { it > 0L } ?: 0L
+                    if (sleepAfterCurrentTrack) {
+                        sleepAfterCurrentTrack = false
+                        player.playWhenReady = false
+                        player.pause()
+                    }
+                    runCatching { onSyncPersistState?.invoke(posMs, durMs, "SERVICE_ENDED") }
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK && player.mediaItemCount > 0) {
+                    runCatching {
+                        onSeekNotificationAction?.invoke(newPosition.positionMs.coerceAtLeast(0L))
+                    }
                 }
             }
         })
@@ -99,6 +126,12 @@ class PlaybackService : MediaSessionService() {
         val sessionPlayer = object : ForwardingPlayer(player) {
             override fun getAvailableCommands(): Player.Commands {
                 return super.getAvailableCommands().buildUpon()
+                    .add(Player.COMMAND_PLAY_PAUSE)
+                    .add(Player.COMMAND_PREPARE)
+                    .add(Player.COMMAND_STOP)
+                    .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                    .add(Player.COMMAND_SEEK_BACK)
+                    .add(Player.COMMAND_SEEK_FORWARD)
                     .add(Player.COMMAND_SEEK_TO_NEXT)
                     .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
                     .add(Player.COMMAND_SEEK_TO_PREVIOUS)
@@ -108,12 +141,31 @@ class PlaybackService : MediaSessionService() {
 
             override fun isCommandAvailable(command: Int): Boolean {
                 return when (command) {
+                    Player.COMMAND_PLAY_PAUSE,
+                    Player.COMMAND_PREPARE,
+                    Player.COMMAND_STOP,
+                    Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_BACK,
+                    Player.COMMAND_SEEK_FORWARD,
                     Player.COMMAND_SEEK_TO_NEXT,
                     Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
                     Player.COMMAND_SEEK_TO_PREVIOUS,
                     Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> true
                     else -> super.isCommandAvailable(command)
                 }
+            }
+
+            override fun seekBack() {
+                val target = (currentPosition - 10_000L).coerceAtLeast(0L)
+                seekTo(target)
+                onSeekNotificationAction?.invoke(target)
+            }
+
+            override fun seekForward() {
+                val dur = duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+                val target = (currentPosition + 10_000L).coerceAtMost(dur)
+                seekTo(target)
+                onSeekNotificationAction?.invoke(target)
             }
 
             override fun seekToNext() {
@@ -197,6 +249,9 @@ class PlaybackService : MediaSessionService() {
 
         @Volatile
         var onSleepTimerExpired: (() -> Unit)? = null
+
+        @Volatile
+        var onSeekNotificationAction: ((positionMs: Long) -> Unit)? = null
 
         @Volatile
         var onSyncPersistState: ((positionMs: Long, durationMs: Long, reason: String) -> Unit)? = null

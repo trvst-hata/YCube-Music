@@ -140,6 +140,7 @@ fun YtmKmpApp(
 
     var shuffleRules by remember { mutableStateOf(ShuffleRuleConfig()) }
     var recentHistory by remember { mutableStateOf<List<PlaybackHistory>>(emptyList()) }
+    var syncingYouTubeHistory by remember { mutableStateOf(false) }
     var playbackLogs by remember { mutableStateOf<List<PlaybackLog>>(emptyList()) }
     var audioCacheBytes by remember { mutableStateOf(0L) }
     var imageCacheCount by remember { mutableStateOf(0) }
@@ -240,6 +241,32 @@ fun YtmKmpApp(
         }
     }
 
+    fun syncYouTubeHistory(notifyUser: Boolean = true) {
+        val activeSession = session
+        if (activeSession == null) {
+            if (notifyUser) showAuthDialog = true
+            return
+        }
+        if (syncingYouTubeHistory) return
+        scope.launch {
+            syncingYouTubeHistory = true
+            runCatching { repository.syncYouTubeWatchHistory(activeSession) }
+                .onSuccess { count ->
+                    trackProgressMap = repository.getAllPlaybackProgressMap()
+                    recentHistory = repository.getPlaybackHistory()
+                    if (notifyUser) {
+                        showMessage("Đã đồng bộ $count mục từ Lịch sử YouTube.")
+                    }
+                }
+                .onFailure { err ->
+                    if (notifyUser) {
+                        showMessage("Đồng bộ lịch sử YouTube lỗi: ${err.message}")
+                    }
+                }
+            syncingYouTubeHistory = false
+        }
+    }
+
     // Initial DB load, demo seed, & Cold Start session restore (paused state)
     LaunchedEffect(Unit) {
         repository.seedDemoDataIfEmpty()
@@ -247,6 +274,7 @@ fun YtmKmpApp(
         controller.restoreColdStartSession()
         if (session != null) {
             loadHomeFeed()
+            syncYouTubeHistory(notifyUser = false)
         }
     }
 
@@ -479,6 +507,7 @@ fun YtmKmpApp(
                                                 thumbnailUrl = hist.thumbnailUrl,
                                             ),
                                             startPositionMs = startMs,
+                                            lastActivityAtMs = hist.lastPlayedAt,
                                         )
                                     },
                                     onRefreshRecommendations = ::loadHomeFeed,
@@ -491,6 +520,7 @@ fun YtmKmpApp(
                                     browseDetailTitle = browseDetailTitle,
                                     browseDetailTracks = browseDetailTracks,
                                     playlists = playlists,
+                                    trackProgressMap = trackProgressMap,
                                     selectedTracks = batchSelectedTracks,
                                     recentQueries = recentSearchQueries,
                                     suggestions = autocompleteSuggestions,
@@ -785,6 +815,9 @@ fun YtmKmpApp(
 
                                 AppTab.HISTORY -> HistoryScreen(
                                     historyItems = recentHistory,
+                                    authenticated = session != null,
+                                    syncingYouTubeHistory = syncingYouTubeHistory,
+                                    onSyncYouTubeHistory = { syncYouTubeHistory(notifyUser = true) },
                                     onPlayHistoryItem = { hist, resumeFromSaved ->
                                         val startMs = if (resumeFromSaved) hist.positionMs else 0L
                                         controller.playSingleTrack(
@@ -801,6 +834,7 @@ fun YtmKmpApp(
                                                 thumbnailUrl = hist.thumbnailUrl,
                                             ),
                                             startPositionMs = startMs,
+                                            lastActivityAtMs = hist.lastPlayedAt,
                                         )
                                         showNowPlaying = true
                                     },
@@ -880,6 +914,7 @@ fun YtmKmpApp(
                         onNext = { controller.next() },
                         onSeekSeconds = { controller.seekTo(it) },
                         onSeekMs = { controller.seekToMs(it) },
+                        onSeekByMs = { delta -> controller.seekByMs(delta) },
                         onVolumeChange = { controller.setVolume(it) },
                         onPreGainChange = { controller.setPreGainVolume(it) },
                         onPlaybackSpeedChange = { controller.setPlaybackSpeed(it) },
@@ -932,6 +967,7 @@ fun YtmKmpApp(
                         session = captured
                         showAuthDialog = false
                         loadHomeFeed()
+                        syncYouTubeHistory(notifyUser = false)
                         showMessage("Đăng nhập thành công! Đã lưu cookie mã hóa local.")
                     },
                     onDismiss = { showAuthDialog = false },

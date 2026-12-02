@@ -24,7 +24,9 @@ actual class DatabaseDriverFactory(private val context: Context) {
                             videoId TEXT NOT NULL PRIMARY KEY,
                             positionMs INTEGER NOT NULL DEFAULT 0,
                             durationMs INTEGER NOT NULL DEFAULT 0,
-                            updatedAt INTEGER NOT NULL DEFAULT 0
+                            updatedAt INTEGER NOT NULL DEFAULT 0,
+                            isWatchedOnYouTube INTEGER NOT NULL DEFAULT 0,
+                            youtubePercentWatched INTEGER NOT NULL DEFAULT 0
                         )
                         """.trimIndent(),
                     )
@@ -53,7 +55,9 @@ actual class DatabaseDriverFactory(private val context: Context) {
                             durationMs INTEGER NOT NULL,
                             positionMs INTEGER NOT NULL,
                             playCount INTEGER NOT NULL DEFAULT 1,
-                            lastPlayedAt INTEGER NOT NULL
+                            lastPlayedAt INTEGER NOT NULL,
+                            isWatchedOnYouTube INTEGER NOT NULL DEFAULT 0,
+                            youtubePercentWatched INTEGER NOT NULL DEFAULT 0
                         )
                         """.trimIndent(),
                     )
@@ -72,8 +76,17 @@ actual class DatabaseDriverFactory(private val context: Context) {
                             cycleStartedAt INTEGER NOT NULL DEFAULT 0,
                             playbackSpeed REAL NOT NULL DEFAULT 1.0,
                             preGainVolume REAL NOT NULL DEFAULT 1.0,
+                            repeatMode TEXT NOT NULL DEFAULT 'OFF',
                             queueJson TEXT NOT NULL,
                             updatedAt INTEGER NOT NULL DEFAULT 0
+                        )
+                        """.trimIndent(),
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS SyncMetadata (
+                            key TEXT NOT NULL PRIMARY KEY,
+                            valueInt INTEGER NOT NULL DEFAULT 0
                         )
                         """.trimIndent(),
                     )
@@ -104,6 +117,11 @@ actual class DatabaseDriverFactory(private val context: Context) {
                     ensureTableColumn(db, "PlaylistEntity", "completedCycles", "INTEGER NOT NULL DEFAULT 0")
                     ensureTableColumn(db, "PlaylistEntity", "cycleStartedAt", "INTEGER NOT NULL DEFAULT 0")
                     ensureTableColumn(db, "AppPlaybackSession", "preGainVolume", "REAL NOT NULL DEFAULT 1.0")
+                    ensureTableColumn(db, "AppPlaybackSession", "repeatMode", "TEXT NOT NULL DEFAULT 'OFF'")
+                    ensureTableColumn(db, "PlaybackProgress", "isWatchedOnYouTube", "INTEGER NOT NULL DEFAULT 0")
+                    ensureTableColumn(db, "PlaybackProgress", "youtubePercentWatched", "INTEGER NOT NULL DEFAULT 0")
+                    ensureTableColumn(db, "PlaybackHistory", "isWatchedOnYouTube", "INTEGER NOT NULL DEFAULT 0")
+                    ensureTableColumn(db, "PlaybackHistory", "youtubePercentWatched", "INTEGER NOT NULL DEFAULT 0")
                 }
             },
         )

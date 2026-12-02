@@ -60,6 +60,27 @@ data class PlaybackInfo(
     val chapters: List<VideoChapter> = emptyList(),
     val streamUserAgent: String? = null,
     val requiresAuthHeaders: Boolean = false,
+    val resumePositionMs: Long = 0L,
+)
+
+@Immutable
+@Serializable
+data class YouTubeHistoryItem(
+    val videoId: String,
+    val title: String,
+    val artistName: String,
+    val duration: String,
+    val durationSeconds: Int,
+    val durationMs: Long,
+    val thumbnailUrl: String? = null,
+    val percentDurationWatched: Int = 0,
+    val watchedPositionMs: Long = 0L,
+)
+
+@Immutable
+data class YouTubeHistoryPage(
+    val items: List<YouTubeHistoryItem> = emptyList(),
+    val nextContinuation: String? = null,
 )
 
 @Immutable

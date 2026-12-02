@@ -14,11 +14,20 @@ const val PRE_GAIN_MIN = 0.02f
 const val PRE_GAIN_MAX = 1.0f
 val PRE_GAIN_PRESETS = listOf(0.05f, 0.15f, 0.30f, 1.0f)
 
-enum class RepeatMode(val label: String) {
-    OFF("Không lặp"),
-    ALL("Lặp toàn bộ"),
-    ONE("Lặp 1 bài"),
+enum class RepeatMode(val label: String, val shortLabel: String) {
+    OFF("Không lặp (hết danh sách sẽ dừng)", "Tắt lặp"),
+    ONE("Lặp 1 bài", "Lặp 1 bài"),
+    ALL("Lặp cả danh sách / qua Cycle mới", "Lặp DS / Cycle"),
 }
+
+@Immutable
+data class EngineLiveSnapshot(
+    val mediaId: String? = null,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+)
 
 enum class SleepTimerMode {
     OFF,
@@ -141,11 +150,14 @@ expect class PlatformAudioEngine {
     val durationMs: StateFlow<Long>
     val volume: StateFlow<Float>
     val lastError: StateFlow<String?>
+    val liveSnapshot: StateFlow<EngineLiveSnapshot?>
 
     var onTrackEnded: (() -> Unit)?
     var onMediaNextRequested: (() -> Unit)?
     var onMediaPreviousRequested: (() -> Unit)?
     var onSleepTimerExpired: (() -> Unit)?
+
+    fun refreshPlaybackState()
 
     fun playStream(
         url: String,

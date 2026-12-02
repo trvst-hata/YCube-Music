@@ -60,6 +60,9 @@ actual class PlatformAudioEngine(
     private val _lastError = MutableStateFlow<String?>(null)
     actual val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _liveSnapshot = MutableStateFlow<EngineLiveSnapshot?>(null)
+    actual val liveSnapshot: StateFlow<EngineLiveSnapshot?> = _liveSnapshot.asStateFlow()
+
     private val _activeController = MutableStateFlow<MediaController?>(null)
     internal val activeController: StateFlow<MediaController?> = _activeController.asStateFlow()
 
@@ -67,25 +70,29 @@ actual class PlatformAudioEngine(
     actual var onMediaNextRequested: (() -> Unit)? = null
         set(value) {
             field = value
-            PlaybackService.onNextAction = value
+            PlaybackService.onNextAction = if (value != null) nextCallbackRef else null
         }
     actual var onMediaPreviousRequested: (() -> Unit)? = null
         set(value) {
             field = value
-            PlaybackService.onPreviousAction = value
+            PlaybackService.onPreviousAction = if (value != null) prevCallbackRef else null
         }
     actual var onSleepTimerExpired: (() -> Unit)? = null
         set(value) {
             field = value
-            PlaybackService.onSleepTimerExpired = value
+            PlaybackService.onSleepTimerExpired = if (value != null) sleepCallbackRef else null
         }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var positionTickerJob: Job? = null
     private var pendingPlay: PendingPlayRequest? = null
     private var currentPlaybackSpeed: Float = 1.0f
+    private var connectingController = false
+    private val nextCallbackRef: () -> Unit = { onMediaNextRequested?.invoke() }
+    private val prevCallbackRef: () -> Unit = { onMediaPreviousRequested?.invoke() }
+    private val sleepCallbackRef: () -> Unit = { onSleepTimerExpired?.invoke() }
 
     private data class PendingPlayRequest(
         val url: String,
@@ -99,11 +106,35 @@ actual class PlatformAudioEngine(
     }
 
     private fun connectController() {
+        if (connectingController || mediaController != null) return
+        connectingController = true
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
+        val future = MediaController.Builder(context, token)
+            .setListener(object : MediaController.Listener {
+                override fun onDisconnected(controller: MediaController) {
+                    if (mediaController === controller) {
+                        controller.removeListener(playerListener)
+                        mediaController = null
+                        _activeController.value = null
+                    }
+                    connectingController = false
+                    positionTickerJob?.cancel()
+                    _isPlaying.value = false
+                    _isBuffering.value = false
+                    _liveSnapshot.value = EngineLiveSnapshot(
+                        mediaId = null,
+                        isPlaying = false,
+                        isBuffering = false,
+                        positionMs = _positionMs.value,
+                        durationMs = _durationMs.value,
+                    )
+                }
+            })
+            .buildAsync()
         controllerFuture = future
         future.addListener(
             {
+                connectingController = false
                 runCatching {
                     val controller = future.get()
                     mediaController = controller
@@ -111,11 +142,21 @@ actual class PlatformAudioEngine(
                     controller.addListener(playerListener)
                     controller.volume = _volume.value
                     controller.setPlaybackSpeed(currentPlaybackSpeed)
+                    syncSnapshotFromController(controller)
                     pendingPlay?.let { req ->
                         pendingPlay = null
                         dispatchPlay(controller, req.url, req.track, req.startPositionMs, req.headers)
                     }
                 }.onFailure { err ->
+                    _isPlaying.value = false
+                    _isBuffering.value = false
+                    _liveSnapshot.value = EngineLiveSnapshot(
+                        mediaId = null,
+                        isPlaying = false,
+                        isBuffering = false,
+                        positionMs = _positionMs.value,
+                        durationMs = _durationMs.value,
+                    )
                     _lastError.value = "Không kết nối được PlaybackService: ${err.message}"
                 }
             },
@@ -123,10 +164,85 @@ actual class PlatformAudioEngine(
         )
     }
 
+    private fun syncSnapshotFromController(controller: MediaController?) {
+        if (controller == null) {
+            _isPlaying.value = false
+            _isBuffering.value = false
+            _liveSnapshot.value = EngineLiveSnapshot(
+                mediaId = null,
+                isPlaying = false,
+                isBuffering = false,
+                positionMs = _positionMs.value,
+                durationMs = _durationMs.value,
+            )
+            return
+        }
+        val state = controller.playbackState
+        val mediaId = controller.currentMediaItem?.mediaId
+        val activeItemPresent = !mediaId.isNullOrBlank() && state != Player.STATE_IDLE && state != Player.STATE_ENDED
+        val playingNow = activeItemPresent && controller.isPlaying
+        val bufferingNow = activeItemPresent && state == Player.STATE_BUFFERING
+        val posMs = if (activeItemPresent) controller.currentPosition.coerceAtLeast(0L) else _positionMs.value
+        val durMs = if (activeItemPresent && controller.duration > 0L) controller.duration else _durationMs.value
+
+        if (activeItemPresent) {
+            _positionMs.value = posMs
+            _positionSeconds.value = (posMs / 1000L).toInt()
+            if (durMs > 0L) {
+                _durationMs.value = durMs
+                _durationSeconds.value = (durMs / 1000L).toInt()
+            }
+        }
+        _isBuffering.value = bufferingNow
+        _isPlaying.value = playingNow
+        if (playingNow) {
+            startPositionTicker()
+        } else {
+            positionTickerJob?.cancel()
+        }
+        _liveSnapshot.value = EngineLiveSnapshot(
+            mediaId = mediaId?.takeIf { activeItemPresent },
+            isPlaying = playingNow,
+            isBuffering = bufferingNow,
+            positionMs = posMs,
+            durationMs = durMs,
+        )
+    }
+
+    actual fun refreshPlaybackState() {
+        val controller = mediaController
+        if (controller == null) {
+            if (!connectingController) {
+                _isPlaying.value = false
+                _isBuffering.value = false
+                _liveSnapshot.value = EngineLiveSnapshot(
+                    mediaId = null,
+                    isPlaying = false,
+                    isBuffering = false,
+                    positionMs = _positionMs.value,
+                    durationMs = _durationMs.value,
+                )
+                connectController()
+            }
+            return
+        }
+        syncSnapshotFromController(controller)
+    }
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _isPlaying.value = isPlaying
             if (isPlaying) startPositionTicker() else positionTickerJob?.cancel()
+            val c = mediaController
+            val state = c?.playbackState ?: Player.STATE_IDLE
+            val active = c?.currentMediaItem?.mediaId?.takeIf { state != Player.STATE_IDLE && state != Player.STATE_ENDED }
+            _liveSnapshot.value = EngineLiveSnapshot(
+                mediaId = active,
+                isPlaying = isPlaying,
+                isBuffering = _isBuffering.value,
+                positionMs = runCatching { c?.currentPosition?.coerceAtLeast(0L) }.getOrNull() ?: _positionMs.value,
+                durationMs = runCatching { c?.duration?.takeIf { d -> d > 0L } }.getOrNull() ?: _durationMs.value,
+            )
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -139,13 +255,30 @@ actual class PlatformAudioEngine(
                         _durationMs.value = durMs
                         _durationSeconds.value = (durMs / 1000L).toInt()
                     }
+                    syncSnapshotFromController(mediaController)
                 }
                 Player.STATE_ENDED -> {
                     _isBuffering.value = false
                     _isPlaying.value = false
+                    _liveSnapshot.value = EngineLiveSnapshot(
+                        mediaId = mediaController?.currentMediaItem?.mediaId,
+                        isPlaying = false,
+                        isBuffering = false,
+                        positionMs = _durationMs.value.takeIf { it > 0L } ?: _positionMs.value,
+                        durationMs = _durationMs.value,
+                    )
                     onTrackEnded?.invoke()
                 }
-                Player.STATE_IDLE -> _isBuffering.value = false
+                Player.STATE_IDLE -> {
+                    _isBuffering.value = false
+                    _liveSnapshot.value = EngineLiveSnapshot(
+                        mediaId = null,
+                        isPlaying = false,
+                        isBuffering = false,
+                        positionMs = _positionMs.value,
+                        durationMs = _durationMs.value,
+                    )
+                }
             }
         }
 
@@ -188,6 +321,7 @@ actual class PlatformAudioEngine(
         val controller = mediaController
         if (controller == null) {
             pendingPlay = PendingPlayRequest(url, track, startPositionMs, headers)
+            connectController()
             return
         }
         dispatchPlay(controller, url, track, startPositionMs, headers)
@@ -213,10 +347,7 @@ actual class PlatformAudioEngine(
             .setMediaMetadata(metadataBuilder.build())
             .build()
 
-        controller.setMediaItem(item)
-        if (startPositionMs > 0L) {
-            controller.seekTo(startPositionMs)
-        }
+        controller.setMediaItem(item, startPositionMs.coerceAtLeast(0L))
         controller.volume = _volume.value
         controller.setPlaybackSpeed(currentPlaybackSpeed)
         controller.prepare()
@@ -229,7 +360,12 @@ actual class PlatformAudioEngine(
     }
 
     actual fun resume() {
-        mediaController?.play()
+        val controller = mediaController
+        if (controller != null) {
+            controller.play()
+        } else {
+            connectController()
+        }
     }
 
     actual fun seekTo(seconds: Int) = seekToMs(seconds.coerceAtLeast(0) * 1000L)
@@ -286,7 +422,13 @@ actual class PlatformAudioEngine(
 
     actual fun release() {
         positionTickerJob?.cancel()
-        if (PlaybackService.onSleepTimerExpired === onSleepTimerExpired) {
+        if (PlaybackService.onNextAction === nextCallbackRef) {
+            PlaybackService.onNextAction = null
+        }
+        if (PlaybackService.onPreviousAction === prevCallbackRef) {
+            PlaybackService.onPreviousAction = null
+        }
+        if (PlaybackService.onSleepTimerExpired === sleepCallbackRef) {
             PlaybackService.onSleepTimerExpired = null
         }
         mediaController?.removeListener(playerListener)

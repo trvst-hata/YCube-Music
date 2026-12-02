@@ -83,6 +83,9 @@ actual class PlatformAudioEngine {
     private val _lastError = MutableStateFlow<String?>(null)
     actual val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _liveSnapshot = MutableStateFlow<EngineLiveSnapshot?>(null)
+    actual val liveSnapshot: StateFlow<EngineLiveSnapshot?> = _liveSnapshot.asStateFlow()
+
     private val _videoFrame = MutableStateFlow<ImageBitmap?>(null)
     internal val videoFrame: StateFlow<ImageBitmap?> = _videoFrame.asStateFlow()
 
@@ -456,6 +459,23 @@ actual class PlatformAudioEngine {
         val vlcPos = runCatching { vlcPlayer?.status()?.time() }.getOrNull()
         if (vlcPos != null && vlcPos >= 0L) return vlcPos
         return _positionMs.value
+    }
+
+    actual fun refreshPlaybackState() {
+        val playingNow = runCatching { vlcPlayer?.status()?.isPlaying }.getOrNull()
+            ?: _isPlaying.value
+        if (playingNow != _isPlaying.value) {
+            _isPlaying.value = playingNow
+        }
+        val pos = getCurrentPositionMs()
+        val dur = _durationMs.value
+        _liveSnapshot.value = EngineLiveSnapshot(
+            mediaId = null,
+            isPlaying = playingNow,
+            isBuffering = _isBuffering.value,
+            positionMs = pos,
+            durationMs = dur,
+        )
     }
 
     actual fun stop() {

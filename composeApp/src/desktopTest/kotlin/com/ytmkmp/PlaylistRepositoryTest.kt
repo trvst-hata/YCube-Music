@@ -3,17 +3,23 @@ package com.ytmkmp
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.ytmkmp.api.PlaylistPrivacy
 import com.ytmkmp.api.RemoteTrack
+import com.ytmkmp.api.YouTubeHistoryItem
 import com.ytmkmp.data.PlaylistRepository
 import com.ytmkmp.db.YtmDatabase
+import com.ytmkmp.player.EngineLiveSnapshot
 import com.ytmkmp.player.PRE_GAIN_MAX
 import com.ytmkmp.player.PRE_GAIN_MIN
 import com.ytmkmp.player.PRE_GAIN_PRESETS
 import com.ytmkmp.player.PlatformAudioEngine
 import com.ytmkmp.player.PlaybackController
 import com.ytmkmp.player.QueueTrack
+import com.ytmkmp.player.RepeatMode
 import com.ytmkmp.player.SUPPORTED_PLAYBACK_SPEEDS
 import com.ytmkmp.player.SleepTimerManager
 import com.ytmkmp.player.SleepTimerMode
+import com.ytmkmp.player.computeSmartResumePosition
+import com.ytmkmp.ui.HistoryFilterTab
+import com.ytmkmp.ui.filterPlaybackHistory
 import com.ytmkmp.ui.filterPlaylistTracks
 import com.ytmkmp.ui.formatSleepCountdown
 import kotlinx.coroutines.CoroutineScope
@@ -21,6 +27,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import java.io.File
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.Properties
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -625,5 +635,342 @@ class PlaylistRepositoryTest {
 
         controller.release()
         testScope.cancel()
+    }
+
+    @Test
+    fun smartRewindAppliesAfterIdleAndSkipsRecentPauseOrOutOfRange() = runBlocking {
+        // Pure helper boundaries
+        val tooEarly = computeSmartResumePosition(4_000L, 200_000L, 1_000L, nowMs = 900_000L)
+        assertEquals(0L, tooEarly.positionMs)
+        assertFalse(tooEarly.didRewind)
+
+        val nearEnd = computeSmartResumePosition(195_000L, 200_000L, 1_000L, nowMs = 900_000L)
+        assertEquals(0L, nearEnd.positionMs)
+
+        val recent = computeSmartResumePosition(60_000L, 200_000L, 100_000L, nowMs = 300_000L)
+        assertEquals(60_000L, recent.positionMs)
+        assertFalse(recent.didRewind)
+
+        val idle = computeSmartResumePosition(
+            positionMs = 60_000L,
+            durationMs = 200_000L,
+            lastActivityAtMs = 100_000L,
+            nowMs = 100_000L + 11L * 60_000L,
+        )
+        assertTrue(idle.didRewind)
+        assertEquals(PlaybackController.SMART_REWIND_DURATION_MS, idle.rewoundByMs)
+        assertEquals(60_000L - PlaybackController.SMART_REWIND_DURATION_MS, idle.positionMs)
+
+        // End-to-end with PlaybackController & playlist resume + in-memory pause/resume
+        val repo = createInMemoryRepo()
+        repo.seedDemoDataIfEmpty()
+        val tracks = repo.getTracks("DEMO_FOCUS")
+
+        var fakeClockMs = 5_000_000L
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val notifications = mutableListOf<String>()
+        val controller = PlaybackController(
+            engine = PlatformAudioEngine(),
+            repository = repo,
+            scope = testScope,
+            onNotify = { notifications += it },
+            onTrackCompletedInPlaylist = {},
+            clockMsProvider = { fakeClockMs },
+        )
+
+        // Play, seek to 60s, pause -> advance clock 12 min -> resume -> verify 7s rewind!
+        controller.playPlaylistWithResume("DEMO_FOCUS", tracks)
+        kotlinx.coroutines.delay(40L)
+        controller.seekToMs(60_000L)
+        controller.togglePlayPause() // pause at fakeClockMs = 5_000_000L
+        assertFalse(controller.state.value.isPlaying)
+
+        fakeClockMs += 12L * 60_000L // idle > 10 min
+        controller.togglePlayPause() // resume
+        kotlinx.coroutines.delay(40L)
+        assertTrue(controller.state.value.isPlaying)
+        assertTrue(
+            controller.progress.value.positionMs in 52_000L..55_000L,
+            "Expected ~53s after 7s smart rewind from 60s, got ${controller.progress.value.positionMs}",
+        )
+        assertTrue(notifications.any { it.contains("Tự lùi") })
+
+        controller.release()
+        testScope.cancel()
+    }
+
+    @Test
+    fun repeatModesOffOneAllBehaveCorrectlyAcrossPlaylistEndAndCycles() = runBlocking {
+        val db = createInMemoryDb()
+        val repo = PlaylistRepository(db)
+        val shortRemote = listOf(
+            RemoteTrack("d1", null, "Short One", "Artist A", "0:02", 2),
+            RemoteTrack("d2", null, "Short Two", "Artist B", "0:02", 2),
+        )
+        val pid = repo.createAndSyncPlaylist(
+            session = null,
+            title = "Repeat Mix",
+            description = "Test",
+            privacy = PlaylistPrivacy.PRIVATE,
+            initialTracks = shortRemote,
+        )
+        val tracks = repo.getTracks(pid)
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlaybackController(
+            engine = PlatformAudioEngine(),
+            repository = repo,
+            scope = scope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = { finished ->
+                val match = repo.getTracks(pid).firstOrNull { it.id == finished.localTrackId }
+                if (match != null) repo.markTrackPlayed(match, true)
+            },
+        )
+
+        controller.playFromPlaylist(tracks, tracks.first(), playlistIdOverride = pid)
+        kotlinx.coroutines.delay(50L)
+
+        // Cycle 1: OFF -> ONE
+        controller.cycleRepeatMode()
+        assertEquals(RepeatMode.ONE, controller.state.value.repeatMode)
+        kotlinx.coroutines.delay(2_400L)
+        assertEquals(0, controller.state.value.currentIndex)
+        assertEquals("d1", controller.state.value.currentTrack?.videoId)
+        assertTrue(controller.state.value.isPlaying)
+
+        // Cycle 2: ONE -> ALL (end of last track in playlist advances Cycle & keeps playing at track 0)
+        controller.cycleRepeatMode()
+        assertEquals(RepeatMode.ALL, controller.state.value.repeatMode)
+        controller.playAtIndex(1, explicitStartMs = 0L)
+        kotlinx.coroutines.delay(2_400L)
+        assertEquals(0, controller.state.value.currentIndex)
+        assertEquals("d1", controller.state.value.currentTrack?.videoId)
+        assertTrue(controller.state.value.isPlaying)
+        assertTrue(controller.state.value.activeCycle >= 2)
+        assertTrue(controller.state.value.activeCompletedCycles >= 1)
+
+        // Cycle 3: ALL -> OFF (persist mode verification + stops cleanly at end of playlist)
+        controller.cycleRepeatMode()
+        assertEquals(RepeatMode.OFF, controller.state.value.repeatMode)
+        controller.playAtIndex(1, explicitStartMs = 0L)
+        kotlinx.coroutines.delay(2_400L)
+        assertFalse(controller.state.value.isPlaying)
+        assertTrue(controller.state.value.statusNote?.contains("Không lặp") == true)
+
+        // Verify RepeatMode survives Cold Start restore
+        controller.cycleRepeatMode() // ONE
+        assertEquals(RepeatMode.ONE, controller.state.value.repeatMode)
+        controller.flushSnapshotSync(overridePositionMs = 1_000L, overrideDurationMs = 2_000L)
+        controller.release()
+        scope.cancel()
+
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller2 = PlaybackController(
+            engine = PlatformAudioEngine(),
+            repository = repo,
+            scope = scope2,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+        )
+        assertTrue(controller2.restoreColdStartSession())
+        assertEquals(RepeatMode.ONE, controller2.state.value.repeatMode)
+        controller2.release()
+        scope2.cancel()
+    }
+
+    @Test
+    fun quickSeekButtonsMoveAndClampPositionAccurately() = runBlocking {
+        val repo = createInMemoryRepo()
+        repo.seedDemoDataIfEmpty()
+        val tracks = repo.getTracks("DEMO_FOCUS")
+
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlaybackController(
+            engine = PlatformAudioEngine(),
+            repository = repo,
+            scope = testScope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+        )
+
+        controller.playFromPlaylist(tracks, tracks.first())
+        kotlinx.coroutines.delay(40L)
+        controller.seekToMs(15_000L)
+        assertEquals(15_000L, controller.progress.value.positionMs)
+
+        controller.seekByMs(-10_000L)
+        assertEquals(5_000L, controller.progress.value.positionMs)
+
+        controller.seekByMs(-10_000L)
+        assertEquals(0L, controller.progress.value.positionMs)
+
+        controller.seekByMs(30_000L)
+        assertEquals(30_000L, controller.progress.value.positionMs)
+
+        controller.seekByMs(10_000L)
+        assertEquals(40_000L, controller.progress.value.positionMs)
+
+        controller.seekByMs(500_000L)
+        assertEquals(225_000L, controller.progress.value.positionMs)
+
+        controller.release()
+        testScope.cancel()
+    }
+
+    @Test
+    fun syncFromEngineSnapshotReconcilesPlayPauseAndDroppedServiceWithoutMismatch() = runBlocking {
+        val repo = createInMemoryRepo()
+        repo.seedDemoDataIfEmpty()
+        val tracks = repo.getTracks("DEMO_FOCUS")
+
+        val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val ctrl1 = PlaybackController(PlatformAudioEngine(), repo, scope1, {}, {})
+        ctrl1.playFromPlaylist(tracks, tracks[2]) // d3
+        kotlinx.coroutines.delay(40L)
+        ctrl1.seekToMs(50_000L)
+        ctrl1.flushSnapshotSync(overridePositionMs = 50_000L, overrideDurationMs = 225_000L)
+        ctrl1.release()
+        scope1.cancel()
+
+        // Activity recreated while PlaybackService kept playing in background
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val ctrl2 = PlaybackController(PlatformAudioEngine(), repo, scope2, {}, {})
+        assertTrue(ctrl2.restoreColdStartSession())
+        assertFalse(ctrl2.state.value.isPlaying)
+
+        ctrl2.syncFromEngineSnapshot(
+            EngineLiveSnapshot(
+                mediaId = "d3",
+                isPlaying = true,
+                isBuffering = false,
+                positionMs = 82_000L,
+                durationMs = 225_000L,
+            ),
+        )
+        assertTrue(ctrl2.state.value.isPlaying)
+        assertTrue(ctrl2.state.value.streamResolved)
+        assertEquals("d3", ctrl2.state.value.currentTrack?.videoId)
+        assertEquals(82_000L, ctrl2.progress.value.positionMs)
+
+        // System / XOS kills background service: UI must cleanly sync back to paused (no stale Playing icon)
+        ctrl2.syncFromEngineSnapshot(
+            EngineLiveSnapshot(
+                mediaId = null,
+                isPlaying = false,
+                isBuffering = false,
+                positionMs = 82_000L,
+                durationMs = 225_000L,
+            ),
+        )
+        assertFalse(ctrl2.state.value.isPlaying)
+        assertFalse(ctrl2.state.value.streamResolved)
+        assertEquals(82_000L, repo.getPlaybackProgress("d3")?.positionMs)
+
+        ctrl2.release()
+        scope2.cancel()
+    }
+
+    @Test
+    fun persistentSigningKeystoreExistsAndMatchesExpectedCertificateSha256() {
+        val rootDir = listOf(File("."), File(".."))
+            .firstOrNull { File(it, "keystore/ycube-release.jks").isFile }
+            ?: error("Could not locate keystore/ycube-release.jks")
+
+        val propsFile = File(rootDir, "keystore/keystore.properties")
+        assertTrue(propsFile.isFile)
+        val props = Properties().apply { propsFile.inputStream().use { load(it) } }
+        val jksFile = File(rootDir, "keystore/${props.getProperty("storeFile")}")
+        assertTrue(jksFile.isFile)
+
+        val ks = KeyStore.getInstance("PKCS12")
+        jksFile.inputStream().use { ks.load(it, props.getProperty("storePassword").toCharArray()) }
+        val cert = ks.getCertificate(props.getProperty("keyAlias"))
+        assertNotNull(cert)
+        val sha256 = MessageDigest.getInstance("SHA-256")
+            .digest(cert.encoded)
+            .joinToString(":") { "%02X".format(it) }
+        assertEquals(
+            "75:CF:6B:F5:AB:E1:78:3F:01:93:C2:45:5F:22:E8:6E:4B:7F:D0:1D:04:99:E3:21:2D:D0:3C:9E:50:19:6B:1F",
+            sha256,
+        )
+
+        val gradleConfig = File(rootDir, "composeApp/build.gradle.kts").readText()
+        assertTrue(gradleConfig.contains("""create("release")"""))
+        assertTrue(gradleConfig.contains("isMinifyEnabled = true"))
+        assertTrue(gradleConfig.contains("isShrinkResources = true"))
+    }
+
+    @Test
+    fun youtubeHistoryMergePreservesNewerLocalProgressAndUpdatesYouTubeBadges() = runBlocking {
+        val repo = createInMemoryRepo()
+
+        // Track A already has meaningful local progress (180s) before first YT sync
+        val baseTime = 10_000_000L
+        repo.upsertPlaybackProgress("yt_a", positionMs = 180_000L, durationMs = 300_000L, updatedAtMs = baseTime - 5_000L)
+
+        val remoteItems1 = listOf(
+            YouTubeHistoryItem(
+                videoId = "yt_a",
+                title = "Audio Truyện A",
+                artistName = "Kênh A",
+                duration = "5:00",
+                durationSeconds = 300,
+                durationMs = 300_000L,
+                thumbnailUrl = "https://img/a.jpg",
+                percentDurationWatched = 25,
+                watchedPositionMs = 75_000L,
+            ),
+            YouTubeHistoryItem(
+                videoId = "yt_b",
+                title = "Podcast B",
+                artistName = "Kênh B",
+                duration = "4:00",
+                durationSeconds = 240,
+                durationMs = 240_000L,
+                thumbnailUrl = "https://img/b.jpg",
+                percentDurationWatched = 50,
+                watchedPositionMs = 120_000L,
+            ),
+        )
+        repo.mergeYouTubeHistoryItems(remoteItems1, syncNowMs = baseTime)
+
+        val progA = repo.getPlaybackProgress("yt_a")
+        val progB = repo.getPlaybackProgress("yt_b")
+        assertNotNull(progA)
+        assertNotNull(progB)
+        // Local 180_000L must NOT be overwritten by older/lower YT 75_000L, yet badge is marked!
+        assertEquals(180_000L, progA.positionMs)
+        assertEquals(1L, progA.isWatchedOnYouTube)
+        assertEquals(25L, progA.youtubePercentWatched)
+
+        assertEquals(120_000L, progB.positionMs)
+        assertEquals(1L, progB.isWatchedOnYouTube)
+        assertEquals(50L, progB.youtubePercentWatched)
+
+        // Simulate local play on a third item (local_only) -> NOT marked as YouTube
+        repo.recordPlaybackHistoryPlay(
+            QueueTrack("k_loc", -1L, "REMOTE", "local_only", null, "Bài hát Local", "Nghệ sĩ L", "3:00", 180, null),
+            positionMs = 45_000L,
+            durationMs = 180_000L,
+        )
+
+        val allHist = repo.getPlaybackHistory()
+        assertEquals(3, allHist.size)
+        val ytOnly = filterPlaybackHistory(allHist, HistoryFilterTab.YOUTUBE)
+        assertEquals(setOf("yt_a", "yt_b"), ytOnly.map { it.videoId }.toSet())
+
+        // Simulate user watching yt_b further on YouTube (85%) while advancing yt_a locally after baseTime
+        repo.upsertPlaybackProgress("yt_a", positionMs = 210_000L, durationMs = 300_000L, updatedAtMs = baseTime + 20_000L)
+        repo.mergeYouTubeHistoryItems(
+            listOf(
+                remoteItems1[0].copy(percentDurationWatched = 40, watchedPositionMs = 120_000L),
+                remoteItems1[1].copy(percentDurationWatched = 85, watchedPositionMs = 204_000L),
+            ),
+            syncNowMs = baseTime + 60_000L,
+        )
+        assertEquals(210_000L, repo.getPlaybackProgress("yt_a")?.positionMs)
+        assertEquals(204_000L, repo.getPlaybackProgress("yt_b")?.positionMs)
+        assertEquals(85L, repo.getPlaybackProgress("yt_b")?.youtubePercentWatched)
     }
 }

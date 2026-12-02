@@ -123,10 +123,25 @@ actual class DatabaseDriverFactory {
                 sql = "CREATE INDEX IF NOT EXISTS idx_playback_log_created ON PlaybackLog(createdAt DESC, id DESC)",
                 parameters = 0,
             )
+            driver.execute(
+                identifier = null,
+                sql = """
+                    CREATE TABLE IF NOT EXISTS SyncMetadata (
+                        key TEXT NOT NULL PRIMARY KEY,
+                        valueInt INTEGER NOT NULL DEFAULT 0
+                    )
+                """.trimIndent(),
+                parameters = 0,
+            )
             ensureTableColumn(driver, "PlaylistEntity", "isEditable", "INTEGER NOT NULL DEFAULT 1")
             ensureTableColumn(driver, "PlaylistEntity", "completedCycles", "INTEGER NOT NULL DEFAULT 0")
             ensureTableColumn(driver, "PlaylistEntity", "cycleStartedAt", "INTEGER NOT NULL DEFAULT 0")
             ensureTableColumn(driver, "AppPlaybackSession", "preGainVolume", "REAL NOT NULL DEFAULT 1.0")
+            ensureTableColumn(driver, "AppPlaybackSession", "repeatMode", "TEXT NOT NULL DEFAULT 'OFF'")
+            ensureTableColumn(driver, "PlaybackProgress", "isWatchedOnYouTube", "INTEGER NOT NULL DEFAULT 0")
+            ensureTableColumn(driver, "PlaybackProgress", "youtubePercentWatched", "INTEGER NOT NULL DEFAULT 0")
+            ensureTableColumn(driver, "PlaybackHistory", "isWatchedOnYouTube", "INTEGER NOT NULL DEFAULT 0")
+            ensureTableColumn(driver, "PlaybackHistory", "youtubePercentWatched", "INTEGER NOT NULL DEFAULT 0")
         }
         return driver
     }

@@ -10,6 +10,7 @@ import com.ytmkmp.api.RemoveTrackItem
 import com.ytmkmp.api.SearchFilter
 import com.ytmkmp.api.SearchResponse
 import com.ytmkmp.api.VideoChapter
+import com.ytmkmp.api.YouTubeHistoryItem
 import com.ytmkmp.auth.AuthSession
 import com.ytmkmp.auth.currentUnixMillis
 import com.ytmkmp.db.AppPlaybackSession
@@ -22,6 +23,7 @@ import com.ytmkmp.db.PlaylistResumeState
 import com.ytmkmp.db.TrackEntity
 import com.ytmkmp.db.YtmDatabase
 import com.ytmkmp.player.QueueTrack
+import com.ytmkmp.player.RepeatMode
 import com.ytmkmp.shuffle.ShuffleEngine
 import com.ytmkmp.shuffle.ShufflePlanResult
 import com.ytmkmp.shuffle.ShuffleRuleConfig
@@ -50,6 +52,7 @@ class PlaylistRepository(
     private val client: InnerTubeClient = InnerTubeClient(),
 ) {
     private val q = db.ytmDatabaseQueries
+    val historyRepository: HistoryRepository = HistoryRepository(db, client)
 
     suspend fun getAllPlaylistsWithStats(): List<PlaylistStats> = withContext(Dispatchers.Default) {
         val resumeMap = q.selectAllPlaylistResumes().executeAsList().associateBy { it.playlistId }
@@ -490,81 +493,63 @@ class PlaylistRepository(
         fallbackDescription: String? = null,
     ): List<VideoChapter> = client.fetchChapters(session, videoId, fallbackDescription)
 
+    suspend fun syncYouTubeWatchHistory(
+        session: AuthSession,
+        maxPages: Int = 5,
+        syncNowMs: Long = currentUnixMillis(),
+    ): Int = historyRepository.syncYouTubeWatchHistory(session, maxPages, syncNowMs)
+
+    suspend fun mergeYouTubeHistoryItems(
+        items: List<YouTubeHistoryItem>,
+        syncNowMs: Long = currentUnixMillis(),
+    ): Int = historyRepository.mergeYouTubeHistoryItems(items, syncNowMs)
+
+    suspend fun recordYouTubeStartSecondsIfNewer(
+        videoId: String,
+        startPositionMs: Long,
+        durationMs: Long,
+    ) = historyRepository.recordYouTubeStartSecondsIfNewer(videoId, startPositionMs, durationMs)
+
     fun upsertPlaybackProgressSync(
         videoId: String,
         positionMs: Long,
         durationMs: Long,
-    ) {
-        if (videoId.isBlank()) return
-        q.upsertProgress(
-            videoId = videoId,
-            positionMs = positionMs.coerceAtLeast(0L),
-            durationMs = durationMs.coerceAtLeast(0L),
-            updatedAt = currentUnixMillis(),
-        )
-    }
+        updatedAtMs: Long = currentUnixMillis(),
+    ) = historyRepository.upsertPlaybackProgressSync(videoId, positionMs, durationMs, updatedAtMs)
 
     suspend fun upsertPlaybackProgress(
         videoId: String,
         positionMs: Long,
         durationMs: Long,
-    ) = withContext(Dispatchers.Default) {
-        upsertPlaybackProgressSync(videoId, positionMs, durationMs)
-    }
+        updatedAtMs: Long = currentUnixMillis(),
+    ) = historyRepository.upsertPlaybackProgress(videoId, positionMs, durationMs, updatedAtMs)
 
-    suspend fun getPlaybackProgress(videoId: String): PlaybackProgress? = withContext(Dispatchers.Default) {
-        q.getProgressByVideoId(videoId).executeAsOneOrNull()
-    }
+    suspend fun getPlaybackProgress(videoId: String): PlaybackProgress? =
+        historyRepository.getPlaybackProgress(videoId)
 
-    suspend fun getAllPlaybackProgressMap(): Map<String, PlaybackProgress> = withContext(Dispatchers.Default) {
-        q.selectAllProgress().executeAsList().associateBy { it.videoId }
-    }
+    suspend fun getAllPlaybackProgressMap(): Map<String, PlaybackProgress> =
+        historyRepository.getAllPlaybackProgressMap()
 
     suspend fun recordPlaybackHistoryPlay(
         track: QueueTrack,
         positionMs: Long,
         durationMs: Long,
-    ) = withContext(Dispatchers.Default) {
-        if (track.videoId.isBlank()) return@withContext
-        val now = currentUnixMillis()
-        val safeDur = if (durationMs > 0L) durationMs else track.durationSeconds.coerceAtLeast(0) * 1000L
-        q.recordPlaybackHistoryPlay(
-            videoId = track.videoId,
-            title = track.title,
-            artist = track.artistName,
-            thumbnailUrl = track.resolvedThumbnailUrl,
-            durationMs = safeDur,
-            positionMs = positionMs.coerceAtLeast(0L),
-            lastPlayedAt = now,
-        )
-    }
+    ) = historyRepository.recordPlaybackHistoryPlay(track, positionMs, durationMs)
 
     fun updatePlaybackHistoryPositionSync(
         videoId: String,
         positionMs: Long,
         durationMs: Long,
-    ) {
-        if (videoId.isBlank()) return
-        val now = currentUnixMillis()
-        q.updatePlaybackHistoryPosition(
-            positionMs = positionMs.coerceAtLeast(0L),
-            durationMs = durationMs.coerceAtLeast(0L),
-            lastPlayedAt = now,
-            videoId = videoId,
-        )
-    }
+    ) = historyRepository.updatePlaybackHistoryPositionSync(videoId, positionMs, durationMs)
 
-    suspend fun getPlaybackHistory(limit: Long = 200): List<PlaybackHistory> = withContext(Dispatchers.Default) {
-        q.selectAllPlaybackHistory(limit).executeAsList()
-    }
+    suspend fun getPlaybackHistory(limit: Long = 300): List<PlaybackHistory> =
+        historyRepository.getPlaybackHistory(limit)
 
-    suspend fun deletePlaybackHistoryItem(videoId: String) = withContext(Dispatchers.Default) {
-        q.deletePlaybackHistoryItem(videoId)
-    }
+    suspend fun deletePlaybackHistoryItem(videoId: String) =
+        historyRepository.deletePlaybackHistoryItem(videoId)
 
-    suspend fun clearAllPlaybackHistory() = withContext(Dispatchers.Default) {
-        q.clearPlaybackHistory()
-    }
+    suspend fun clearAllPlaybackHistory() =
+        historyRepository.clearAllPlaybackHistory()
 
     fun saveAppPlaybackSessionSync(
         playlistId: String?,
@@ -577,6 +562,7 @@ class PlaylistRepository(
         cycleStartedAt: Long,
         playbackSpeed: Float,
         preGainVolume: Float,
+        repeatMode: RepeatMode = RepeatMode.OFF,
         queueJson: String,
     ) {
         q.upsertAppPlaybackSession(
@@ -590,6 +576,7 @@ class PlaylistRepository(
             cycleStartedAt = cycleStartedAt.coerceAtLeast(0L),
             playbackSpeed = playbackSpeed.coerceIn(0.5f, 2.0f).toDouble(),
             preGainVolume = preGainVolume.coerceIn(0.02f, 1.0f).toDouble(),
+            repeatMode = repeatMode.name,
             queueJson = queueJson,
             updatedAt = currentUnixMillis(),
         )
@@ -609,6 +596,13 @@ class PlaylistRepository(
     suspend fun savePreGainVolume(preGain: Float) = withContext(Dispatchers.Default) {
         q.updateAppPreGainVolume(
             preGainVolume = preGain.coerceIn(0.02f, 1.0f).toDouble(),
+            updatedAt = currentUnixMillis(),
+        )
+    }
+
+    suspend fun saveRepeatMode(repeatMode: RepeatMode) = withContext(Dispatchers.Default) {
+        q.updateAppRepeatMode(
+            repeatMode = repeatMode.name,
             updatedAt = currentUnixMillis(),
         )
     }

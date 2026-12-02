@@ -404,4 +404,154 @@ class FeatureParsersTest {
         assertEquals(1, fallbackScopes.size)
         assertEquals("fallback_action", fallbackScopes.first()["marker"]?.jsonPrimitive?.content)
     }
+
+    @Test
+    fun parsesYouTubeHistoryPageWithPercentDurationWatchedAndLockupFallback() {
+        val historyPayload = json.parseToJsonElement(
+            """
+            {
+              "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                  "tabs": [
+                    {
+                      "tabRenderer": {
+                        "content": {
+                          "sectionListRenderer": {
+                            "contents": [
+                              {
+                                "itemSectionRenderer": {
+                                  "contents": [
+                                    {
+                                      "videoRenderer": {
+                                        "videoId": "vid_hist_1",
+                                        "title": { "runs": [{ "text": "Truyện Đêm Khuya Tập 1" }] },
+                                        "ownerText": { "runs": [{ "text": "Kênh Truyện Hay" }] },
+                                        "lengthText": { "simpleText": "10:00" },
+                                        "thumbnail": { "thumbnails": [{ "url": "//i.ytimg.com/vi/vid_hist_1/hqdefault.jpg" }] },
+                                        "thumbnailOverlays": [
+                                          { "thumbnailOverlayResumePlaybackRenderer": { "percentDurationWatched": 64 } }
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "lockupViewModel": {
+                                        "contentId": "vid_hist_2",
+                                        "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                                        "metadata": {
+                                          "lockupMetadataViewModel": {
+                                            "title": { "content": "Podcast Sáng Chủ Nhật" },
+                                            "metadata": {
+                                              "contentMetadataViewModel": {
+                                                "metadataRows": [
+                                                  { "metadataParts": [{ "text": { "content": "Podcaster A" } }] }
+                                                ]
+                                              }
+                                            }
+                                          }
+                                        },
+                                        "contentImage": {
+                                          "thumbnailViewModel": {
+                                            "image": { "sources": [{ "url": "https://i.ytimg.com/vi/vid_hist_2/hqdefault.jpg" }] },
+                                            "overlays": [
+                                              {
+                                                "thumbnailOverlayBadgeViewModel": {
+                                                  "thumbnailBadges": [
+                                                    { "thumbnailBadgeViewModel": { "text": "4:00" } }
+                                                  ]
+                                                }
+                                              },
+                                              {
+                                                "thumbnailBottomOverlayViewModel": {
+                                                  "progressBar": {
+                                                    "thumbnailOverlayProgressBarViewModel": { "startPercent": 35 }
+                                                  }
+                                                }
+                                              }
+                                            ]
+                                          }
+                                        }
+                                      }
+                                    },
+                                    {
+                                      "continuationItemRenderer": {
+                                        "continuationEndpoint": {
+                                          "continuationCommand": { "token": "FEHISTORY_CONT_2" }
+                                        }
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        val page = InnerTubeClient.parseYouTubeHistoryPage(historyPayload)
+        assertEquals("FEHISTORY_CONT_2", page.nextContinuation)
+        assertEquals(2, page.items.size)
+
+        val first = page.items[0]
+        assertEquals("vid_hist_1", first.videoId)
+        assertEquals("Truyện Đêm Khuya Tập 1", first.title)
+        assertEquals(600_000L, first.durationMs)
+        assertEquals(64, first.percentDurationWatched)
+        assertEquals(384_000L, first.watchedPositionMs)
+
+        val second = page.items[1]
+        assertEquals("vid_hist_2", second.videoId)
+        assertEquals("Podcast Sáng Chủ Nhật", second.title)
+        assertEquals(240_000L, second.durationMs)
+        assertEquals(35, second.percentDurationWatched)
+        assertEquals(84_000L, second.watchedPositionMs)
+    }
+
+    @Test
+    fun extractsPlaybackStartSecondsFromPlayerConfig() {
+        val numericStart = json.parseToJsonElement(
+            """
+            {
+              "playerConfig": {
+                "playbackStartConfig": {
+                  "startSeconds": 142.5
+                }
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+        assertEquals(142_500L, InnerTubeClient.extractPlaybackStartMs(numericStart))
+
+        val stringStart = json.parseToJsonElement(
+            """
+            {
+              "playerConfig": {
+                "playbackStartConfig": {
+                  "startSeconds": "95"
+                }
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+        assertEquals(95_000L, InnerTubeClient.extractPlaybackStartMs(stringStart))
+
+        val zeroStart = json.parseToJsonElement(
+            """
+            {
+              "playerConfig": {
+                "playbackStartConfig": {
+                  "startSeconds": 0
+                }
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+        assertEquals(0L, InnerTubeClient.extractPlaybackStartMs(zeroStart))
+    }
 }

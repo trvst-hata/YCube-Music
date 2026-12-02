@@ -302,13 +302,21 @@ fun HomeScreen(
                             maxLines = 4,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            text = "${item.artist} · ${item.playCount} lượt",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "${item.artist} · ${item.playCount} lượt",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (item.isWatchedOnYouTube != 0L) {
+                                YouTubeWatchedBadge(percentWatched = item.youtubePercentWatched.toInt())
+                            }
+                        }
                     }
                     IconButton(onClick = { onPlayHistoryItem(item) }) {
                         Icon(Icons.Default.PlayArrow, contentDescription = "Phát lại")

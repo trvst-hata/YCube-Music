@@ -70,6 +70,7 @@ import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.api.SearchFilter
 import com.ytmkmp.api.SearchResponse
 import com.ytmkmp.data.PlaylistStats
+import com.ytmkmp.db.PlaybackProgress
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -78,6 +79,7 @@ fun SearchScreen(
     browseDetailTitle: String?,
     browseDetailTracks: List<RemoteTrack>,
     playlists: List<PlaylistStats>,
+    trackProgressMap: Map<String, PlaybackProgress> = emptyMap(),
     selectedTracks: Map<String, RemoteTrack>,
     recentQueries: List<String>,
     suggestions: List<String>,
@@ -333,6 +335,7 @@ fun SearchScreen(
                 TrackSearchResultList(
                     tracks = browseDetailTracks,
                     playlists = playlists,
+                    trackProgressMap = trackProgressMap,
                     selectedVideoIds = selectedTracks.keys,
                     onToggleSelect = onToggleSelectTrack,
                     onPlay = onPlayRemoteTrack,
@@ -415,6 +418,7 @@ fun SearchScreen(
                     items(response.tracks, key = { "tr_${it.videoId}" }, contentType = { "search_track_row" }) { track ->
                         TrackSearchRow(
                             track = track,
+                            progress = trackProgressMap[track.videoId],
                             playlists = playlists,
                             isChecked = track.videoId in selectedTracks.keys,
                             onToggleSelect = { onToggleSelectTrack(track) },
@@ -562,6 +566,7 @@ private fun PlaylistSearchCard(
 private fun TrackSearchResultList(
     tracks: List<RemoteTrack>,
     playlists: List<PlaylistStats>,
+    trackProgressMap: Map<String, PlaybackProgress>,
     selectedVideoIds: Set<String>,
     onToggleSelect: (RemoteTrack) -> Unit,
     onPlay: (RemoteTrack) -> Unit,
@@ -576,6 +581,7 @@ private fun TrackSearchResultList(
         items(tracks, key = { it.videoId }, contentType = { "browse_track_row" }) { track ->
             TrackSearchRow(
                 track = track,
+                progress = trackProgressMap[track.videoId],
                 playlists = playlists,
                 isChecked = track.videoId in selectedVideoIds,
                 onToggleSelect = { onToggleSelect(track) },
@@ -588,9 +594,11 @@ private fun TrackSearchResultList(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TrackSearchRow(
     track: RemoteTrack,
+    progress: PlaybackProgress?,
     playlists: List<PlaylistStats>,
     isChecked: Boolean,
     onToggleSelect: () -> Unit,
@@ -599,6 +607,14 @@ private fun TrackSearchRow(
     onAddToPlaylist: (String) -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val effDurMs = progress?.durationMs?.takeIf { it > 0L } ?: (track.durationSeconds.coerceAtLeast(0) * 1000L)
+    val watchedRatio = when {
+        progress != null && effDurMs > 0L && progress.positionMs > 0L ->
+            (progress.positionMs.toFloat() / effDurMs.toFloat()).coerceIn(0f, 1f)
+        progress != null && progress.youtubePercentWatched > 0L ->
+            (progress.youtubePercentWatched.toFloat() / 100f).coerceIn(0f, 1f)
+        else -> 0f
+    }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -637,13 +653,35 @@ private fun TrackSearchRow(
             } else {
                 track.artistName
             }
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (progress != null && progress.isWatchedOnYouTube != 0L) {
+                    YouTubeWatchedBadge(percentWatched = progress.youtubePercentWatched.toInt())
+                } else if (progress != null && progress.positionMs > 5_000L) {
+                    Text(
+                        text = "Đã nghe ${formatMmSs((progress.positionMs / 1000L).toInt())}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            if (watchedRatio > 0f) {
+                Spacer(modifier = Modifier.height(3.dp))
+                LinearProgressIndicator(
+                    progress = { watchedRatio },
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                )
+            }
         }
         IconButton(
             onClick = onEnqueue,

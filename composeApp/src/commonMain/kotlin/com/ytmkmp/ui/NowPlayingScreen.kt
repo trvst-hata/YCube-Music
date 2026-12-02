@@ -40,6 +40,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Forward30
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lyrics
@@ -50,6 +52,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
@@ -123,6 +126,7 @@ fun NowPlayingScreen(
     onNext: () -> Unit,
     onSeekSeconds: (Int) -> Unit,
     onSeekMs: (Long) -> Unit,
+    onSeekByMs: (Long) -> Unit,
     onVolumeChange: (Float) -> Unit,
     onPreGainChange: (Float) -> Unit,
     onPlaybackSpeedChange: (Float) -> Unit,
@@ -279,6 +283,7 @@ fun NowPlayingScreen(
                         onPrevious = onPrevious,
                         onNext = onNext,
                         onSeekSeconds = onSeekSeconds,
+                        onSeekByMs = onSeekByMs,
                         onVolumeChange = onVolumeChange,
                         onPreGainChange = onPreGainChange,
                         onPlaybackSpeedChange = onPlaybackSpeedChange,
@@ -367,6 +372,7 @@ fun NowPlayingScreen(
                             onPrevious = onPrevious,
                             onNext = onNext,
                             onSeekSeconds = onSeekSeconds,
+                            onSeekByMs = onSeekByMs,
                             onVolumeChange = onVolumeChange,
                             onPreGainChange = onPreGainChange,
                             onPlaybackSpeedChange = onPlaybackSpeedChange,
@@ -438,6 +444,7 @@ private fun PlayerControlsPanel(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onSeekSeconds: (Int) -> Unit,
+    onSeekByMs: (Long) -> Unit,
     onVolumeChange: (Float) -> Unit,
     onPreGainChange: (Float) -> Unit,
     onPlaybackSpeedChange: (Float) -> Unit,
@@ -523,7 +530,51 @@ private fun PlayerControlsPanel(
             )
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        // Quick Seek Controls (-10s / +10s / +30s) & Repeat Mode Chip
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+        ) {
+            OutlinedButton(
+                onClick = { onSeekByMs(-10_000L) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Icon(Icons.Default.Replay10, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("-10s", fontFamily = FontFamily.Monospace)
+            }
+            OutlinedButton(
+                onClick = { onSeekByMs(10_000L) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Icon(Icons.Default.Forward10, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("+10s", fontFamily = FontFamily.Monospace)
+            }
+            OutlinedButton(
+                onClick = { onSeekByMs(30_000L) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Icon(Icons.Default.Forward30, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("+30s", fontFamily = FontFamily.Monospace)
+            }
+            FilterChip(
+                selected = state.repeatMode != RepeatMode.OFF,
+                onClick = onCycleRepeat,
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (state.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                },
+                label = { Text(state.repeatMode.shortLabel, maxLines = 1) },
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         // Main Playback Controls
         Row(

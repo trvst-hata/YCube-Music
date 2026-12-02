@@ -581,6 +581,7 @@ class InnerTubeClient(
                 if (!isStreamPlayable(resolvedUrl, attempt.userAgent, attempt.session)) {
                     continue
                 }
+                val startPositionMs = extractPlaybackStartMs(root)
                 resolvedCandidate = PlaybackInfo(
                     videoId = videoId,
                     title = title,
@@ -595,11 +596,22 @@ class InnerTubeClient(
                     chapters = descChapters,
                     streamUserAgent = attempt.userAgent,
                     requiresAuthHeaders = attempt.session != null,
+                    resumePositionMs = startPositionMs,
                 )
                 break
             }
 
             if (resolvedCandidate != null) {
+                if (resolvedCandidate.resumePositionMs <= 0L &&
+                    attempt.session == null &&
+                    session != null &&
+                    session.buildAuthorizationHeader() != null
+                ) {
+                    val authResumeMs = fetchAuthenticatedStartPositionMs(session, videoId, visitorData)
+                    if (authResumeMs > 0L) {
+                        return resolvedCandidate.copy(resumePositionMs = authResumeMs)
+                    }
+                }
                 return resolvedCandidate
             }
             lastInfo = PlaybackInfo(
@@ -621,6 +633,133 @@ class InnerTubeClient(
             streamUrl = null,
             durationSeconds = 0,
         )
+    }
+
+    private suspend fun fetchAuthenticatedStartPositionMs(
+        session: AuthSession,
+        videoId: String,
+        visitorData: String?,
+    ): Long {
+        val reqBody = buildJsonObject {
+            put("videoId", videoId)
+            put("contentCheckOk", true)
+            put("racyCheckOk", true)
+        }
+        val webRoot = runCatching {
+            postEndpointOptionalAuth(
+                session = session,
+                endpoint = "player",
+                body = reqBody,
+                context = InnerTubeJson.buildWebContext(visitorData = visitorData),
+                userAgent = DEFAULT_USER_AGENT,
+                baseApi = WWW_BASE_API,
+                visitorData = visitorData,
+                attachOriginHeader = true,
+            )
+        }.getOrNull()
+        val webPos = webRoot?.let(::extractPlaybackStartMs) ?: 0L
+        if (webPos > 0L) return webPos
+
+        val ytmRoot = runCatching {
+            postEndpointOptionalAuth(
+                session = session,
+                endpoint = "player",
+                body = reqBody,
+                context = InnerTubeJson.buildContext(visitorData = visitorData),
+                userAgent = DEFAULT_USER_AGENT,
+                baseApi = BASE_API,
+                visitorData = visitorData,
+                attachOriginHeader = true,
+            )
+        }.getOrNull()
+        return ytmRoot?.let(::extractPlaybackStartMs) ?: 0L
+    }
+
+    /**
+     * Fetches the authenticated user's watch history via `youtubei/v1/browse` (`browseId = "FEhistory"`),
+     * traversing continuation tokens and falling back to YT Music history if needed.
+     */
+    suspend fun fetchYouTubeWatchHistory(
+        session: AuthSession,
+        maxPages: Int = 5,
+    ): List<YouTubeHistoryItem> {
+        if (session.buildAuthorizationHeader() == null) {
+            throw InnerTubeException("Chưa có SAPISID cookie hợp lệ để đồng bộ Lịch sử YouTube.")
+        }
+        val merged = linkedMapOf<String, YouTubeHistoryItem>()
+
+        suspend fun collectFromEndpoint(
+            browseId: String,
+            baseApi: String,
+            contextBuilder: () -> JsonObject,
+        ) {
+            val seenTokens = mutableSetOf<String>()
+            var continuation: ContinuationRef? = null
+            var page = 0
+            do {
+                val body = if (continuation == null) {
+                    buildJsonObject { put("browseId", browseId) }
+                } else {
+                    buildJsonObject {}
+                }
+                val root = postEndpointOptionalAuth(
+                    session = session,
+                    endpoint = "browse",
+                    body = body,
+                    continuation = continuation,
+                    context = contextBuilder(),
+                    userAgent = DEFAULT_USER_AGENT,
+                    baseApi = baseApi,
+                    attachOriginHeader = true,
+                )
+                val parsedPage = parseYouTubeHistoryPage(root)
+                for (item in parsedPage.items) {
+                    val prev = merged[item.videoId]
+                    if (prev == null || item.percentDurationWatched > prev.percentDurationWatched) {
+                        merged[item.videoId] = if (prev != null && item.durationMs <= 0L) {
+                            item.copy(
+                                duration = prev.duration,
+                                durationSeconds = prev.durationSeconds,
+                                durationMs = prev.durationMs,
+                                watchedPositionMs = computeWatchedPositionMs(item.percentDurationWatched, prev.durationMs),
+                            )
+                        } else {
+                            item
+                        }
+                    }
+                }
+                val nextToken = parsedPage.nextContinuation
+                continuation = if (!nextToken.isNullOrBlank() && seenTokens.add(nextToken)) {
+                    ContinuationRef(token = nextToken, isCommand = true)
+                } else {
+                    null
+                }
+                page++
+            } while (continuation != null && page < maxPages)
+        }
+
+        var primaryError: Throwable? = null
+        runCatching {
+            collectFromEndpoint("FEhistory", WWW_BASE_API) { InnerTubeJson.buildWebContext() }
+        }.onFailure { primaryError = it }
+
+        if (merged.isEmpty()) {
+            runCatching {
+                collectFromEndpoint("FEhistory", BASE_API) { InnerTubeJson.buildContext() }
+            }
+        }
+        if (merged.isEmpty()) {
+            runCatching {
+                collectFromEndpoint("FEmusic_history", BASE_API) { InnerTubeJson.buildContext() }
+            }.onFailure { err ->
+                if (primaryError == null) primaryError = err
+            }
+        }
+
+        if (merged.isEmpty() && primaryError != null) {
+            throw primaryError!!
+        }
+        return merged.values.toList()
     }
 
     suspend fun fetchChapters(
@@ -1005,61 +1144,61 @@ class InnerTubeClient(
         )
     }
 
-    private fun parseListItemTrack(obj: JsonObject): RemoteTrack? {
-        val playlistItemData = obj["playlistItemData"].objOrNull()
-        val videoId = playlistItemData?.get("videoId").strOrNull()
-            ?: obj.findAllByKey("watchEndpoint").firstOrNull()
-                ?.objOrNull()?.get("videoId").strOrNull()
-            ?: return null
-
-        val setVideoId = playlistItemData?.get("playlistSetVideoId").strOrNull()
-            ?: obj["menu"].objOrNull()?.findAllByKey("setVideoId")?.firstOrNull().strOrNull()
-        val flexCols = obj["flexColumns"].arrOrNull().orEmpty()
-        val title = flexCols.getOrNull(0)?.objOrNull()
-            ?.get("musicResponsiveListItemFlexColumnRenderer").objOrNull()
-            ?.get("text").objOrNull()?.extractRunsText() ?: "Unknown Track"
-
-        val artistRuns = flexCols.getOrNull(1)?.objOrNull()
-            ?.get("musicResponsiveListItemFlexColumnRenderer").objOrNull()
-            ?.get("text").objOrNull()?.get("runs")?.jsonArray
-        val artistNames = artistRuns?.mapNotNull { run ->
-            val r = run.objOrNull() ?: return@mapNotNull null
-            val text = r["text"].strOrNull()?.trim() ?: return@mapNotNull null
-            if (text == "•" || text == "&" || text == ",") return@mapNotNull null
-            if (r.containsKey("navigationEndpoint")) text else null
-        }.orEmpty()
-        val artistName = artistNames.joinToString(", ").ifBlank {
-            artistRuns?.firstOrNull()?.objOrNull()?.get("text").strOrNull() ?: "Unknown Artist"
-        }
-
-        val fixedCols = obj["fixedColumns"].arrOrNull().orEmpty()
-        val duration = fixedCols.getOrNull(0)?.objOrNull()
-            ?.get("musicResponsiveListItemFixedColumnRenderer").objOrNull()
-            ?.get("text").objOrNull()?.extractRunsText()
-            ?: flexCols.getOrNull(1)?.objOrNull()
-                ?.findAllByKey("text")
-                ?.mapNotNull { it.strOrNull() }
-                ?.lastOrNull { it.contains(":") }
-            ?: "--:--"
-
-        val rawThumb = obj["thumbnail"].objOrNull()
-            ?.findAllByKey("url")?.lastOrNull().strOrNull()
-        val thumb = rawThumb?.let { if (it.startsWith("//")) "https:$it" else it }
-
-        return RemoteTrack(
-            videoId = videoId,
-            setVideoId = setVideoId,
-            title = title,
-            artistName = artistName,
-            duration = duration,
-            durationSeconds = InnerTubeJson.parseDurationSeconds(duration),
-            thumbnailUrl = thumb,
-        )
-    }
-
     internal companion object {
         const val BASE_API = "https://music.youtube.com/youtubei/v1"
         const val WWW_BASE_API = "https://www.youtube.com/youtubei/v1"
+
+        private fun parseListItemTrack(obj: JsonObject): RemoteTrack? {
+            val playlistItemData = obj["playlistItemData"].objOrNull()
+            val videoId = playlistItemData?.get("videoId").strOrNull()
+                ?: obj.findAllByKey("watchEndpoint").firstOrNull()
+                    ?.objOrNull()?.get("videoId").strOrNull()
+                ?: return null
+
+            val setVideoId = playlistItemData?.get("playlistSetVideoId").strOrNull()
+                ?: obj["menu"].objOrNull()?.findAllByKey("setVideoId")?.firstOrNull().strOrNull()
+            val flexCols = obj["flexColumns"].arrOrNull().orEmpty()
+            val title = flexCols.getOrNull(0)?.objOrNull()
+                ?.get("musicResponsiveListItemFlexColumnRenderer").objOrNull()
+                ?.get("text").objOrNull()?.extractRunsText() ?: "Unknown Track"
+
+            val artistRuns = flexCols.getOrNull(1)?.objOrNull()
+                ?.get("musicResponsiveListItemFlexColumnRenderer").objOrNull()
+                ?.get("text").objOrNull()?.get("runs")?.jsonArray
+            val artistNames = artistRuns?.mapNotNull { run ->
+                val r = run.objOrNull() ?: return@mapNotNull null
+                val text = r["text"].strOrNull()?.trim() ?: return@mapNotNull null
+                if (text == "•" || text == "&" || text == ",") return@mapNotNull null
+                if (r.containsKey("navigationEndpoint")) text else null
+            }.orEmpty()
+            val artistName = artistNames.joinToString(", ").ifBlank {
+                artistRuns?.firstOrNull()?.objOrNull()?.get("text").strOrNull() ?: "Unknown Artist"
+            }
+
+            val fixedCols = obj["fixedColumns"].arrOrNull().orEmpty()
+            val duration = fixedCols.getOrNull(0)?.objOrNull()
+                ?.get("musicResponsiveListItemFixedColumnRenderer").objOrNull()
+                ?.get("text").objOrNull()?.extractRunsText()
+                ?: flexCols.getOrNull(1)?.objOrNull()
+                    ?.findAllByKey("text")
+                    ?.mapNotNull { it.strOrNull() }
+                    ?.lastOrNull { it.contains(":") }
+                ?: "--:--"
+
+            val rawThumb = obj["thumbnail"].objOrNull()
+                ?.findAllByKey("url")?.lastOrNull().strOrNull()
+            val thumb = rawThumb?.let { if (it.startsWith("//")) "https:$it" else it }
+
+            return RemoteTrack(
+                videoId = videoId,
+                setVideoId = setVideoId,
+                title = title,
+                artistName = artistName,
+                duration = duration,
+                durationSeconds = InnerTubeJson.parseDurationSeconds(duration),
+                thumbnailUrl = thumb,
+            )
+        }
         const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val ANDROID_MUSIC_USER_AGENT =
@@ -1521,6 +1660,140 @@ class InnerTubeClient(
                 return ContinuationRef(token = cmdToken, isCommand = true)
             }
             return null
+        }
+
+        internal fun computeWatchedPositionMs(percentDurationWatched: Int?, durationMs: Long): Long {
+            val pct = percentDurationWatched?.coerceIn(0, 100) ?: return 0L
+            if (pct <= 0 || durationMs <= 0L) return 0L
+            return ((pct / 100.0) * durationMs).toLong().coerceIn(0L, durationMs)
+        }
+
+        internal fun extractPlaybackStartMs(root: JsonObject): Long {
+            val startConfig = root["playerConfig"].objOrNull()?.get("playbackStartConfig").objOrNull()
+                ?: root.findAllByKey("playbackStartConfig").firstOrNull()?.objOrNull()
+                ?: return 0L
+            val sec = startConfig["startSeconds"]?.strOrNull()?.trim()?.toDoubleOrNull() ?: return 0L
+            if (sec <= 0.0) return 0L
+            return (sec * 1000.0).toLong().coerceAtLeast(0L)
+        }
+
+        internal fun extractPercentDurationWatched(obj: JsonObject): Int {
+            val legacy = obj.findAllByKey("thumbnailOverlayResumePlaybackRenderer")
+                .firstNotNullOfOrNull { el ->
+                    el.objOrNull()?.get("percentDurationWatched")?.strOrNull()?.trim()?.toDoubleOrNull()
+                }
+            if (legacy != null) return legacy.toInt().coerceIn(0, 100)
+
+            val modern = obj.findAllByKey("thumbnailOverlayProgressBarViewModel")
+                .firstNotNullOfOrNull { el ->
+                    el.objOrNull()?.get("startPercent")?.strOrNull()?.trim()?.toDoubleOrNull()
+                }
+            return modern?.toInt()?.coerceIn(0, 100) ?: 0
+        }
+
+        internal fun parseYouTubeHistoryVideoRenderer(obj: JsonObject): YouTubeHistoryItem? {
+            val base = parseWwwVideoRenderer(obj) ?: return null
+            val durMs = base.durationSeconds.coerceAtLeast(0) * 1000L
+            val pct = extractPercentDurationWatched(obj)
+            val watchedMs = computeWatchedPositionMs(pct, durMs)
+            return YouTubeHistoryItem(
+                videoId = base.videoId,
+                title = base.title,
+                artistName = base.artistName,
+                duration = base.duration,
+                durationSeconds = base.durationSeconds,
+                durationMs = durMs,
+                thumbnailUrl = base.thumbnailUrl,
+                percentDurationWatched = pct,
+                watchedPositionMs = watchedMs,
+            )
+        }
+
+        internal fun parseYouTubeHistoryLockup(obj: JsonObject): YouTubeHistoryItem? {
+            val contentType = obj["contentType"].strOrNull().orEmpty()
+            if (contentType.contains("PLAYLIST", ignoreCase = true) ||
+                contentType.contains("CHANNEL", ignoreCase = true)
+            ) {
+                return null
+            }
+            val videoId = obj["contentId"].strOrNull()?.takeIf { it.isNotBlank() } ?: return null
+            val lockupMeta = obj["metadata"].objOrNull()?.get("lockupMetadataViewModel")?.objOrNull() ?: return null
+            val title = lockupMeta["title"].objOrNull()?.get("content").strOrNull() ?: return null
+            val channel = lockupMeta["metadata"].objOrNull()
+                ?.get("contentMetadataViewModel").objOrNull()
+                ?.get("metadataRows").arrOrNull()
+                ?.firstOrNull()?.objOrNull()
+                ?.get("metadataParts").arrOrNull()
+                ?.firstOrNull()?.objOrNull()
+                ?.get("text").objOrNull()?.get("content").strOrNull()
+                ?: "YouTube"
+            val durationText = obj.findAllByKey("thumbnailOverlayBadgeViewModel")
+                .flatMap { it.objOrNull()?.get("thumbnailBadges").arrOrNull().orEmpty() }
+                .firstNotNullOfOrNull { badge ->
+                    val txt = badge.objOrNull()?.get("thumbnailBadgeViewModel")?.objOrNull()?.get("text").strOrNull()
+                    txt?.takeIf { it.contains(":") }
+                } ?: "--:--"
+            val durSec = InnerTubeJson.parseDurationSeconds(durationText)
+            val durMs = durSec.coerceAtLeast(0) * 1000L
+            val pct = extractPercentDurationWatched(obj)
+            val thumb = obj["contentImage"].objOrNull()
+                ?.findAllByKey("url")?.lastOrNull().strOrNull()
+                ?.let { if (it.startsWith("//")) "https:$it" else it }
+            return YouTubeHistoryItem(
+                videoId = videoId,
+                title = title,
+                artistName = channel,
+                duration = durationText,
+                durationSeconds = durSec,
+                durationMs = durMs,
+                thumbnailUrl = thumb,
+                percentDurationWatched = pct,
+                watchedPositionMs = computeWatchedPositionMs(pct, durMs),
+            )
+        }
+
+        internal fun parseYouTubeHistoryPage(root: JsonObject): YouTubeHistoryPage {
+            val byId = linkedMapOf<String, YouTubeHistoryItem>()
+
+            fun recordItem(item: YouTubeHistoryItem) {
+                val prev = byId[item.videoId]
+                if (prev == null || item.percentDurationWatched > prev.percentDurationWatched) {
+                    byId[item.videoId] = item
+                }
+            }
+
+            val videoKeys = listOf("videoRenderer", "compactVideoRenderer", "gridVideoRenderer", "playlistVideoRenderer")
+            for (key in videoKeys) {
+                for (el in root.findAllByKey(key)) {
+                    el.objOrNull()?.let(::parseYouTubeHistoryVideoRenderer)?.let(::recordItem)
+                }
+            }
+            for (el in root.findAllByKey("lockupViewModel")) {
+                el.objOrNull()?.let(::parseYouTubeHistoryLockup)?.let(::recordItem)
+            }
+            for (el in root.findAllByKey("musicResponsiveListItemRenderer")) {
+                val obj = el.objOrNull() ?: continue
+                val base = parseListItemTrack(obj) ?: continue
+                val durMs = base.durationSeconds.coerceAtLeast(0) * 1000L
+                val pct = extractPercentDurationWatched(obj)
+                recordItem(
+                    YouTubeHistoryItem(
+                        videoId = base.videoId,
+                        title = base.title,
+                        artistName = base.artistName,
+                        duration = base.duration,
+                        durationSeconds = base.durationSeconds,
+                        durationMs = durMs,
+                        thumbnailUrl = base.thumbnailUrl,
+                        percentDurationWatched = pct,
+                        watchedPositionMs = computeWatchedPositionMs(pct, durMs),
+                    ),
+                )
+            }
+            return YouTubeHistoryPage(
+                items = byId.values.toList(),
+                nextContinuation = extractNextContinuation(root)?.token,
+            )
         }
     }
 }

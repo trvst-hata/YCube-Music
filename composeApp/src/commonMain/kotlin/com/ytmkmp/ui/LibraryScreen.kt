@@ -737,10 +737,13 @@ private fun TrackListPane(
                         val isSelected = track.id in selectedTrackIds
                         val isResumeTarget = activeStats?.playlist?.lastTrackId == track.videoId
                         val progress = trackProgressMap[track.videoId]
-                        val progressRatio = if (progress != null && progress.durationMs > 0L) {
-                            (progress.positionMs.toFloat() / progress.durationMs.toFloat()).coerceIn(0f, 1f)
-                        } else {
-                            0f
+                        val watchedOnYt = progress != null && progress.isWatchedOnYouTube != 0L
+                        val progressRatio = when {
+                            progress != null && progress.durationMs > 0L && progress.positionMs > 0L ->
+                                (progress.positionMs.toFloat() / progress.durationMs.toFloat()).coerceIn(0f, 1f)
+                            progress != null && progress.youtubePercentWatched > 0L ->
+                                (progress.youtubePercentWatched.toFloat() / 100f).coerceIn(0f, 1f)
+                            else -> 0f
                         }
                         val hasResumeProgress = progress != null && progress.positionMs > 5_000L
 
@@ -806,8 +809,11 @@ private fun TrackListPane(
                                             color = MaterialTheme.colorScheme.primary,
                                         )
                                     }
+                                    if (watchedOnYt) {
+                                        YouTubeWatchedBadge(percentWatched = progress!!.youtubePercentWatched.toInt())
+                                    }
                                 }
-                                if (hasResumeProgress && progressRatio > 0f) {
+                                if ((hasResumeProgress || watchedOnYt) && progressRatio > 0f) {
                                     Spacer(modifier = Modifier.height(3.dp))
                                     LinearProgressIndicator(
                                         progress = { progressRatio },
