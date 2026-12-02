@@ -19,6 +19,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -61,8 +62,19 @@ class PlaybackService : MediaSessionService() {
             .setUpstreamDataSourceFactory(upstreamFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                2_500,  // minBufferMs
+                15_000, // maxBufferMs
+                500,    // bufferForPlaybackMs (fast start)
+                1_000,  // bufferForPlaybackAfterRebufferMs
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
+            .setLoadControl(loadControl)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -142,6 +154,9 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        val posMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val durMs = exoPlayer?.duration?.takeIf { it > 0L } ?: 0L
+        runCatching { onSyncPersistState?.invoke(posMs, durMs) }
         val player = mediaSession?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
             stopSelf()
@@ -149,6 +164,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        val posMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val durMs = exoPlayer?.duration?.takeIf { it > 0L } ?: 0L
+        runCatching { onSyncPersistState?.invoke(posMs, durMs) }
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -179,6 +197,9 @@ class PlaybackService : MediaSessionService() {
 
         @Volatile
         var onSleepTimerExpired: (() -> Unit)? = null
+
+        @Volatile
+        var onSyncPersistState: ((positionMs: Long, durationMs: Long) -> Unit)? = null
 
         @Volatile
         var sleepAfterCurrentTrack: Boolean = false

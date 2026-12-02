@@ -43,7 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.data.PlaylistStats
-import com.ytmkmp.db.PlayHistoryEntity
+import com.ytmkmp.db.PlaybackHistory
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -52,16 +52,20 @@ fun HomeScreen(
     loadingHome: Boolean,
     playlists: List<PlaylistStats>,
     recommendations: List<RemoteTrack>,
-    recentHistory: List<PlayHistoryEntity>,
+    recentHistory: List<PlaybackHistory>,
     onResumePlaylist: (PlaylistStats) -> Unit,
     onPlayRemoteTrack: (RemoteTrack) -> Unit,
     onEnqueueRemoteTrack: (RemoteTrack) -> Unit,
-    onPlayHistoryItem: (PlayHistoryEntity) -> Unit,
+    onPlayHistoryItem: (PlaybackHistory) -> Unit,
     onRefreshRecommendations: () -> Unit,
     onOpenCreatePlaylist: () -> Unit,
     onOpenAuth: () -> Unit,
 ) {
-    val resumePlaylists = playlists.filter { !it.playlist.lastTrackId.isNullOrBlank() }
+    val resumePlaylists = playlists.filter { stats ->
+        val r = stats.resumeState
+        (r != null && r.positionMs > 5_000L && (r.durationMs <= 0L || r.positionMs < (r.durationMs * 0.95).toLong())) ||
+            !stats.playlist.lastTrackId.isNullOrBlank()
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -96,9 +100,9 @@ fun HomeScreen(
             }
         }
 
-        // Resume Points Section
+        // Per-Playlist Resume Points Section
         item {
-            Text("Tiếp tục nghe từ điểm dừng", style = MaterialTheme.typography.titleMedium)
+            Text("Tiếp tục nghe theo từng Playlist", style = MaterialTheme.typography.titleMedium)
             Spacer(modifier = Modifier.height(8.dp))
             if (resumePlaylists.isEmpty()) {
                 Surface(
@@ -109,7 +113,7 @@ fun HomeScreen(
                         .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small),
                 ) {
                     Text(
-                        text = "Chưa có điểm dừng nào được lưu. Trong khi nghe nhạc, bấm biểu tượng Lưu điểm dừng (@ mm:ss) để tiếp tục sau.",
+                        text = "Chưa có playlist nghe dở. Khi bạn nghe nhạc, tiến độ và Cycle từng playlist sẽ tự động lưu mỗi 3 giây.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(12.dp),
@@ -118,39 +122,72 @@ fun HomeScreen(
             } else {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(resumePlaylists, key = { it.playlist.id }, contentType = { "resume_card" }) { stats ->
+                        val r = stats.resumeState
+                        val posMmSs = if (r != null) {
+                            formatMmSs((r.positionMs / 1000L).toInt())
+                        } else {
+                            stats.playlist.lastTimestamp ?: "00:00"
+                        }
+                        val cycleNum = r?.currentCycle ?: stats.playlist.currentCycle
+                        val completed = r?.completedCycles ?: stats.playlist.completedCycles
+                        val progress = if (r != null && r.durationMs > 0L) {
+                            (r.positionMs.toFloat() / r.durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
                             shape = MaterialTheme.shapes.medium,
                             modifier = Modifier
-                                .width(260.dp)
+                                .width(275.dp)
                                 .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), MaterialTheme.shapes.medium)
                                 .clickable { onResumePlaylist(stats) },
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.padding(12.dp),
                             ) {
-                                Icon(
-                                    Icons.Default.Bookmark,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stats.playlist.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Bookmark,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
                                     )
-                                    Text(
-                                        text = "Tiếp tục @ ${stats.playlist.lastTimestamp ?: "00:00"}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.primary,
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stats.playlist.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        stats.resumeTrackTitle?.let { trackTitle ->
+                                            Text(
+                                                text = trackTitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Text(
+                                            text = "@ $posMmSs · Cycle #$cycleNum (đã qua $completed)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                    Icon(Icons.Default.PlayArrow, contentDescription = "Nghe tiếp")
+                                }
+                                if (progress > 0f) {
+                                    LinearProgressIndicator(
+                                        progress = { progress },
+                                        modifier = Modifier.fillMaxWidth().height(3.dp),
                                     )
                                 }
-                                Icon(Icons.Default.PlayArrow, contentDescription = "Phát tiếp")
                             }
                         }
                     }
@@ -243,7 +280,7 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text("Nghe gần đây (${recentHistory.size})", style = MaterialTheme.typography.titleMedium)
             }
-            items(recentHistory.take(10), key = { "hist_${it.id}" }, contentType = { "home_history" }) { item ->
+            items(recentHistory.take(10), key = { "hist_${it.videoId}" }, contentType = { "home_history" }) { item ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -252,6 +289,12 @@ fun HomeScreen(
                         .clickable { onPlayHistoryItem(item) }
                         .padding(vertical = 8.dp),
                 ) {
+                    RemoteThumbnail(
+                        url = item.thumbnailUrl,
+                        contentDescription = item.title,
+                        size = 40.dp,
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = item.title,
@@ -260,7 +303,7 @@ fun HomeScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = item.artistName,
+                            text = "${item.artist} · ${item.playCount} lượt",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,

@@ -7,6 +7,9 @@ import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.api.VideoChapter
 import com.ytmkmp.db.TrackEntity
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.Serializable
+
+val SUPPORTED_PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
 
 enum class RepeatMode(val label: String) {
     OFF("Không lặp"),
@@ -29,6 +32,7 @@ data class SleepTimerState(
     val isActive: Boolean get() = mode != SleepTimerMode.OFF
 }
 
+@Serializable
 @Immutable
 data class QueueTrack(
     val queueKey: String,
@@ -103,6 +107,10 @@ data class PlayerUiState(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val volume: Float = 0.85f,
+    val playbackSpeed: Float = 1.0f,
+    val activePlaylistId: String? = null,
+    val activeCycle: Int = 1,
+    val activeCompletedCycles: Int = 0,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val smartShuffleEnabled: Boolean = false,
     val videoMode: Boolean = false,
@@ -148,6 +156,8 @@ expect class PlatformAudioEngine {
     fun seekTo(seconds: Int)
     fun seekToMs(positionMs: Long)
     fun setVolume(volume: Float)
+    fun setPlaybackSpeed(speed: Float)
+    fun getCurrentPositionMs(): Long
     fun stop()
     fun scheduleSleepTimer(durationMs: Long)
     fun setSleepAfterCurrentTrack(enabled: Boolean)

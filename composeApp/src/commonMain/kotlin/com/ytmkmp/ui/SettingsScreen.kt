@@ -46,7 +46,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ytmkmp.auth.AuthSession
-import com.ytmkmp.db.PlayHistoryEntity
+import com.ytmkmp.db.PlaybackHistory
 import com.ytmkmp.player.SleepTimerMode
 import com.ytmkmp.player.SleepTimerState
 import com.ytmkmp.shuffle.ShuffleRuleConfig
@@ -57,7 +57,7 @@ import kotlinx.coroutines.flow.StateFlow
 fun SettingsScreen(
     session: AuthSession?,
     config: ShuffleRuleConfig,
-    recentHistory: List<PlayHistoryEntity>,
+    recentHistory: List<PlaybackHistory>,
     audioCacheBytes: Long,
     imageCacheCount: Int,
     sleepTimerFlow: StateFlow<SleepTimerState>,
@@ -253,7 +253,7 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(4.dp))
             Text("Lịch sử phát gần đây (${recentHistory.size})", style = MaterialTheme.typography.titleSmall)
         }
-        items(recentHistory, key = { it.id }, contentType = { "history_item" }) { item ->
+        items(recentHistory, key = { it.videoId }, contentType = { "history_item" }) { item ->
             Row(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -266,7 +266,7 @@ fun SettingsScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = item.artistName,
+                        text = "${item.artist} · ${item.playCount} lượt",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,

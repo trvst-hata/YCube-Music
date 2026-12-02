@@ -30,6 +30,54 @@ actual class DatabaseDriverFactory(private val context: Context) {
                     )
                     db.execSQL(
                         """
+                        CREATE TABLE IF NOT EXISTS PlaylistResumeState (
+                            playlistId TEXT NOT NULL PRIMARY KEY,
+                            videoId TEXT NOT NULL,
+                            trackIndex INTEGER NOT NULL DEFAULT 0,
+                            positionMs INTEGER NOT NULL,
+                            durationMs INTEGER NOT NULL,
+                            currentCycle INTEGER NOT NULL DEFAULT 1,
+                            completedCycles INTEGER NOT NULL DEFAULT 0,
+                            cycleStartedAt INTEGER NOT NULL DEFAULT 0,
+                            updatedAt INTEGER NOT NULL
+                        )
+                        """.trimIndent(),
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS PlaybackHistory (
+                            videoId TEXT NOT NULL PRIMARY KEY,
+                            title TEXT NOT NULL,
+                            artist TEXT NOT NULL,
+                            thumbnailUrl TEXT,
+                            durationMs INTEGER NOT NULL,
+                            positionMs INTEGER NOT NULL,
+                            playCount INTEGER NOT NULL DEFAULT 1,
+                            lastPlayedAt INTEGER NOT NULL
+                        )
+                        """.trimIndent(),
+                    )
+                    db.execSQL("CREATE INDEX IF NOT EXISTS idx_playback_history_last ON PlaybackHistory(lastPlayedAt DESC)")
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS AppPlaybackSession (
+                            id INTEGER NOT NULL PRIMARY KEY,
+                            playlistId TEXT,
+                            videoId TEXT NOT NULL,
+                            trackIndex INTEGER NOT NULL DEFAULT 0,
+                            positionMs INTEGER NOT NULL DEFAULT 0,
+                            durationMs INTEGER NOT NULL DEFAULT 0,
+                            currentCycle INTEGER NOT NULL DEFAULT 1,
+                            completedCycles INTEGER NOT NULL DEFAULT 0,
+                            cycleStartedAt INTEGER NOT NULL DEFAULT 0,
+                            playbackSpeed REAL NOT NULL DEFAULT 1.0,
+                            queueJson TEXT NOT NULL,
+                            updatedAt INTEGER NOT NULL DEFAULT 0
+                        )
+                        """.trimIndent(),
+                    )
+                    db.execSQL(
+                        """
                         CREATE TABLE IF NOT EXISTS SearchHistoryEntity (
                             query TEXT NOT NULL PRIMARY KEY,
                             searchedAt INTEGER NOT NULL DEFAULT 0
@@ -37,21 +85,27 @@ actual class DatabaseDriverFactory(private val context: Context) {
                         """.trimIndent(),
                     )
                     db.execSQL("CREATE INDEX IF NOT EXISTS idx_search_history_time ON SearchHistoryEntity(searchedAt DESC)")
-                    var hasIsEditable = false
-                    db.query("PRAGMA table_info(PlaylistEntity)").use { cursor ->
-                        val nameIdx = cursor.getColumnIndex("name")
-                        while (cursor.moveToNext()) {
-                            if (nameIdx >= 0 && cursor.getString(nameIdx) == "isEditable") {
-                                hasIsEditable = true
-                                break
-                            }
-                        }
-                    }
-                    if (!hasIsEditable) {
-                        db.execSQL("ALTER TABLE PlaylistEntity ADD COLUMN isEditable INTEGER NOT NULL DEFAULT 1")
-                    }
+                    ensurePlaylistColumn(db, "isEditable", "INTEGER NOT NULL DEFAULT 1")
+                    ensurePlaylistColumn(db, "completedCycles", "INTEGER NOT NULL DEFAULT 0")
+                    ensurePlaylistColumn(db, "cycleStartedAt", "INTEGER NOT NULL DEFAULT 0")
                 }
             },
         )
+    }
+
+    private fun ensurePlaylistColumn(db: SupportSQLiteDatabase, column: String, definition: String) {
+        var found = false
+        db.query("PRAGMA table_info(PlaylistEntity)").use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIdx >= 0 && cursor.getString(nameIdx) == column) {
+                    found = true
+                    break
+                }
+            }
+        }
+        if (!found) {
+            db.execSQL("ALTER TABLE PlaylistEntity ADD COLUMN $column $definition")
+        }
     }
 }

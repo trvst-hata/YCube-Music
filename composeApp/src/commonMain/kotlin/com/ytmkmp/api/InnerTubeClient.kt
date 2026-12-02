@@ -460,6 +460,29 @@ class InnerTubeClient(
                     ),
                 )
             } else {
+                // Prioritize clean direct audio clients (IOS / ANDROID_MUSIC) first, then ANDROID_VR / ANDROID, fallback WEB_REMIX
+                add(
+                    PlayerAttempt(
+                        baseApi = WWW_BASE_API,
+                        context = InnerTubeJson.buildIosContext(visitorData = visitorData),
+                        userAgent = IOS_USER_AGENT,
+                        session = null,
+                        visitorData = visitorData,
+                        attachOriginHeader = false,
+                    ),
+                )
+                if (session != null && session.buildAuthorizationHeader() != null) {
+                    add(
+                        PlayerAttempt(
+                            baseApi = BASE_API,
+                            context = InnerTubeJson.buildAndroidMusicContext(visitorData = visitorData),
+                            userAgent = ANDROID_MUSIC_USER_AGENT,
+                            session = session,
+                            visitorData = visitorData,
+                            attachOriginHeader = true,
+                        ),
+                    )
+                }
                 add(
                     PlayerAttempt(
                         baseApi = WWW_BASE_API,
@@ -480,30 +503,8 @@ class InnerTubeClient(
                         attachOriginHeader = false,
                     ),
                 )
-                add(
-                    PlayerAttempt(
-                        baseApi = WWW_BASE_API,
-                        context = InnerTubeJson.buildIosContext(visitorData = visitorData),
-                        userAgent = IOS_USER_AGENT,
-                        session = null,
-                        visitorData = visitorData,
-                        attachOriginHeader = false,
-                    ),
-                )
             }
             if (session != null && session.buildAuthorizationHeader() != null) {
-                if (!videoMode) {
-                    add(
-                        PlayerAttempt(
-                            baseApi = BASE_API,
-                            context = InnerTubeJson.buildAndroidMusicContext(visitorData = visitorData),
-                            userAgent = ANDROID_MUSIC_USER_AGENT,
-                            session = session,
-                            visitorData = visitorData,
-                            attachOriginHeader = true,
-                        ),
-                    )
-                }
                 add(
                     PlayerAttempt(
                         baseApi = BASE_API,

@@ -53,6 +53,8 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -89,6 +91,7 @@ import com.ytmkmp.player.PlatformVideoSurface
 import com.ytmkmp.player.PlayerUiState
 import com.ytmkmp.player.QueueTrack
 import com.ytmkmp.player.RepeatMode
+import com.ytmkmp.player.SUPPORTED_PLAYBACK_SPEEDS
 import com.ytmkmp.player.SleepTimerMode
 import com.ytmkmp.player.SleepTimerState
 import kotlinx.coroutines.flow.StateFlow
@@ -114,12 +117,15 @@ fun NowPlayingScreen(
     onSeekSeconds: (Int) -> Unit,
     onSeekMs: (Long) -> Unit,
     onVolumeChange: (Float) -> Unit,
+    onPlaybackSpeedChange: (Float) -> Unit,
+    onAdvanceCycle: (String) -> Unit,
     onToggleSmartShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleVideoMode: () -> Unit,
     onToggleLike: () -> Unit,
     onSaveResumePoint: (QueueTrack, String) -> Unit,
     onOpenSleepTimer: () -> Unit,
+    onExtendSleepTimerFiveMin: () -> Unit,
     onCancelSleepTimer: () -> Unit,
     onSelectQueueIndex: (Int) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
@@ -266,10 +272,13 @@ fun NowPlayingScreen(
                         onNext = onNext,
                         onSeekSeconds = onSeekSeconds,
                         onVolumeChange = onVolumeChange,
+                        onPlaybackSpeedChange = onPlaybackSpeedChange,
+                        onAdvanceCycle = onAdvanceCycle,
                         onToggleSmartShuffle = onToggleSmartShuffle,
                         onCycleRepeat = onCycleRepeat,
                         onToggleLike = onToggleLike,
                         onOpenSleepTimer = onOpenSleepTimer,
+                        onExtendSleepTimerFiveMin = onExtendSleepTimerFiveMin,
                         onCancelSleepTimer = onCancelSleepTimer,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
@@ -350,10 +359,13 @@ fun NowPlayingScreen(
                             onNext = onNext,
                             onSeekSeconds = onSeekSeconds,
                             onVolumeChange = onVolumeChange,
+                            onPlaybackSpeedChange = onPlaybackSpeedChange,
+                            onAdvanceCycle = onAdvanceCycle,
                             onToggleSmartShuffle = onToggleSmartShuffle,
                             onCycleRepeat = onCycleRepeat,
                             onToggleLike = onToggleLike,
                             onOpenSleepTimer = onOpenSleepTimer,
+                            onExtendSleepTimerFiveMin = onExtendSleepTimerFiveMin,
                             onCancelSleepTimer = onCancelSleepTimer,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -416,10 +428,13 @@ private fun PlayerControlsPanel(
     onNext: () -> Unit,
     onSeekSeconds: (Int) -> Unit,
     onVolumeChange: (Float) -> Unit,
+    onPlaybackSpeedChange: (Float) -> Unit,
+    onAdvanceCycle: (String) -> Unit,
     onToggleSmartShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
     onOpenSleepTimer: () -> Unit,
+    onExtendSleepTimerFiveMin: () -> Unit,
     onCancelSleepTimer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -580,11 +595,76 @@ private fun PlayerControlsPanel(
             )
         }
 
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Playback Speed & Active Playlist Cycle Row
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        ) {
+            var showSpeedMenu by remember { mutableStateOf(false) }
+            Box {
+                OutlinedButton(
+                    onClick = { showSpeedMenu = true },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "${formatSpeed(state.playbackSpeed)}x",
+                        fontFamily = FontFamily.Monospace,
+                        color = if (state.playbackSpeed != 1.0f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                DropdownMenu(
+                    expanded = showSpeedMenu,
+                    onDismissRequest = { showSpeedMenu = false },
+                ) {
+                    SUPPORTED_PLAYBACK_SPEEDS.forEach { spd ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "${formatSpeed(spd)}x",
+                                    fontFamily = FontFamily.Monospace,
+                                    color = if (spd == state.playbackSpeed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                )
+                            },
+                            onClick = {
+                                showSpeedMenu = false
+                                onPlaybackSpeedChange(spd)
+                            },
+                        )
+                    }
+                }
+            }
+
+            val pid = state.activePlaylistId
+            if (!pid.isNullOrBlank()) {
+                Text(
+                    text = "Cycle #${state.activeCycle} (${state.activeCompletedCycles} vòng)",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(
+                    onClick = { onAdvanceCycle(pid) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text("Qua cycle mới", maxLines = 1)
+                }
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+        }
+
         Spacer(modifier = Modifier.height(10.dp))
 
         SleepTimerInlineRow(
             sleepTimerFlow = sleepTimerFlow,
             onOpenSleepTimer = onOpenSleepTimer,
+            onExtendSleepTimerFiveMin = onExtendSleepTimerFiveMin,
             onCancelSleepTimer = onCancelSleepTimer,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         )
@@ -595,6 +675,7 @@ private fun PlayerControlsPanel(
 private fun SleepTimerInlineRow(
     sleepTimerFlow: StateFlow<SleepTimerState>,
     onOpenSleepTimer: () -> Unit,
+    onExtendSleepTimerFiveMin: () -> Unit,
     onCancelSleepTimer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -637,6 +718,14 @@ private fun SleepTimerInlineRow(
                 modifier = Modifier.weight(1f),
             )
             if (timer.isActive) {
+                if (timer.mode == SleepTimerMode.DURATION) {
+                    TextButton(
+                        onClick = onExtendSleepTimerFiveMin,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) {
+                        Text("+5p", fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
                 TextButton(
                     onClick = onCancelSleepTimer,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -946,5 +1035,14 @@ private fun LyricsPanel(
                 }
             }
         }
+    }
+}
+
+private fun formatSpeed(speed: Float): String {
+    val rounded = ((speed * 100f).toInt() / 100f)
+    return if (rounded % 1.0f == 0f) {
+        "${rounded.toInt()}.0"
+    } else {
+        rounded.toString().trimEnd('0').trimEnd('.')
     }
 }

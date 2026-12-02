@@ -32,6 +32,64 @@ actual class DatabaseDriverFactory {
             driver.execute(
                 identifier = null,
                 sql = """
+                    CREATE TABLE IF NOT EXISTS PlaylistResumeState (
+                        playlistId TEXT NOT NULL PRIMARY KEY,
+                        videoId TEXT NOT NULL,
+                        trackIndex INTEGER NOT NULL DEFAULT 0,
+                        positionMs INTEGER NOT NULL,
+                        durationMs INTEGER NOT NULL,
+                        currentCycle INTEGER NOT NULL DEFAULT 1,
+                        completedCycles INTEGER NOT NULL DEFAULT 0,
+                        cycleStartedAt INTEGER NOT NULL DEFAULT 0,
+                        updatedAt INTEGER NOT NULL
+                    )
+                """.trimIndent(),
+                parameters = 0,
+            )
+            driver.execute(
+                identifier = null,
+                sql = """
+                    CREATE TABLE IF NOT EXISTS PlaybackHistory (
+                        videoId TEXT NOT NULL PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        artist TEXT NOT NULL,
+                        thumbnailUrl TEXT,
+                        durationMs INTEGER NOT NULL,
+                        positionMs INTEGER NOT NULL,
+                        playCount INTEGER NOT NULL DEFAULT 1,
+                        lastPlayedAt INTEGER NOT NULL
+                    )
+                """.trimIndent(),
+                parameters = 0,
+            )
+            driver.execute(
+                identifier = null,
+                sql = "CREATE INDEX IF NOT EXISTS idx_playback_history_last ON PlaybackHistory(lastPlayedAt DESC)",
+                parameters = 0,
+            )
+            driver.execute(
+                identifier = null,
+                sql = """
+                    CREATE TABLE IF NOT EXISTS AppPlaybackSession (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        playlistId TEXT,
+                        videoId TEXT NOT NULL,
+                        trackIndex INTEGER NOT NULL DEFAULT 0,
+                        positionMs INTEGER NOT NULL DEFAULT 0,
+                        durationMs INTEGER NOT NULL DEFAULT 0,
+                        currentCycle INTEGER NOT NULL DEFAULT 1,
+                        completedCycles INTEGER NOT NULL DEFAULT 0,
+                        cycleStartedAt INTEGER NOT NULL DEFAULT 0,
+                        playbackSpeed REAL NOT NULL DEFAULT 1.0,
+                        queueJson TEXT NOT NULL,
+                        updatedAt INTEGER NOT NULL DEFAULT 0
+                    )
+                """.trimIndent(),
+                parameters = 0,
+            )
+            driver.execute(
+                identifier = null,
+                sql = """
                     CREATE TABLE IF NOT EXISTS SearchHistoryEntity (
                         query TEXT NOT NULL PRIMARY KEY,
                         searchedAt INTEGER NOT NULL DEFAULT 0
@@ -44,28 +102,34 @@ actual class DatabaseDriverFactory {
                 sql = "CREATE INDEX IF NOT EXISTS idx_search_history_time ON SearchHistoryEntity(searchedAt DESC)",
                 parameters = 0,
             )
-            val hasIsEditable = driver.executeQuery(
-                identifier = null,
-                sql = "PRAGMA table_info(PlaylistEntity)",
-                mapper = { cursor ->
-                    var found = false
-                    while (cursor.next().value) {
-                        if (cursor.getString(1) == "isEditable") {
-                            found = true
-                        }
-                    }
-                    QueryResult.Value(found)
-                },
-                parameters = 0,
-            ).value
-            if (!hasIsEditable) {
-                driver.execute(
-                    identifier = null,
-                    sql = "ALTER TABLE PlaylistEntity ADD COLUMN isEditable INTEGER NOT NULL DEFAULT 1",
-                    parameters = 0,
-                )
-            }
+            ensurePlaylistColumn(driver, "isEditable", "INTEGER NOT NULL DEFAULT 1")
+            ensurePlaylistColumn(driver, "completedCycles", "INTEGER NOT NULL DEFAULT 0")
+            ensurePlaylistColumn(driver, "cycleStartedAt", "INTEGER NOT NULL DEFAULT 0")
         }
         return driver
+    }
+
+    private fun ensurePlaylistColumn(driver: SqlDriver, column: String, definition: String) {
+        val found = driver.executeQuery(
+            identifier = null,
+            sql = "PRAGMA table_info(PlaylistEntity)",
+            mapper = { cursor ->
+                var match = false
+                while (cursor.next().value) {
+                    if (cursor.getString(1) == column) {
+                        match = true
+                    }
+                }
+                QueryResult.Value(match)
+            },
+            parameters = 0,
+        ).value
+        if (!found) {
+            driver.execute(
+                identifier = null,
+                sql = "ALTER TABLE PlaylistEntity ADD COLUMN $column $definition",
+                parameters = 0,
+            )
+        }
     }
 }

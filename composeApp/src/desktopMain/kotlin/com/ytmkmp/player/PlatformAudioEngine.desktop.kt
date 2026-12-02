@@ -105,6 +105,8 @@ actual class PlatformAudioEngine {
     private var vlcPendingSeekMs: Long = 0L
     private var vlcTickerJob: Job? = null
     private val renderVideoFrames = AtomicBoolean(false)
+    @Volatile
+    private var currentPlaybackSpeed: Float = 1.0f
     private var frameBufferWidth = 0
     private var frameBufferHeight = 0
     private var framePixelBytes = ByteArray(0)
@@ -121,7 +123,12 @@ actual class PlatformAudioEngine {
             val found = NativeDiscovery().discover()
             if (!found) return@runCatching false
 
-            val factory = MediaPlayerFactory("--no-video-title-show", "--quiet")
+            val factory = MediaPlayerFactory(
+                "--no-video-title-show",
+                "--quiet",
+                "--network-caching=400",
+                "--http-reconnect",
+            )
             val player = factory.mediaPlayers().newEmbeddedMediaPlayer()
 
             val bufferCallback = object : BufferFormatCallback {
@@ -166,6 +173,7 @@ actual class PlatformAudioEngine {
                     _isBuffering.value = false
                     _isPlaying.value = true
                     mediaPlayer?.audio()?.setVolume((_volume.value * 100f).toInt().coerceIn(0, 100))
+                    mediaPlayer?.controls()?.setRate(currentPlaybackSpeed)
                     val seekTarget = vlcPendingSeekMs
                     if (seekTarget > 0L) {
                         vlcPendingSeekMs = 0L
@@ -287,9 +295,9 @@ actual class PlatformAudioEngine {
                 scope.launch(Dispatchers.IO) {
                     runCatching {
                         val opts = if (isVideo) {
-                            arrayOf(":network-caching=1200")
+                            arrayOf(":network-caching=400", ":http-reconnect")
                         } else {
-                            arrayOf(":no-video", ":network-caching=1000")
+                            arrayOf(":no-video", ":network-caching=400", ":http-reconnect")
                         }
                         mp.media().play(proxiedUrl, *opts)
                     }.onFailure { err ->
@@ -313,6 +321,7 @@ actual class PlatformAudioEngine {
                 val media = Media(proxiedUrl)
                 val player = MediaPlayer(media)
                 player.volume = _volume.value.toDouble()
+                player.rate = currentPlaybackSpeed.toDouble()
                 fxPlayer = player
 
                 media.setOnError {
@@ -426,6 +435,25 @@ actual class PlatformAudioEngine {
         if (fxReady) {
             Platform.runLater { runCatching { fxPlayer?.volume = clamped.toDouble() } }
         }
+    }
+
+    actual fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        currentPlaybackSpeed = clamped
+        vlcPlayer?.let { mp ->
+            scope.launch(Dispatchers.IO) {
+                runCatching { mp.controls().setRate(clamped) }
+            }
+        }
+        if (fxReady) {
+            Platform.runLater { runCatching { fxPlayer?.rate = clamped.toDouble() } }
+        }
+    }
+
+    actual fun getCurrentPositionMs(): Long {
+        val vlcPos = runCatching { vlcPlayer?.status()?.time() }.getOrNull()
+        if (vlcPos != null && vlcPos >= 0L) return vlcPos
+        return _positionMs.value
     }
 
     actual fun stop() {

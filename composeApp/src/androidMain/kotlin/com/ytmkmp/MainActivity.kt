@@ -13,6 +13,7 @@ import com.ytmkmp.auth.AuthStorage
 import com.ytmkmp.data.DatabaseDriverFactory
 import com.ytmkmp.player.PlatformAudioEngine
 import com.ytmkmp.player.PlaybackController
+import com.ytmkmp.player.PlaybackService
 
 class MainActivity : ComponentActivity() {
     private var controllerRef: PlaybackController? = null
@@ -38,7 +39,15 @@ class MainActivity : ComponentActivity() {
                 authStorage = authStorage,
                 driverFactory = driverFactory,
                 audioEngine = audioEngine,
-                onControllerReady = { controllerRef = it },
+                onControllerReady = { controller ->
+                    controllerRef = controller
+                    PlaybackService.onSyncPersistState = { posMs, durMs ->
+                        controller.flushSnapshotSync(
+                            overridePositionMs = posMs.takeIf { it > 0L },
+                            overrideDurationMs = durMs.takeIf { it > 0L },
+                        )
+                    }
+                },
             )
         }
     }
@@ -46,7 +55,15 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
+            controllerRef?.flushSnapshotSync()
             controllerRef?.ensureAudioOnlyOnBackground()
         }
+    }
+
+    override fun onDestroy() {
+        if (!isChangingConfigurations) {
+            controllerRef?.flushSnapshotSync()
+        }
+        super.onDestroy()
     }
 }

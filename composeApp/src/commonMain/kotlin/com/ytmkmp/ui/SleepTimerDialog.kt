@@ -128,6 +128,7 @@ fun SleepTimerDialog(
     sleepTimerFlow: StateFlow<SleepTimerState>,
     currentTrackTitle: String?,
     onStartMinutes: (Int) -> Unit,
+    onExtendFiveMinutes: () -> Unit,
     onStartEndOfTrack: () -> Unit,
     onCancel: () -> Unit,
     onDismiss: () -> Unit,
@@ -211,6 +212,19 @@ fun SleepTimerDialog(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+                            if (timer.mode == SleepTimerMode.DURATION) {
+                                Row(
+                                    horizontalArrangement = Arrangement.End,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = onExtendFiveMinutes,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    ) {
+                                        Text("+5 phút", fontFamily = FontFamily.Monospace)
+                                    }
+                                }
                             }
                         }
                     }

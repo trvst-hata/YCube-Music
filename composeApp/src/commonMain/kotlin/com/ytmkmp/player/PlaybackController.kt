@@ -3,6 +3,7 @@ package com.ytmkmp.player
 import com.ytmkmp.api.PlaybackInfo
 import com.ytmkmp.api.StreamCipherResolver
 import com.ytmkmp.auth.AuthSession
+import com.ytmkmp.auth.currentUnixMillis
 import com.ytmkmp.auth.currentUnixSeconds
 import com.ytmkmp.data.PlaylistRepository
 import com.ytmkmp.db.TrackEntity
@@ -20,6 +21,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 internal data class CachedStreamEntry(
     val info: PlaybackInfo,
@@ -43,7 +46,8 @@ internal fun shouldAutoResumeProgress(positionMs: Long, durationMs: Long): Boole
 
 /**
  * Coordinates the playback queue, InnerTube audio/video stream extraction,
- * SQLDelight playback progress resume, chapters, Shuffle/Repeat rules, Like, and Lyrics.
+ * per-playlist resume & Cycle state, playback speed, SleepTimerManager,
+ * 3-second & synchronous background persistence, cold start restore, chapters, and lyrics.
  */
 class PlaybackController(
     private val engine: PlatformAudioEngine,
@@ -59,23 +63,35 @@ class PlaybackController(
     private val _progress = MutableStateFlow(PlaybackProgressState())
     val progress: StateFlow<PlaybackProgressState> = _progress.asStateFlow()
 
-    private val _sleepTimer = MutableStateFlow(SleepTimerState())
-    val sleepTimer: StateFlow<SleepTimerState> = _sleepTimer.asStateFlow()
+    private val sleepTimerManager = SleepTimerManager(
+        scope = scope,
+        onSchedulePlatformTimer = { ms -> engine.scheduleSleepTimer(ms) },
+        onSetPlatformEndOfTrack = { enabled -> engine.setSleepAfterCurrentTrack(enabled) },
+        onCancelPlatformTimer = { engine.cancelSleepTimer() },
+        getCurrentVolume = { _state.value.volume },
+        setEngineVolume = { vol ->
+            engine.setVolume(vol)
+            _state.update { it.copy(volume = vol) }
+        },
+        onPausePlayback = { pauseFromSleepTimer() },
+        onNotify = onNotify,
+    )
+    val sleepTimer: StateFlow<SleepTimerState> = sleepTimerManager.state
 
     private var activeSession: AuthSession? = null
     private var activeShuffleRules: ShuffleRuleConfig = ShuffleRuleConfig()
+    private var activeCycleStartedAt: Long = 0L
     private var playJob: Job? = null
     private var prefetchJob: Job? = null
     private var chaptersJob: Job? = null
     private var progressSaveJob: Job? = null
     private var demoTimerJob: Job? = null
     private var lyricsJob: Job? = null
-    private var sleepTimerJob: Job? = null
-    private var sleepTimerEndElapsedMs: Long = 0L
     private var seqCounter = 0L
 
     private val streamCache = LinkedHashMap<String, CachedStreamEntry>(64, 0.75f, true)
     private val inFlightFetches = mutableMapOf<String, Deferred<PlaybackInfo>>()
+    private val sessionJson = Json { ignoreUnknownKeys = true }
 
     init {
         engine.onTrackEnded = {
@@ -88,7 +104,7 @@ class PlaybackController(
             previous()
         }
         engine.onSleepTimerExpired = {
-            scope.launch { handleSleepTimerTriggered() }
+            scope.launch { sleepTimerManager.handlePlatformTimerExpired() }
         }
 
         scope.launch {
@@ -153,10 +169,128 @@ class PlaybackController(
         activeShuffleRules = rules
     }
 
+    /**
+     * Restores the last active queue, track, Cycle state, playback speed, and position
+     * from SQLite on Cold Start in PAUSED state (never auto-plays unexpectedly).
+     */
+    suspend fun restoreColdStartSession(): Boolean {
+        val saved = runCatching { repository.getAppPlaybackSession() }.getOrNull() ?: return false
+        val savedSpeed = saved.playbackSpeed.toFloat().coerceIn(0.5f, 2.0f)
+        engine.setPlaybackSpeed(savedSpeed)
+        _state.update { it.copy(playbackSpeed = savedSpeed) }
+
+        if (_state.value.queue.isNotEmpty() || saved.videoId.isBlank()) return false
+
+        val restoredQueue = runCatching {
+            sessionJson.decodeFromString<List<QueueTrack>>(saved.queueJson)
+        }.getOrDefault(emptyList())
+        if (restoredQueue.isEmpty()) return false
+
+        val idx = restoredQueue.indexOfFirst { it.videoId == saved.videoId }
+            .takeIf { it >= 0 }
+            ?: saved.trackIndex.toInt().coerceIn(0, restoredQueue.lastIndex)
+
+        val track = restoredQueue[idx]
+        val durMs = saved.durationMs.takeIf { it > 0L } ?: (track.durationSeconds.coerceAtLeast(1) * 1000L)
+        val posMs = saved.positionMs.coerceIn(0L, durMs)
+
+        activeCycleStartedAt = saved.cycleStartedAt
+        _progress.value = PlaybackProgressState(
+            positionMs = posMs,
+            durationMs = durMs,
+            positionSeconds = (posMs / 1000L).toInt(),
+            durationSeconds = (durMs / 1000L).toInt().coerceAtLeast(1),
+        )
+        _state.update {
+            it.copy(
+                queue = restoredQueue,
+                currentIndex = idx,
+                isPlaying = false,
+                isBuffering = false,
+                streamResolved = false,
+                activePlaylistId = saved.playlistId,
+                activeCycle = saved.currentCycle.toInt().coerceAtLeast(1),
+                activeCompletedCycles = saved.completedCycles.toInt().coerceAtLeast(0),
+                playbackSpeed = savedSpeed,
+                statusNote = if (posMs > 0L) {
+                    "Đã khôi phục @ ${formatTimeMmSs((posMs / 1000L).toInt())} · Bấm Phát để nghe tiếp"
+                } else {
+                    "Đã khôi phục hàng đợi · Bấm Phát để nghe tiếp"
+                },
+            )
+        }
+        return true
+    }
+
+    /**
+     * Opens or resumes a specific playlist (`playlistId`), restoring its independent
+     * `PlaylistResumeState` (track + positionMs + currentCycle + completedCycles) if valid.
+     */
+    suspend fun playPlaylistWithResume(
+        playlistId: String,
+        tracks: List<TrackEntity>,
+        forceTrack: TrackEntity? = null,
+        explicitStartPositionMs: Long? = null,
+    ) {
+        if (tracks.isEmpty()) return
+        val pl = runCatching { repository.getPlaylistById(playlistId) }.getOrNull()
+        val resume = runCatching { repository.getPlaylistResume(playlistId) }.getOrNull()
+
+        val cycle = maxOf(pl?.currentCycle?.toInt() ?: 1, resume?.currentCycle?.toInt() ?: 1)
+        val completedCycles = maxOf(pl?.completedCycles?.toInt() ?: 0, resume?.completedCycles?.toInt() ?: 0)
+        val startedAt = resume?.cycleStartedAt?.takeIf { it > 0L }
+            ?: pl?.cycleStartedAt?.takeIf { it > 0L }
+            ?: currentUnixMillis()
+
+        val resumeValid = forceTrack == null &&
+            explicitStartPositionMs == null &&
+            resume != null &&
+            shouldAutoResumeProgress(resume.positionMs, resume.durationMs)
+
+        val targetTrack = when {
+            forceTrack != null -> forceTrack
+            resumeValid && resume != null -> {
+                tracks.firstOrNull { it.videoId == resume.videoId }
+                    ?: tracks.getOrNull(resume.trackIndex.toInt())
+                    ?: tracks.first()
+            }
+            else -> tracks.first()
+        }
+
+        val startMs = when {
+            explicitStartPositionMs != null -> explicitStartPositionMs.coerceAtLeast(0L)
+            resumeValid && resume != null -> resume.positionMs
+            else -> null
+        }
+
+        activeCycleStartedAt = startedAt
+        _state.update {
+            it.copy(
+                activePlaylistId = playlistId,
+                activeCycle = cycle,
+                activeCompletedCycles = completedCycles,
+            )
+        }
+        playFromPlaylist(
+            tracks = tracks,
+            startTrack = targetTrack,
+            startPositionMs = startMs,
+            playlistIdOverride = playlistId,
+            cycle = cycle,
+            completedCycles = completedCycles,
+            cycleStartedAt = startedAt,
+        )
+    }
+
     fun playFromPlaylist(
         tracks: List<TrackEntity>,
         startTrack: TrackEntity,
         startPositionSeconds: Int? = null,
+        startPositionMs: Long? = startPositionSeconds?.let { it * 1000L },
+        playlistIdOverride: String? = startTrack.playlistId,
+        cycle: Int? = null,
+        completedCycles: Int? = null,
+        cycleStartedAt: Long? = null,
     ) {
         val queueTracks = if (_state.value.smartShuffleEnabled && tracks.size > 1) {
             buildSmartShuffledQueue(tracks, startTrack)
@@ -165,8 +299,22 @@ class PlaybackController(
         }
         val idx = queueTracks.indexOfFirst { it.localTrackId == startTrack.id && it.videoId == startTrack.videoId }
             .takeIf { it >= 0 } ?: 0
-        _state.update { it.copy(queue = queueTracks, currentIndex = idx) }
-        playAtIndex(idx, explicitStartMs = startPositionSeconds?.let { it * 1000L })
+        val pid = playlistIdOverride ?: startTrack.playlistId
+        if (cycleStartedAt != null && cycleStartedAt > 0L) {
+            activeCycleStartedAt = cycleStartedAt
+        } else if (activeCycleStartedAt <= 0L) {
+            activeCycleStartedAt = currentUnixMillis()
+        }
+        _state.update { cur ->
+            cur.copy(
+                queue = queueTracks,
+                currentIndex = idx,
+                activePlaylistId = pid,
+                activeCycle = cycle ?: if (cur.activePlaylistId == pid) cur.activeCycle else 1,
+                activeCompletedCycles = completedCycles ?: if (cur.activePlaylistId == pid) cur.activeCompletedCycles else 0,
+            )
+        }
+        playAtIndex(idx, explicitStartMs = startPositionMs)
     }
 
     fun playSingleTrack(track: QueueTrack, startPositionSeconds: Int? = null) {
@@ -176,7 +324,15 @@ class PlaybackController(
         } else {
             val nextQueue = _state.value.queue + track.copy(queueKey = "single_${++seqCounter}_${track.videoId}")
             val idx = nextQueue.lastIndex
-            _state.update { it.copy(queue = nextQueue, currentIndex = idx) }
+            _state.update {
+                it.copy(
+                    queue = nextQueue,
+                    currentIndex = idx,
+                    activePlaylistId = track.playlistId.takeIf { pid ->
+                        pid != "REMOTE" && pid != "SINGLE" && !pid.startsWith("HIST_")
+                    } ?: it.activePlaylistId,
+                )
+            }
             playAtIndex(idx, explicitStartMs = startPositionSeconds?.let { it * 1000L })
         }
     }
@@ -198,7 +354,7 @@ class PlaybackController(
     }
 
     fun playAtIndex(index: Int, explicitStartMs: Long? = null) {
-        persistCurrentProgressAsync()
+        flushSnapshotAsync()
 
         val track = _state.value.queue.getOrNull(index) ?: return
         val wantVideo = _state.value.videoMode && !track.isDemoTrack
@@ -210,9 +366,10 @@ class PlaybackController(
 
         val initialPosMs = explicitStartMs ?: 0L
         val initialDurSec = track.durationSeconds.coerceAtLeast(1)
+        val initialDurMs = initialDurSec * 1000L
         _progress.value = PlaybackProgressState(
             positionMs = initialPosMs,
-            durationMs = initialDurSec * 1000L,
+            durationMs = initialDurMs,
             positionSeconds = (initialPosMs / 1000L).toInt(),
             durationSeconds = initialDurSec,
         )
@@ -237,7 +394,7 @@ class PlaybackController(
 
         if (track.isDemoTrack) {
             scope.launch {
-                val resumeMs = explicitStartMs ?: resolveSavedProgressMs(track.videoId, track.durationSeconds * 1000L)
+                val resumeMs = explicitStartMs ?: resolveSavedProgressMs(track.videoId, initialDurMs)
                 _progress.update {
                     it.copy(
                         positionMs = resumeMs,
@@ -252,7 +409,10 @@ class PlaybackController(
                         statusNote = "Demo Track (Offline)",
                     )
                 }
+                runCatching { repository.recordPlaybackHistoryPlay(track, resumeMs, initialDurMs) }
+                flushSnapshotSync(overridePositionMs = resumeMs, overrideDurationMs = initialDurMs)
                 startDemoFallbackTimer()
+                startPeriodicProgressSaver()
             }
             return
         }
@@ -286,7 +446,6 @@ class PlaybackController(
                     )
                 }
 
-                // Load rich macroMarkersListRenderer chapters from `next` in background
                 loadChaptersAsync(track.videoId, info.shortDescription)
 
                 if (!resolvedUrl.isNullOrBlank()) {
@@ -309,12 +468,13 @@ class PlaybackController(
                             statusNote = buildString {
                                 append(if (info.isVideoStream) "Video Muxed" else "Audio Stream")
                                 info.mimeType?.substringBefore(";")?.let { m -> append(" ($m)") }
-                                if (explicitStartMs == null && startMs > 5_000L) {
+                                if (startMs > 5_000L) {
                                     append(" · Tiếp tục @ ${formatTimeMmSs((startMs / 1000L).toInt())}")
                                 }
                             },
                         )
                     }
+                    engine.setPlaybackSpeed(_state.value.playbackSpeed)
                     engine.playStream(
                         url = resolvedUrl,
                         track = updatedTrack,
@@ -322,7 +482,9 @@ class PlaybackController(
                         headers = headers,
                         isVideo = info.isVideoStream,
                     )
-                    prefetchUpcomingTrack(index)
+                    runCatching { repository.recordPlaybackHistoryPlay(updatedTrack, startMs, resolvedDurationMs) }
+                    flushSnapshotSync(overridePositionMs = startMs, overrideDurationMs = resolvedDurationMs)
+                    prefetchUpcomingTracks(index)
                 } else {
                     _state.update {
                         it.copy(
@@ -426,23 +588,40 @@ class PlaybackController(
         }
     }
 
-    private fun prefetchUpcomingTrack(currentIndex: Int) {
+    /**
+     * Pre-fetches stream URLs for the next 1-2 upcoming tracks in the queue
+     * so track transitions feel instantaneous.
+     */
+    private fun prefetchUpcomingTracks(currentIndex: Int) {
         val cur = _state.value
         if (cur.queue.size <= 1) return
-        val nextIdx = when {
-            currentIndex + 1 < cur.queue.size -> currentIndex + 1
-            cur.repeatMode == RepeatMode.ALL -> 0
-            else -> return
-        }
-        val nextTrack = cur.queue.getOrNull(nextIdx) ?: return
-        if (nextTrack.isDemoTrack) return
+
+        val upcoming = buildList {
+            for (offset in 1..2) {
+                val idx = currentIndex + offset
+                val resolvedIdx = when {
+                    idx < cur.queue.size -> idx
+                    cur.repeatMode == RepeatMode.ALL -> idx % cur.queue.size
+                    else -> continue
+                }
+                if (resolvedIdx != currentIndex) {
+                    cur.queue.getOrNull(resolvedIdx)?.let { add(it) }
+                }
+            }
+        }.distinctBy { it.videoId }.filter { !it.isDemoTrack }
+
+        if (upcoming.isEmpty()) return
         val wantVideo = cur.videoMode
-        if (streamCache["${nextTrack.videoId}:$wantVideo"]?.isValid() == true) return
+        val toFetch = upcoming.filter { streamCache["${it.videoId}:$wantVideo"]?.isValid() != true }
+        if (toFetch.isEmpty()) return
 
         prefetchJob?.cancel()
         prefetchJob = scope.launch {
             delay(350L)
-            runCatching { resolvePlaybackInfoCached(nextTrack.videoId, wantVideo) }
+            for (track in toFetch) {
+                if (!isActive) break
+                runCatching { resolvePlaybackInfoCached(track.videoId, wantVideo) }
+            }
         }
     }
 
@@ -491,7 +670,7 @@ class PlaybackController(
         if (_state.value.streamResolved) {
             engine.seekToMs(clamped)
         }
-        persistCurrentProgressAsync()
+        flushSnapshotAsync(overridePositionMs = clamped)
     }
 
     fun setVolume(volume: Float) {
@@ -500,8 +679,65 @@ class PlaybackController(
         _state.update { it.copy(volume = clamped) }
     }
 
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        engine.setPlaybackSpeed(clamped)
+        _state.update { it.copy(playbackSpeed = clamped) }
+        scope.launch {
+            runCatching { repository.savePlaybackSpeed(clamped) }
+            flushSnapshotSync()
+        }
+    }
+
+    suspend fun advanceActivePlaylistCycle(playlistId: String) {
+        val updated = repository.advanceToNextCycle(playlistId)
+        val refreshedTracks = repository.getTracks(playlistId)
+        val cur = _state.value
+        if (cur.activePlaylistId == playlistId || cur.currentTrack?.playlistId == playlistId) {
+            activeCycleStartedAt = updated.cycleStartedAt
+            _state.update {
+                it.copy(
+                    activePlaylistId = playlistId,
+                    activeCycle = updated.currentCycle.toInt(),
+                    activeCompletedCycles = updated.completedCycles.toInt(),
+                )
+            }
+            if (refreshedTracks.isNotEmpty()) {
+                val shouldAutoStart = cur.isPlaying
+                if (shouldAutoStart) {
+                    playPlaylistWithResume(
+                        playlistId = playlistId,
+                        tracks = refreshedTracks,
+                        forceTrack = refreshedTracks.first(),
+                        explicitStartPositionMs = 0L,
+                    )
+                } else {
+                    val queueTracks = refreshedTracks.map { it.toQueueTrack((++seqCounter).toString()) }
+                    val first = queueTracks.first()
+                    _progress.value = PlaybackProgressState(
+                        positionMs = 0L,
+                        durationMs = first.durationSeconds.coerceAtLeast(1) * 1000L,
+                        positionSeconds = 0,
+                        durationSeconds = first.durationSeconds.coerceAtLeast(1),
+                    )
+                    _state.update {
+                        it.copy(
+                            queue = queueTracks,
+                            currentIndex = 0,
+                            isPlaying = false,
+                            streamResolved = false,
+                            statusNote = "Đã qua Cycle #${updated.currentCycle}",
+                        )
+                    }
+                    flushSnapshotSync(overridePositionMs = 0L)
+                }
+            }
+        }
+        onNotify("Đã chuyển sang Cycle #${updated.currentCycle} (đã qua ${updated.completedCycles} vòng).")
+    }
+
     fun next() {
-        persistCurrentProgressAsync()
+        flushSnapshotAsync()
         val cur = _state.value
         if (cur.queue.isEmpty()) return
         val nextIdx = when {
@@ -517,11 +753,12 @@ class PlaybackController(
             progressSaveJob?.cancel()
             _progress.update { it.copy(positionSeconds = 0, positionMs = 0L) }
             _state.update { it.copy(isPlaying = false) }
+            flushSnapshotSync(overridePositionMs = 0L)
         }
     }
 
     fun previous() {
-        persistCurrentProgressAsync()
+        flushSnapshotAsync()
         val cur = _state.value
         if (cur.queue.isEmpty()) return
         if (_progress.value.positionSeconds > 4) {
@@ -601,7 +838,7 @@ class PlaybackController(
         list.removeAt(index)
 
         if (list.isEmpty()) {
-            persistCurrentProgressAsync()
+            flushSnapshotSync()
             engine.stop()
             demoTimerJob?.cancel()
             progressSaveJob?.cancel()
@@ -686,72 +923,21 @@ class PlaybackController(
         }
     }
 
-    fun startSleepTimerMinutes(minutes: Int) {
-        startSleepTimerMs(minutes.coerceAtLeast(1) * 60_000L)
-    }
+    fun startSleepTimerMinutes(minutes: Int) = sleepTimerManager.startMinutes(minutes)
 
-    fun startSleepTimerMs(durationMs: Long) {
-        val safeMs = durationMs.coerceAtLeast(1_000L)
-        sleepTimerJob?.cancel()
-        sleepTimerEndElapsedMs = currentElapsedRealtimeMs() + safeMs
-        _sleepTimer.value = SleepTimerState(
-            mode = SleepTimerMode.DURATION,
-            totalDurationMs = safeMs,
-            remainingMs = safeMs,
-        )
-        engine.scheduleSleepTimer(safeMs)
+    fun startSleepTimerMs(durationMs: Long) = sleepTimerManager.startDurationMs(durationMs)
 
-        sleepTimerJob = scope.launch {
-            while (isActive && _sleepTimer.value.mode == SleepTimerMode.DURATION) {
-                val remaining = (sleepTimerEndElapsedMs - currentElapsedRealtimeMs()).coerceAtLeast(0L)
-                if (remaining <= 0L) {
-                    handleSleepTimerTriggered()
-                    break
-                }
-                _sleepTimer.update { cur ->
-                    if (cur.mode == SleepTimerMode.DURATION) cur.copy(remainingMs = remaining) else cur
-                }
-                delay(minOf(500L, remaining))
-            }
-        }
-        onNotify("Đã bật hẹn giờ ngủ: ${formatSleepTimerDuration(safeMs)}.")
-    }
+    fun extendSleepTimerMinutes(minutes: Int = 5) = sleepTimerManager.extendByMinutes(minutes)
 
     fun startSleepAfterCurrentTrack() {
         if (_state.value.currentTrack == null) {
             onNotify("Chưa có bài hát nào đang phát.")
             return
         }
-        sleepTimerJob?.cancel()
-        sleepTimerJob = null
-        sleepTimerEndElapsedMs = 0L
-        engine.setSleepAfterCurrentTrack(true)
-        _sleepTimer.value = SleepTimerState(mode = SleepTimerMode.END_OF_TRACK)
-        onNotify("Sẽ tự tạm dừng khi hết bài hiện tại.")
+        sleepTimerManager.startEndOfTrack()
     }
 
-    fun cancelSleepTimer(silent: Boolean = false) {
-        val wasActive = _sleepTimer.value.isActive
-        sleepTimerJob?.cancel()
-        sleepTimerJob = null
-        sleepTimerEndElapsedMs = 0L
-        engine.cancelSleepTimer()
-        _sleepTimer.value = SleepTimerState()
-        if (wasActive && !silent) {
-            onNotify("Đã hủy hẹn giờ ngủ.")
-        }
-    }
-
-    private fun handleSleepTimerTriggered() {
-        if (!_sleepTimer.value.isActive) return
-        sleepTimerJob?.cancel()
-        sleepTimerJob = null
-        sleepTimerEndElapsedMs = 0L
-        engine.cancelSleepTimer()
-        _sleepTimer.value = SleepTimerState()
-        pauseFromSleepTimer()
-        onNotify("Hẹn giờ ngủ đã kết thúc — đã tạm dừng phát.")
-    }
+    fun cancelSleepTimer(silent: Boolean = false) = sleepTimerManager.cancel(silent)
 
     private fun pauseFromSleepTimer() {
         demoTimerJob?.cancel()
@@ -772,15 +958,75 @@ class PlaybackController(
     fun getAudioCacheSizeBytes(): Long = engine.getCacheSizeBytes()
     fun clearAudioCache(): Long = engine.clearCache()
 
+    /**
+     * Synchronously writes the latest track position, PlaylistResumeState, Cycle,
+     * PlaybackHistory position, and AppPlaybackSession directly to SQLite.
+     * Safe to invoke from Android onTaskRemoved/onDestroy and Desktop Tray Quit / ShutdownHook.
+     */
+    fun flushSnapshotSync(
+        overridePositionMs: Long? = null,
+        overrideDurationMs: Long? = null,
+    ) {
+        val snapshot = _state.value
+        val prog = _progress.value
+        val track = snapshot.currentTrack ?: return
+        val livePos = overridePositionMs ?: if (snapshot.streamResolved) {
+            engine.getCurrentPositionMs()
+        } else {
+            prog.positionMs
+        }
+        val posMs = livePos.coerceAtLeast(0L)
+        val durMs = (overrideDurationMs ?: prog.durationMs)
+            .takeIf { it > 0L }
+            ?: (track.durationSeconds.coerceAtLeast(0) * 1000L)
+
+        runCatching {
+            repository.upsertPlaybackProgressSync(track.videoId, posMs, durMs)
+            repository.updatePlaybackHistoryPositionSync(track.videoId, posMs, durMs)
+
+            val playlistId = snapshot.activePlaylistId ?: track.playlistId.takeIf {
+                it != "REMOTE" && it != "SINGLE" && !it.startsWith("HIST_")
+            }
+            if (!playlistId.isNullOrBlank()) {
+                repository.upsertPlaylistResumeSync(
+                    playlistId = playlistId,
+                    videoId = track.videoId,
+                    trackIndex = snapshot.currentIndex.coerceAtLeast(0),
+                    positionMs = posMs,
+                    durationMs = durMs,
+                    currentCycle = snapshot.activeCycle,
+                    completedCycles = snapshot.activeCompletedCycles,
+                    cycleStartedAt = activeCycleStartedAt,
+                )
+            }
+
+            val queueJson = runCatching {
+                sessionJson.encodeToString(snapshot.queue.take(200))
+            }.getOrDefault("[]")
+            repository.saveAppPlaybackSessionSync(
+                playlistId = playlistId,
+                videoId = track.videoId,
+                trackIndex = snapshot.currentIndex.coerceAtLeast(0),
+                positionMs = posMs,
+                durationMs = durMs,
+                currentCycle = snapshot.activeCycle,
+                completedCycles = snapshot.activeCompletedCycles,
+                cycleStartedAt = activeCycleStartedAt,
+                playbackSpeed = snapshot.playbackSpeed,
+                queueJson = queueJson,
+            )
+        }
+    }
+
     fun release() {
-        persistCurrentProgressAsync()
+        flushSnapshotSync()
         playJob?.cancel()
         prefetchJob?.cancel()
         chaptersJob?.cancel()
         progressSaveJob?.cancel()
         demoTimerJob?.cancel()
         lyricsJob?.cancel()
-        sleepTimerJob?.cancel()
+        sleepTimerManager.release()
         engine.release()
     }
 
@@ -788,7 +1034,7 @@ class PlaybackController(
         progressSaveJob?.cancel()
         progressSaveJob = scope.launch {
             while (isActive && _state.value.isPlaying) {
-                delay(5_000L)
+                delay(PERIODIC_SAVE_INTERVAL_MS)
                 saveProgressSnapshot()
             }
         }
@@ -796,53 +1042,62 @@ class PlaybackController(
 
     private fun stopPeriodicProgressSaverAndFlush() {
         progressSaveJob?.cancel()
-        persistCurrentProgressAsync()
+        flushSnapshotAsync()
     }
 
-    private fun persistCurrentProgressAsync() {
-        val snapshot = _state.value
-        val prog = _progress.value
-        val track = snapshot.currentTrack ?: return
-        val posMs = prog.positionMs
-        val durMs = prog.durationMs
-        if (posMs <= 0L) return
+    private fun flushSnapshotAsync(
+        overridePositionMs: Long? = null,
+        overrideDurationMs: Long? = null,
+    ) {
         scope.launch {
-            runCatching {
-                repository.upsertPlaybackProgress(track.videoId, posMs, durMs)
-                onProgressPersisted?.invoke()
-            }
+            flushSnapshotSync(overridePositionMs, overrideDurationMs)
+            runCatching { onProgressPersisted?.invoke() }
         }
     }
 
     private suspend fun saveProgressSnapshot() {
         val snapshot = _state.value
-        val prog = _progress.value
         val track = snapshot.currentTrack ?: return
-        if (!snapshot.isPlaying || prog.positionMs <= 0L) return
-        runCatching {
-            repository.upsertPlaybackProgress(track.videoId, prog.positionMs, prog.durationMs)
-            onProgressPersisted?.invoke()
-        }
+        if (!snapshot.isPlaying) return
+        val livePos = if (snapshot.streamResolved) engine.getCurrentPositionMs() else _progress.value.positionMs
+        if (livePos <= 0L) return
+        flushSnapshotSync(overridePositionMs = livePos)
+        runCatching { onProgressPersisted?.invoke() }
     }
 
     private suspend fun handleTrackEnded() {
         val cur = _state.value
         val prog = _progress.value
         val finished = cur.currentTrack ?: return
-        runCatching {
-            repository.upsertPlaybackProgress(finished.videoId, prog.durationMs, prog.durationMs)
-            onProgressPersisted?.invoke()
-        }
+        val endDur = prog.durationMs.takeIf { it > 0L } ?: (finished.durationSeconds.coerceAtLeast(1) * 1000L)
+        flushSnapshotSync(overridePositionMs = endDur, overrideDurationMs = endDur)
+        runCatching { onProgressPersisted?.invoke() }
+
         if (finished.localTrackId >= 0) {
             runCatching { onTrackCompletedInPlaylist(finished) }
         }
-        if (_sleepTimer.value.mode == SleepTimerMode.END_OF_TRACK) {
-            handleSleepTimerTriggered()
+        if (sleepTimerManager.handleTrackEnded()) {
             return
         }
         if (cur.repeatMode == RepeatMode.ONE) {
             playAtIndex(cur.currentIndex, explicitStartMs = 0L)
         } else {
+            val atLastInPlaylist = cur.activePlaylistId != null &&
+                cur.currentIndex >= cur.queue.lastIndex &&
+                cur.repeatMode == RepeatMode.OFF
+            if (atLastInPlaylist && cur.activePlaylistId != null) {
+                runCatching {
+                    val nextResume = repository.advanceToNextCycle(cur.activePlaylistId)
+                    activeCycleStartedAt = nextResume.cycleStartedAt
+                    _state.update {
+                        it.copy(
+                            activeCycle = nextResume.currentCycle.toInt(),
+                            activeCompletedCycles = nextResume.completedCycles.toInt(),
+                        )
+                    }
+                    onNotify("Hoàn tất chu kỳ! Đã chuyển sang Cycle #${nextResume.currentCycle}.")
+                }
+            }
             next()
         }
     }
@@ -899,12 +1154,7 @@ class PlaybackController(
         return "${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}"
     }
 
-    private fun formatSleepTimerDuration(durationMs: Long): String {
-        val totalSec = ((durationMs + 999L) / 1000L).toInt().coerceAtLeast(1)
-        return if (totalSec >= 60 && totalSec % 60 == 0) {
-            "${totalSec / 60} phút"
-        } else {
-            formatTimeMmSs(totalSec)
-        }
+    companion object {
+        const val PERIODIC_SAVE_INTERVAL_MS = 3_000L
     }
 }

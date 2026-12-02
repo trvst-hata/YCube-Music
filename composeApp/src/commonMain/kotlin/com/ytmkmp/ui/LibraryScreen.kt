@@ -107,6 +107,8 @@ fun LibraryScreen(
     onClearSelection: () -> Unit,
     onSyncLibrary: () -> Unit,
     onSmartShuffle: () -> Unit,
+    onResumePlaylist: (PlaylistStats) -> Unit,
+    onAdvanceCycle: (String) -> Unit,
     onPlayTrack: (TrackEntity) -> Unit,
     onMarkPlayed: (TrackEntity, Boolean) -> Unit,
     onPushToPlaylist: (String) -> Unit,
@@ -211,6 +213,8 @@ fun LibraryScreen(
                 onClearSelection = onClearSelection,
                 onSyncLibrary = onSyncLibrary,
                 onSmartShuffle = onSmartShuffle,
+                onResumePlaylist = onResumePlaylist,
+                onAdvanceCycle = onAdvanceCycle,
                 onPlayTrack = onPlayTrack,
                 onMarkPlayed = onMarkPlayed,
                 onPushToPlaylist = onPushToPlaylist,
@@ -304,6 +308,8 @@ fun LibraryScreen(
                 onClearSelection = onClearSelection,
                 onSyncLibrary = onSyncLibrary,
                 onSmartShuffle = onSmartShuffle,
+                onResumePlaylist = onResumePlaylist,
+                onAdvanceCycle = onAdvanceCycle,
                 onPlayTrack = onPlayTrack,
                 onMarkPlayed = onMarkPlayed,
                 onPushToPlaylist = onPushToPlaylist,
@@ -345,7 +351,21 @@ private fun PlaylistCardItem(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val pct = if (stats.totalTracks > 0) stats.playedTracks.toFloat() / stats.totalTracks else 0f
+    val r = stats.resumeState
+    val cyclePct = if (stats.totalTracks > 0) stats.playedTracks.toFloat() / stats.totalTracks else 0f
+    val resumePct = if (r != null && r.durationMs > 0L) {
+        (r.positionMs.toFloat() / r.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        cyclePct
+    }
+    val cycleNum = r?.currentCycle ?: stats.playlist.currentCycle
+    val completedNum = r?.completedCycles ?: stats.playlist.completedCycles
+    val resumeMmSs = when {
+        r != null && r.positionMs > 5_000L -> formatMmSs((r.positionMs / 1000L).toInt())
+        !stats.playlist.lastTimestamp.isNullOrBlank() -> stats.playlist.lastTimestamp
+        else -> null
+    }
+
     Surface(
         color = if (selected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.background,
         shape = MaterialTheme.shapes.small,
@@ -367,7 +387,7 @@ private fun PlaylistCardItem(
                 Text(
                     text = stats.playlist.title,
                     style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
@@ -379,10 +399,20 @@ private fun PlaylistCardItem(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "C${stats.playlist.currentCycle}",
+                    text = "C$cycleNum",
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            if (resumeMmSs != null && !stats.resumeTrackTitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "${stats.resumeTrackTitle} · $resumeMmSs",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Spacer(modifier = Modifier.height(4.dp))
@@ -391,14 +421,14 @@ private fun PlaylistCardItem(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = "${stats.playedTracks}/${stats.totalTracks} đã nghe",
+                    text = "${stats.playedTracks}/${stats.totalTracks} · đã qua $completedNum",
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (!stats.playlist.lastTimestamp.isNullOrBlank()) {
+                if (resumeMmSs != null) {
                     Text(
-                        text = "@${stats.playlist.lastTimestamp}",
+                        text = "@$resumeMmSs",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.primary,
@@ -407,7 +437,7 @@ private fun PlaylistCardItem(
             }
             Spacer(modifier = Modifier.height(6.dp))
             LinearProgressIndicator(
-                progress = { pct },
+                progress = { resumePct },
                 modifier = Modifier.fillMaxWidth().height(3.dp),
             )
         }
@@ -420,6 +450,14 @@ private fun PlaylistChip(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val r = stats.resumeState
+    val cycleNum = r?.currentCycle ?: stats.playlist.currentCycle
+    val completedNum = r?.completedCycles ?: stats.playlist.completedCycles
+    val resumeLabel = if (r != null && r.positionMs > 5_000L) {
+        " · @${formatMmSs((r.positionMs / 1000L).toInt())}"
+    } else {
+        ""
+    }
     Surface(
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
         shape = MaterialTheme.shapes.small,
@@ -439,7 +477,7 @@ private fun PlaylistChip(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = "C${stats.playlist.currentCycle} · ${stats.playedTracks}/${stats.totalTracks} · ${if (stats.playlist.isEditable != 0L) "Tự tạo" else "Đã lưu"}",
+                text = "C$cycleNum ($completedNum) · ${stats.playedTracks}/${stats.totalTracks}$resumeLabel",
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -464,6 +502,8 @@ private fun TrackListPane(
     onClearSelection: () -> Unit,
     onSyncLibrary: () -> Unit,
     onSmartShuffle: () -> Unit,
+    onResumePlaylist: (PlaylistStats) -> Unit,
+    onAdvanceCycle: (String) -> Unit,
     onPlayTrack: (TrackEntity) -> Unit,
     onMarkPlayed: (TrackEntity, Boolean) -> Unit,
     onPushToPlaylist: (String) -> Unit,
@@ -491,12 +531,15 @@ private fun TrackListPane(
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (activeStats != null) {
+                            val activeResume = activeStats.resumeState
+                            val activeCycle = activeResume?.currentCycle ?: activeStats.playlist.currentCycle
+                            val completedCycles = activeResume?.completedCycles ?: activeStats.playlist.completedCycles
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = "Cycle #${activeStats.playlist.currentCycle} · ${activeStats.playedTracks}/${activeStats.totalTracks} played",
+                                    text = "Cycle #$activeCycle (đã qua $completedCycles) · ${activeStats.playedTracks}/${activeStats.totalTracks} played",
                                     style = MaterialTheme.typography.bodySmall,
                                     fontFamily = FontFamily.Monospace,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -517,29 +560,58 @@ private fun TrackListPane(
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                             }
+                            if (activeResume != null && activeResume.positionMs > 5_000L && !activeStats.resumeTrackTitle.isNullOrBlank()) {
+                                Text(
+                                    text = "Nghe dở: ${activeStats.resumeTrackTitle} @ ${formatMmSs((activeResume.positionMs / 1000L).toInt())}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
+                        if (activeStats != null && tracks.isNotEmpty()) {
+                            val hasResume = activeStats.resumeState != null && activeStats.resumeState.positionMs > 5_000L
+                            Button(
+                                onClick = { onResumePlaylist(activeStats) },
+                                enabled = !busy,
+                            ) {
+                                Icon(
+                                    Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.padding(end = 4.dp),
+                                )
+                                Text(if (hasResume) "Nghe tiếp" else "Phát Playlist", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { onAdvanceCycle(activeStats.playlist.id) },
+                                enabled = !busy,
+                            ) {
+                                Text("Qua cycle mới", maxLines = 1)
+                            }
+                        }
                         OutlinedButton(onClick = onSyncLibrary, enabled = !busy) {
                             Text("Sync (Đọc)", maxLines = 1)
                         }
-                        Button(
+                        OutlinedButton(
                             onClick = onSmartShuffle,
                             enabled = !busy && tracks.isNotEmpty(),
                         ) {
                             Icon(
                                 Icons.Default.Shuffle,
                                 contentDescription = null,
-                                modifier = Modifier.padding(end = 6.dp),
+                                modifier = Modifier.padding(end = 4.dp),
                             )
-                            Text(if (busy) "Đang xử lý..." else "Trộn bài (Local)", maxLines = 1)
+                            Text(if (busy) "Đang xử lý..." else "Trộn bài", maxLines = 1)
                         }
-                        Spacer(modifier = Modifier.weight(1f))
                         if (activeStats != null) {
                             IconButton(
                                 onClick = onRequestDeletePlaylist,

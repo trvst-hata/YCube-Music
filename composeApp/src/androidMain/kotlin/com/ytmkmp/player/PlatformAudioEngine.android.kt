@@ -85,6 +85,7 @@ actual class PlatformAudioEngine(
     private var mediaController: MediaController? = null
     private var positionTickerJob: Job? = null
     private var pendingPlay: PendingPlayRequest? = null
+    private var currentPlaybackSpeed: Float = 1.0f
 
     private data class PendingPlayRequest(
         val url: String,
@@ -109,6 +110,7 @@ actual class PlatformAudioEngine(
                     _activeController.value = controller
                     controller.addListener(playerListener)
                     controller.volume = _volume.value
+                    controller.setPlaybackSpeed(currentPlaybackSpeed)
                     pendingPlay?.let { req ->
                         pendingPlay = null
                         dispatchPlay(controller, req.url, req.track, req.startPositionMs, req.headers)
@@ -215,6 +217,7 @@ actual class PlatformAudioEngine(
         if (startPositionMs > 0L) {
             controller.seekTo(startPositionMs)
         }
+        controller.setPlaybackSpeed(currentPlaybackSpeed)
         controller.prepare()
         controller.play()
     }
@@ -241,6 +244,17 @@ actual class PlatformAudioEngine(
         val clamped = volume.coerceIn(0f, 1f)
         _volume.value = clamped
         mediaController?.volume = clamped
+    }
+
+    actual fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        currentPlaybackSpeed = clamped
+        mediaController?.setPlaybackSpeed(clamped)
+    }
+
+    actual fun getCurrentPositionMs(): Long {
+        val livePos = runCatching { mediaController?.currentPosition }.getOrNull()
+        return if (livePos != null && livePos >= 0L) livePos else _positionMs.value
     }
 
     actual fun stop() {

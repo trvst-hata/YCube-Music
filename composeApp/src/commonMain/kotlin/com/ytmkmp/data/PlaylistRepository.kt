@@ -12,11 +12,15 @@ import com.ytmkmp.api.SearchResponse
 import com.ytmkmp.api.VideoChapter
 import com.ytmkmp.auth.AuthSession
 import com.ytmkmp.auth.currentUnixMillis
+import com.ytmkmp.db.AppPlaybackSession
 import com.ytmkmp.db.PlayHistoryEntity
+import com.ytmkmp.db.PlaybackHistory
 import com.ytmkmp.db.PlaybackProgress
 import com.ytmkmp.db.PlaylistEntity
+import com.ytmkmp.db.PlaylistResumeState
 import com.ytmkmp.db.TrackEntity
 import com.ytmkmp.db.YtmDatabase
+import com.ytmkmp.player.QueueTrack
 import com.ytmkmp.shuffle.ShuffleEngine
 import com.ytmkmp.shuffle.ShufflePlanResult
 import com.ytmkmp.shuffle.ShuffleRuleConfig
@@ -29,6 +33,8 @@ data class PlaylistStats(
     val playlist: PlaylistEntity,
     val totalTracks: Int,
     val playedTracks: Int,
+    val resumeState: PlaylistResumeState? = null,
+    val resumeTrackTitle: String? = null,
 )
 
 @Immutable
@@ -45,14 +51,26 @@ class PlaylistRepository(
     private val q = db.ytmDatabaseQueries
 
     suspend fun getAllPlaylistsWithStats(): List<PlaylistStats> = withContext(Dispatchers.Default) {
+        val resumeMap = q.selectAllPlaylistResumes().executeAsList().associateBy { it.playlistId }
         q.selectAllPlaylists().executeAsList().map { pl ->
             val tracks = q.selectTracksByPlaylist(pl.id).executeAsList()
+            val resume = resumeMap[pl.id]
+            val resumeTitle = resume?.let { r ->
+                tracks.firstOrNull { it.videoId == r.videoId }?.title
+                    ?: tracks.getOrNull(r.trackIndex.toInt())?.title
+            }
             PlaylistStats(
                 playlist = pl,
                 totalTracks = tracks.size,
                 playedTracks = tracks.count { it.isPlayedInCycle != 0L },
+                resumeState = resume,
+                resumeTrackTitle = resumeTitle,
             )
         }
+    }
+
+    suspend fun getPlaylistById(playlistId: String): PlaylistEntity? = withContext(Dispatchers.Default) {
+        q.selectPlaylistById(playlistId).executeAsOneOrNull()
     }
 
     suspend fun getTracks(playlistId: String): List<TrackEntity> = withContext(Dispatchers.Default) {
@@ -131,6 +149,8 @@ class PlaylistRepository(
                 id = playlistId,
                 title = title,
                 currentCycle = existingPl?.currentCycle ?: 1L,
+                completedCycles = existingPl?.completedCycles ?: 0L,
+                cycleStartedAt = existingPl?.cycleStartedAt?.takeIf { it > 0L } ?: now,
                 lastTrackId = existingPl?.lastTrackId,
                 lastTimestamp = existingPl?.lastTimestamp,
                 lastSyncedAt = now,
@@ -211,10 +231,25 @@ class PlaylistRepository(
             }
 
             val result = ShuffleEngine.planShuffle(candidates, recentIds, rules)
+            val now = currentUnixMillis()
             db.transaction {
                 if (result.cycleRolledOver) {
-                    q.updatePlaylistCycle(playlist.currentCycle + 1L, playlistId)
+                    val nextCycle = playlist.currentCycle + 1L
+                    val nextCompleted = playlist.completedCycles + 1L
+                    q.updatePlaylistCycle(nextCycle, nextCompleted, now, playlistId)
                     q.resetPlaylistCyclePlayed(playlistId)
+                    val firstVid = result.orderedTracks.firstOrNull()?.videoId.orEmpty()
+                    q.upsertPlaylistResume(
+                        playlistId = playlistId,
+                        videoId = firstVid,
+                        trackIndex = 0L,
+                        positionMs = 0L,
+                        durationMs = 0L,
+                        currentCycle = nextCycle,
+                        completedCycles = nextCompleted,
+                        cycleStartedAt = now,
+                        updatedAt = now,
+                    )
                 }
                 result.orderedTracks.forEachIndexed { idx, candidate ->
                     q.updateTrackPosition(idx.toLong(), candidate.id)
@@ -257,13 +292,59 @@ class PlaylistRepository(
                 }
                 val allTracks = q.selectTracksByPlaylist(track.playlistId).executeAsList()
                 if (allTracks.isNotEmpty() && allTracks.all { it.isPlayedInCycle != 0L }) {
-                    q.updatePlaylistCycle((pl?.currentCycle ?: 1L) + 1L, track.playlistId)
+                    val nextCycle = (pl?.currentCycle ?: 1L) + 1L
+                    val nextCompleted = (pl?.completedCycles ?: 0L) + 1L
+                    q.updatePlaylistCycle(nextCycle, nextCompleted, now, track.playlistId)
                     q.resetPlaylistCyclePlayed(track.playlistId)
+                    val first = allTracks.first()
+                    q.upsertPlaylistResume(
+                        playlistId = track.playlistId,
+                        videoId = first.videoId,
+                        trackIndex = 0L,
+                        positionMs = 0L,
+                        durationMs = first.durationSeconds * 1000L,
+                        currentCycle = nextCycle,
+                        completedCycles = nextCompleted,
+                        cycleStartedAt = now,
+                        updatedAt = now,
+                    )
                     rolledOver = true
                 }
             }
         }
         rolledOver
+    }
+
+    suspend fun advanceToNextCycle(playlistId: String): PlaylistResumeState = withContext(Dispatchers.Default) {
+        val now = currentUnixMillis()
+        db.transactionWithResult {
+            val pl = q.selectPlaylistById(playlistId).executeAsOneOrNull()
+                ?: error("Playlist $playlistId not found")
+            val existingResume = q.getPlaylistResume(playlistId).executeAsOneOrNull()
+            val tracks = q.selectTracksByPlaylist(playlistId).executeAsList()
+            val curCycle = maxOf(pl.currentCycle, existingResume?.currentCycle ?: 1L)
+            val curCompleted = maxOf(pl.completedCycles, existingResume?.completedCycles ?: 0L)
+            val nextCycle = curCycle + 1L
+            val nextCompleted = curCompleted + 1L
+            val firstTrack = tracks.firstOrNull()
+            val firstVideoId = firstTrack?.videoId.orEmpty()
+            val firstDurMs = (firstTrack?.durationSeconds ?: 0L) * 1000L
+
+            q.updatePlaylistCycle(nextCycle, nextCompleted, now, playlistId)
+            q.resetPlaylistCyclePlayed(playlistId)
+            q.upsertPlaylistResume(
+                playlistId = playlistId,
+                videoId = firstVideoId,
+                trackIndex = 0L,
+                positionMs = 0L,
+                durationMs = firstDurMs,
+                currentCycle = nextCycle,
+                completedCycles = nextCompleted,
+                cycleStartedAt = now,
+                updatedAt = now,
+            )
+            q.getPlaylistResume(playlistId).executeAsOne()
+        }
     }
 
     suspend fun saveResumePoint(
@@ -272,6 +353,79 @@ class PlaylistRepository(
         timestamp: String?,
     ) = withContext(Dispatchers.Default) {
         q.updatePlaylistResume(videoId, timestamp, playlistId)
+    }
+
+    fun upsertPlaylistResumeSync(
+        playlistId: String,
+        videoId: String,
+        trackIndex: Int,
+        positionMs: Long,
+        durationMs: Long,
+        currentCycle: Int,
+        completedCycles: Int,
+        cycleStartedAt: Long,
+    ) {
+        if (playlistId.isBlank() || videoId.isBlank()) return
+        val now = currentUnixMillis()
+        val existing = q.getPlaylistResume(playlistId).executeAsOneOrNull()
+        val pl = q.selectPlaylistById(playlistId).executeAsOneOrNull()
+        val safeCycle = maxOf(currentCycle.toLong(), existing?.currentCycle ?: 1L, pl?.currentCycle ?: 1L)
+        val safeCompleted = maxOf(completedCycles.toLong(), existing?.completedCycles ?: 0L, pl?.completedCycles ?: 0L)
+        val safeStartedAt = cycleStartedAt.takeIf { it > 0L }
+            ?: existing?.cycleStartedAt?.takeIf { it > 0L }
+            ?: pl?.cycleStartedAt?.takeIf { it > 0L }
+            ?: now
+        val safePos = positionMs.coerceAtLeast(0L)
+        val safeDur = durationMs.coerceAtLeast(0L)
+        q.upsertPlaylistResume(
+            playlistId = playlistId,
+            videoId = videoId,
+            trackIndex = trackIndex.coerceAtLeast(0).toLong(),
+            positionMs = safePos,
+            durationMs = safeDur,
+            currentCycle = safeCycle,
+            completedCycles = safeCompleted,
+            cycleStartedAt = safeStartedAt,
+            updatedAt = now,
+        )
+        if (pl != null) {
+            val sec = (safePos / 1000L).toInt().coerceAtLeast(0)
+            val mmSs = "${(sec / 60).toString().padStart(2, '0')}:${(sec % 60).toString().padStart(2, '0')}"
+            q.updatePlaylistResume(videoId, mmSs, playlistId)
+        }
+    }
+
+    suspend fun upsertPlaylistResume(
+        playlistId: String,
+        videoId: String,
+        trackIndex: Int,
+        positionMs: Long,
+        durationMs: Long,
+        currentCycle: Int = 1,
+        completedCycles: Int = 0,
+        cycleStartedAt: Long = 0L,
+    ) = withContext(Dispatchers.Default) {
+        upsertPlaylistResumeSync(
+            playlistId = playlistId,
+            videoId = videoId,
+            trackIndex = trackIndex,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            currentCycle = currentCycle,
+            completedCycles = completedCycles,
+            cycleStartedAt = cycleStartedAt,
+        )
+    }
+
+    suspend fun getPlaylistResume(playlistId: String): PlaylistResumeState? = withContext(Dispatchers.Default) {
+        q.getPlaylistResume(playlistId).executeAsOneOrNull()
+    }
+
+    suspend fun clearPlaylistResume(playlistId: String) = withContext(Dispatchers.Default) {
+        db.transaction {
+            q.clearPlaylistResume(playlistId)
+            q.updatePlaylistResume(null, null, playlistId)
+        }
     }
 
     suspend fun searchRemoteSongs(
@@ -304,6 +458,10 @@ class PlaylistRepository(
         q.deleteSearchQuery(query)
     }
 
+    suspend fun clearSearchHistory() = withContext(Dispatchers.Default) {
+        q.clearSearchHistory()
+    }
+
     suspend fun fetchBrowseTracks(
         session: AuthSession?,
         browseId: String,
@@ -331,12 +489,12 @@ class PlaylistRepository(
         fallbackDescription: String? = null,
     ): List<VideoChapter> = client.fetchChapters(session, videoId, fallbackDescription)
 
-    suspend fun upsertPlaybackProgress(
+    fun upsertPlaybackProgressSync(
         videoId: String,
         positionMs: Long,
         durationMs: Long,
-    ) = withContext(Dispatchers.Default) {
-        if (videoId.isBlank()) return@withContext
+    ) {
+        if (videoId.isBlank()) return
         q.upsertProgress(
             videoId = videoId,
             positionMs = positionMs.coerceAtLeast(0L),
@@ -345,12 +503,104 @@ class PlaylistRepository(
         )
     }
 
+    suspend fun upsertPlaybackProgress(
+        videoId: String,
+        positionMs: Long,
+        durationMs: Long,
+    ) = withContext(Dispatchers.Default) {
+        upsertPlaybackProgressSync(videoId, positionMs, durationMs)
+    }
+
     suspend fun getPlaybackProgress(videoId: String): PlaybackProgress? = withContext(Dispatchers.Default) {
         q.getProgressByVideoId(videoId).executeAsOneOrNull()
     }
 
     suspend fun getAllPlaybackProgressMap(): Map<String, PlaybackProgress> = withContext(Dispatchers.Default) {
         q.selectAllProgress().executeAsList().associateBy { it.videoId }
+    }
+
+    suspend fun recordPlaybackHistoryPlay(
+        track: QueueTrack,
+        positionMs: Long,
+        durationMs: Long,
+    ) = withContext(Dispatchers.Default) {
+        if (track.videoId.isBlank()) return@withContext
+        val now = currentUnixMillis()
+        val safeDur = if (durationMs > 0L) durationMs else track.durationSeconds.coerceAtLeast(0) * 1000L
+        q.recordPlaybackHistoryPlay(
+            videoId = track.videoId,
+            title = track.title,
+            artist = track.artistName,
+            thumbnailUrl = track.resolvedThumbnailUrl,
+            durationMs = safeDur,
+            positionMs = positionMs.coerceAtLeast(0L),
+            lastPlayedAt = now,
+        )
+    }
+
+    fun updatePlaybackHistoryPositionSync(
+        videoId: String,
+        positionMs: Long,
+        durationMs: Long,
+    ) {
+        if (videoId.isBlank()) return
+        val now = currentUnixMillis()
+        q.updatePlaybackHistoryPosition(
+            positionMs = positionMs.coerceAtLeast(0L),
+            durationMs = durationMs.coerceAtLeast(0L),
+            lastPlayedAt = now,
+            videoId = videoId,
+        )
+    }
+
+    suspend fun getPlaybackHistory(limit: Long = 200): List<PlaybackHistory> = withContext(Dispatchers.Default) {
+        q.selectAllPlaybackHistory(limit).executeAsList()
+    }
+
+    suspend fun deletePlaybackHistoryItem(videoId: String) = withContext(Dispatchers.Default) {
+        q.deletePlaybackHistoryItem(videoId)
+    }
+
+    suspend fun clearAllPlaybackHistory() = withContext(Dispatchers.Default) {
+        q.clearPlaybackHistory()
+    }
+
+    fun saveAppPlaybackSessionSync(
+        playlistId: String?,
+        videoId: String,
+        trackIndex: Int,
+        positionMs: Long,
+        durationMs: Long,
+        currentCycle: Int,
+        completedCycles: Int,
+        cycleStartedAt: Long,
+        playbackSpeed: Float,
+        queueJson: String,
+    ) {
+        q.upsertAppPlaybackSession(
+            playlistId = playlistId,
+            videoId = videoId,
+            trackIndex = trackIndex.coerceAtLeast(0).toLong(),
+            positionMs = positionMs.coerceAtLeast(0L),
+            durationMs = durationMs.coerceAtLeast(0L),
+            currentCycle = currentCycle.coerceAtLeast(1).toLong(),
+            completedCycles = completedCycles.coerceAtLeast(0).toLong(),
+            cycleStartedAt = cycleStartedAt.coerceAtLeast(0L),
+            playbackSpeed = playbackSpeed.toDouble(),
+            queueJson = queueJson,
+            updatedAt = currentUnixMillis(),
+        )
+    }
+
+    suspend fun getAppPlaybackSession(): AppPlaybackSession? = withContext(Dispatchers.Default) {
+        q.selectAppPlaybackSession().executeAsOneOrNull()
+    }
+
+    suspend fun savePlaybackSpeed(speed: Float) = withContext(Dispatchers.Default) {
+        q.updateAppPlaybackSpeed(
+            playbackSpeed = speed.coerceIn(0.5f, 2.0f).toDouble(),
+            updatedAt = currentUnixMillis(),
+        )
     }
 
     suspend fun importPlaylistFromUrl(
@@ -548,6 +798,10 @@ class PlaylistRepository(
                 if (pl?.lastTrackId != null && pl.lastTrackId in deletedVideoIds) {
                     q.updatePlaylistResume(null, null, playlistId)
                 }
+                val resume = q.getPlaylistResume(playlistId).executeAsOneOrNull()
+                if (resume != null && resume.videoId in deletedVideoIds) {
+                    q.clearPlaylistResume(playlistId)
+                }
                 val remaining = q.selectTracksByPlaylist(playlistId).executeAsList()
                 remaining.forEachIndexed { idx, t ->
                     q.updateTrackPosition(idx.toLong(), t.id)
@@ -572,6 +826,7 @@ class PlaylistRepository(
         }
         withContext(Dispatchers.Default) {
             db.transaction {
+                q.clearPlaylistResume(playlistId)
                 q.deleteTracksByPlaylist(playlistId)
                 q.deletePlaylistById(playlistId)
             }
@@ -582,8 +837,8 @@ class PlaylistRepository(
         if (q.selectAllPlaylists().executeAsList().isNotEmpty()) return@withContext
         val now = currentUnixMillis()
         db.transaction {
-            q.upsertPlaylist("DEMO_FOCUS", "Late Night Coding", 1L, null, null, now, 1L)
-            q.upsertPlaylist("DEMO_VAULT", "Curated Favorites", 1L, null, null, now, 1L)
+            q.upsertPlaylist("DEMO_FOCUS", "Late Night Coding", 1L, 0L, now, null, null, now, 1L)
+            q.upsertPlaylist("DEMO_VAULT", "Curated Favorites", 1L, 0L, now, null, null, now, 1L)
 
             val demoTracks = listOf(
                 Triple("d1", "Aruarian Dance", "Nujabes"),

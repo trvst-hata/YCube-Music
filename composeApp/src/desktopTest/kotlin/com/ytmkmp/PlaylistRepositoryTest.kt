@@ -8,6 +8,8 @@ import com.ytmkmp.db.YtmDatabase
 import com.ytmkmp.player.PlatformAudioEngine
 import com.ytmkmp.player.PlaybackController
 import com.ytmkmp.player.QueueTrack
+import com.ytmkmp.player.SUPPORTED_PLAYBACK_SPEEDS
+import com.ytmkmp.player.SleepTimerManager
 import com.ytmkmp.player.SleepTimerMode
 import com.ytmkmp.ui.formatSleepCountdown
 import kotlinx.coroutines.CoroutineScope
@@ -18,14 +20,18 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PlaylistRepositoryTest {
-    private fun createInMemoryRepo(): PlaylistRepository {
+    private fun createInMemoryDb(): YtmDatabase {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         YtmDatabase.Schema.create(driver)
-        return PlaylistRepository(YtmDatabase(driver))
+        return YtmDatabase(driver)
     }
+
+    private fun createInMemoryRepo(): PlaylistRepository = PlaylistRepository(createInMemoryDb())
 
     @Test
     fun localSmartShuffleAndExplicitDeleteWorkOnSqlite() = runBlocking {
@@ -87,6 +93,194 @@ class PlaylistRepositoryTest {
     }
 
     @Test
+    fun perPlaylistResumeStateIsIndependentAcrossPlaylistsAndRestoresExactPosition() = runBlocking {
+        val repo = createInMemoryRepo()
+        repo.seedDemoDataIfEmpty()
+
+        repo.upsertPlaylistResume(
+            playlistId = "DEMO_FOCUS",
+            videoId = "d3",
+            trackIndex = 2,
+            positionMs = 45_000L,
+            durationMs = 225_000L,
+            currentCycle = 2,
+            completedCycles = 1,
+            cycleStartedAt = 1_000L,
+        )
+        repo.upsertPlaylistResume(
+            playlistId = "DEMO_VAULT",
+            videoId = "v1",
+            trackIndex = 0,
+            positionMs = 90_000L,
+            durationMs = 275_000L,
+            currentCycle = 1,
+            completedCycles = 0,
+            cycleStartedAt = 2_000L,
+        )
+
+        val focusResume = repo.getPlaylistResume("DEMO_FOCUS")
+        val vaultResume = repo.getPlaylistResume("DEMO_VAULT")
+        assertNotNull(focusResume)
+        assertNotNull(vaultResume)
+        assertEquals("d3", focusResume.videoId)
+        assertEquals(45_000L, focusResume.positionMs)
+        assertEquals(2L, focusResume.currentCycle)
+        assertEquals(1L, focusResume.completedCycles)
+        assertEquals("v1", vaultResume.videoId)
+        assertEquals(90_000L, vaultResume.positionMs)
+
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val engine = PlatformAudioEngine()
+        val controller = PlaybackController(
+            engine = engine,
+            repository = repo,
+            scope = testScope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+        )
+
+        val focusTracks = repo.getTracks("DEMO_FOCUS")
+        controller.playPlaylistWithResume("DEMO_FOCUS", focusTracks)
+        kotlinx.coroutines.delay(50L)
+        assertEquals("d3", controller.state.value.currentTrack?.videoId)
+        assertEquals(2, controller.state.value.activeCycle)
+        assertEquals(1, controller.state.value.activeCompletedCycles)
+        assertEquals(45_000L, controller.progress.value.positionMs)
+
+        // Ensure DEMO_VAULT resume remained intact
+        assertEquals(90_000L, repo.getPlaylistResume("DEMO_VAULT")?.positionMs)
+
+        repo.clearPlaylistResume("DEMO_FOCUS")
+        assertNull(repo.getPlaylistResume("DEMO_FOCUS"))
+        assertNotNull(repo.getPlaylistResume("DEMO_VAULT"))
+
+        controller.release()
+        testScope.cancel()
+    }
+
+    @Test
+    fun advanceToNextCycleIncrementsCompletedCyclesAndResetsTrackProgress() = runBlocking {
+        val repo = createInMemoryRepo()
+        repo.seedDemoDataIfEmpty()
+
+        val focusTracks = repo.getTracks("DEMO_FOCUS")
+        repo.markTrackPlayed(focusTracks[0], true)
+        repo.markTrackPlayed(focusTracks[1], true)
+        repo.upsertPlaylistResume("DEMO_FOCUS", "d3", 2, 60_000L, 225_000L, 1, 0, 100L)
+
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val engine = PlatformAudioEngine()
+        val controller = PlaybackController(
+            engine = engine,
+            repository = repo,
+            scope = testScope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+        )
+
+        controller.playPlaylistWithResume("DEMO_FOCUS", focusTracks)
+        kotlinx.coroutines.delay(40L)
+
+        controller.advanceActivePlaylistCycle("DEMO_FOCUS")
+        kotlinx.coroutines.delay(40L)
+
+        val updatedResume = repo.getPlaylistResume("DEMO_FOCUS")
+        assertNotNull(updatedResume)
+        assertEquals(2L, updatedResume.currentCycle)
+        assertEquals(1L, updatedResume.completedCycles)
+        assertEquals(0L, updatedResume.trackIndex)
+        assertEquals(0L, updatedResume.positionMs)
+        assertTrue(updatedResume.cycleStartedAt > 0L)
+
+        val refreshedTracks = repo.getTracks("DEMO_FOCUS")
+        assertTrue(refreshedTracks.all { it.isPlayedInCycle == 0L })
+        assertEquals(2, controller.state.value.activeCycle)
+        assertEquals(1, controller.state.value.activeCompletedCycles)
+        assertEquals(0, controller.state.value.currentIndex)
+
+        controller.release()
+        testScope.cancel()
+    }
+
+    @Test
+    fun playbackHistoryTracksPlayCountPositionOrderAndDelete() = runBlocking {
+        val repo = createInMemoryRepo()
+        val t1 = QueueTrack("k1", -1L, "REMOTE", "vid_1", null, "First Track", "Artist 1", "3:00", 180, "https://img/1.jpg")
+        val t2 = QueueTrack("k2", -1L, "REMOTE", "vid_2", null, "Second Track", "Artist 2", "4:00", 240, "https://img/2.jpg")
+
+        repo.recordPlaybackHistoryPlay(t1, positionMs = 0L, durationMs = 180_000L)
+        kotlinx.coroutines.delay(5L)
+        repo.recordPlaybackHistoryPlay(t2, positionMs = 0L, durationMs = 240_000L)
+        kotlinx.coroutines.delay(5L)
+        repo.recordPlaybackHistoryPlay(t1, positionMs = 10_000L, durationMs = 180_000L)
+        repo.updatePlaybackHistoryPositionSync("vid_1", positionMs = 75_000L, durationMs = 180_000L)
+
+        val history = repo.getPlaybackHistory()
+        assertEquals(listOf("vid_1", "vid_2"), history.map { it.videoId })
+        assertEquals(2L, history[0].playCount)
+        assertEquals(75_000L, history[0].positionMs)
+        assertEquals(1L, history[1].playCount)
+
+        repo.deletePlaybackHistoryItem("vid_2")
+        assertEquals(listOf("vid_1"), repo.getPlaybackHistory().map { it.videoId })
+
+        repo.clearAllPlaybackHistory()
+        assertTrue(repo.getPlaybackHistory().isEmpty())
+    }
+
+    @Test
+    fun playbackSpeedAndColdStartSessionRestoreInPausedState() = runBlocking {
+        val db = createInMemoryDb()
+        val repo = PlaylistRepository(db)
+        repo.seedDemoDataIfEmpty()
+        val tracks = repo.getTracks("DEMO_FOCUS")
+
+        assertEquals(listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f), SUPPORTED_PLAYBACK_SPEEDS)
+
+        val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val engine1 = PlatformAudioEngine()
+        val controller1 = PlaybackController(
+            engine = engine1,
+            repository = repo,
+            scope = scope1,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+        )
+
+        controller1.playPlaylistWithResume("DEMO_FOCUS", tracks)
+        kotlinx.coroutines.delay(40L)
+        controller1.setPlaybackSpeed(1.5f)
+        controller1.seekToMs(35_000L)
+        kotlinx.coroutines.delay(40L)
+        controller1.flushSnapshotSync(overridePositionMs = 35_000L, overrideDurationMs = 225_000L)
+        controller1.release()
+        scope1.cancel()
+
+        // Simulate Cold Start with a brand-new controller bound to the same SQLite database
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val engine2 = PlatformAudioEngine()
+        val controller2 = PlaybackController(
+            engine = engine2,
+            repository = repo,
+            scope = scope2,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+        )
+
+        val restored = controller2.restoreColdStartSession()
+        assertTrue(restored)
+        assertFalse(controller2.state.value.isPlaying)
+        assertEquals(1.5f, controller2.state.value.playbackSpeed)
+        assertEquals("DEMO_FOCUS", controller2.state.value.activePlaylistId)
+        assertEquals("d1", controller2.state.value.currentTrack?.videoId)
+        assertEquals(8, controller2.state.value.queue.size)
+        assertEquals(35_000L, controller2.progress.value.positionMs)
+
+        controller2.release()
+        scope2.cancel()
+    }
+
+    @Test
     fun playbackControllerTogglesVideoModeAndResetsOnBackground() = runBlocking {
         val repo = createInMemoryRepo()
         val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -143,18 +337,19 @@ class PlaylistRepositoryTest {
         kotlinx.coroutines.delay(50L)
         assertTrue(controller.state.value.isPlaying)
 
-        // Start a 15-minute preset, verify active state, then cancel
         controller.startSleepTimerMinutes(15)
         assertEquals(SleepTimerMode.DURATION, controller.sleepTimer.value.mode)
         assertEquals(15 * 60_000L, controller.sleepTimer.value.totalDurationMs)
         assertTrue(controller.sleepTimer.value.isActive)
+
+        controller.extendSleepTimerMinutes(5)
+        assertTrue(controller.sleepTimer.value.remainingMs > 19 * 60_000L)
 
         controller.cancelSleepTimer()
         assertEquals(SleepTimerMode.OFF, controller.sleepTimer.value.mode)
         assertFalse(controller.sleepTimer.value.isActive)
         assertTrue(controller.state.value.isPlaying)
 
-        // Start a short 1.1s sleep timer and verify it automatically pauses playback
         controller.startSleepTimerMs(1_100L)
         assertEquals(SleepTimerMode.DURATION, controller.sleepTimer.value.mode)
         kotlinx.coroutines.delay(1_400L)
@@ -166,10 +361,55 @@ class PlaylistRepositoryTest {
     }
 
     @Test
+    fun sleepTimerFadeOutScalesVolumeAndRestoresOriginalVolumeAfterPause() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var fakeClockMs = 10_000L
+        var volume = 0.80f
+        var paused = false
+
+        val manager = SleepTimerManager(
+            scope = scope,
+            elapsedRealtimeProvider = { fakeClockMs },
+            onSchedulePlatformTimer = {},
+            onSetPlatformEndOfTrack = {},
+            onCancelPlatformTimer = {},
+            getCurrentVolume = { volume },
+            setEngineVolume = { volume = it },
+            onPausePlayback = { paused = true },
+            onNotify = {},
+        )
+
+        manager.startDurationMs(6_000L)
+        kotlinx.coroutines.delay(50L)
+        assertEquals(0.80f, volume)
+
+        // Move inside 5-second fade-out window (~2.5s left -> volume ~0.40)
+        fakeClockMs += 3_500L
+        kotlinx.coroutines.delay(600L)
+        assertTrue(volume in 0.25f..0.55f, "Expected faded volume in 0.25..0.55 but was $volume")
+        assertFalse(paused)
+
+        // Extend by +5 minutes during fade-out should restore volume immediately
+        manager.extendByMinutes(5)
+        assertEquals(0.80f, volume)
+        assertTrue(manager.state.value.remainingMs > 290_000L)
+
+        // Trigger expiry cleanly and verify volume is restored after pause
+        manager.startDurationMs(1_000L)
+        fakeClockMs += 1_100L
+        kotlinx.coroutines.delay(250L)
+        assertTrue(paused)
+        assertFalse(manager.state.value.isActive)
+        assertEquals(0.80f, volume)
+
+        manager.release()
+        scope.cancel()
+    }
+
+    @Test
     fun sleepTimerEndOfCurrentTrackPausesInsteadOfAdvancing() = runBlocking {
         val repo = createInMemoryRepo()
         repo.seedDemoDataIfEmpty()
-        val demoTracks = repo.getTracks("DEMO_FOCUS")
 
         val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val engine = PlatformAudioEngine()
@@ -181,7 +421,6 @@ class PlaylistRepositoryTest {
             onTrackCompletedInPlaylist = {},
         )
 
-        // Enqueue 2 short 2-second demo tracks
         val short1 = QueueTrack("q1", -1L, "DEMO_TEST", "d1", null, "Short 1", "Artist", "0:02", 2, null)
         val short2 = QueueTrack("q2", -1L, "DEMO_TEST", "d2", null, "Short 2", "Artist", "0:02", 2, null)
         controller.playSingleTrack(short1)
@@ -193,13 +432,11 @@ class PlaylistRepositoryTest {
         controller.startSleepAfterCurrentTrack()
         assertEquals(SleepTimerMode.END_OF_TRACK, controller.sleepTimer.value.mode)
 
-        // Wait for Short 1 (2s) to finish; should pause at index 0 rather than advancing to Short 2
         kotlinx.coroutines.delay(2_400L)
         assertFalse(controller.sleepTimer.value.isActive)
         assertFalse(controller.state.value.isPlaying)
         assertEquals(0, controller.state.value.currentIndex)
 
-        // Formatting check
         assertEquals("05:00", formatSleepCountdown(300_000L))
         assertEquals("1:00:00", formatSleepCountdown(3_600_000L))
 

@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Search
@@ -56,16 +57,18 @@ import com.ytmkmp.data.DatabaseDriverFactory
 import com.ytmkmp.data.PlaylistRepository
 import com.ytmkmp.data.PlaylistStats
 import com.ytmkmp.data.createDatabase
-import com.ytmkmp.db.PlayHistoryEntity
+import com.ytmkmp.db.PlaybackHistory
 import com.ytmkmp.db.PlaybackProgress
 import com.ytmkmp.db.TrackEntity
 import com.ytmkmp.player.PlatformAudioEngine
 import com.ytmkmp.player.PlaybackController
 import com.ytmkmp.player.PlayerUiState
 import com.ytmkmp.player.QueueTrack
+import com.ytmkmp.player.shouldAutoResumeProgress
 import com.ytmkmp.player.toQueueTrack
 import com.ytmkmp.shuffle.ShuffleRuleConfig
 import com.ytmkmp.ui.CreatePlaylistScreen
+import com.ytmkmp.ui.HistoryScreen
 import com.ytmkmp.ui.HomeScreen
 import com.ytmkmp.ui.ImageMemoryCache
 import com.ytmkmp.ui.LibraryScreen
@@ -82,6 +85,7 @@ private enum class AppTab(val label: String) {
     HOME("Trang chủ"),
     SEARCH("Tìm kiếm"),
     LIBRARY("Thư viện"),
+    HISTORY("Lịch sử"),
     SETTINGS("Cài đặt"),
 }
 
@@ -134,7 +138,7 @@ fun YtmKmpApp(
     var batchSelectedTracks by remember { mutableStateOf<Map<String, RemoteTrack>>(linkedMapOf()) }
 
     var shuffleRules by remember { mutableStateOf(ShuffleRuleConfig()) }
-    var recentHistory by remember { mutableStateOf<List<PlayHistoryEntity>>(emptyList()) }
+    var recentHistory by remember { mutableStateOf<List<PlaybackHistory>>(emptyList()) }
     var audioCacheBytes by remember { mutableStateOf(0L) }
     var imageCacheCount by remember { mutableStateOf(0) }
 
@@ -147,7 +151,7 @@ fun YtmKmpApp(
         tracks = if (nextId != null) repository.getTracks(nextId) else emptyList()
         trackProgressMap = repository.getAllPlaybackProgressMap()
         shuffleRules = repository.getShuffleRules()
-        recentHistory = repository.getRecentHistory()
+        recentHistory = repository.getPlaybackHistory()
         recentSearchQueries = repository.getRecentSearchQueries()
         audioCacheBytes = audioEngine.getCacheSizeBytes()
         imageCacheCount = ImageMemoryCache.count()
@@ -171,6 +175,8 @@ fun YtmKmpApp(
             },
             onProgressPersisted = {
                 trackProgressMap = repository.getAllPlaybackProgressMap()
+                recentHistory = repository.getPlaybackHistory()
+                playlists = repository.getAllPlaylistsWithStats()
             },
         )
     }
@@ -230,10 +236,11 @@ fun YtmKmpApp(
         }
     }
 
-    // Initial DB load & demo seed if empty
+    // Initial DB load, demo seed, & Cold Start session restore (paused state)
     LaunchedEffect(Unit) {
         repository.seedDemoDataIfEmpty()
         refreshLocalState()
+        controller.restoreColdStartSession()
         if (session != null) {
             loadHomeFeed()
         }
@@ -282,6 +289,7 @@ fun YtmKmpApp(
                                             AppTab.HOME -> Icons.Default.Home
                                             AppTab.SEARCH -> Icons.Default.Search
                                             AppTab.LIBRARY -> Icons.Default.LibraryMusic
+                                            AppTab.HISTORY -> Icons.Default.History
                                             AppTab.SETTINGS -> Icons.Default.Settings
                                         }
                                         NavigationBarItem(
@@ -308,6 +316,7 @@ fun YtmKmpApp(
                                     AppTab.HOME -> Icons.Default.Home
                                     AppTab.SEARCH -> Icons.Default.Search
                                     AppTab.LIBRARY -> Icons.Default.LibraryMusic
+                                    AppTab.HISTORY -> Icons.Default.History
                                     AppTab.SETTINGS -> Icons.Default.Settings
                                 }
                                 NavigationRailItem(
@@ -436,12 +445,9 @@ fun YtmKmpApp(
                                     onResumePlaylist = { stats ->
                                         scope.launch {
                                             val plTracks = repository.getTracks(stats.playlist.id)
-                                            val target = plTracks.firstOrNull { it.videoId == stats.playlist.lastTrackId }
-                                                ?: plTracks.firstOrNull()
-                                            if (target != null) {
-                                                val sec = InnerTubeJson.parseDurationSeconds(stats.playlist.lastTimestamp.orEmpty())
+                                            if (plTracks.isNotEmpty()) {
                                                 activePlaylistId = stats.playlist.id
-                                                controller.playFromPlaylist(plTracks, target, startPositionSeconds = sec)
+                                                controller.playPlaylistWithResume(stats.playlist.id, plTracks)
                                                 showNowPlaying = true
                                             }
                                         }
@@ -453,19 +459,22 @@ fun YtmKmpApp(
                                         controller.enqueueTrack(rt.toQueueTrack())
                                     },
                                     onPlayHistoryItem = { hist ->
+                                        val canResume = shouldAutoResumeProgress(hist.positionMs, hist.durationMs)
+                                        val startSec = if (canResume) (hist.positionMs / 1000L).toInt() else null
                                         controller.playSingleTrack(
                                             QueueTrack(
-                                                queueKey = "hist_${hist.id}_${hist.videoId}",
+                                                queueKey = "hist_${hist.videoId}",
                                                 localTrackId = -1L,
-                                                playlistId = hist.playlistId,
+                                                playlistId = "REMOTE",
                                                 videoId = hist.videoId,
                                                 setVideoId = null,
                                                 title = hist.title,
-                                                artistName = hist.artistName,
-                                                duration = "3:30",
-                                                durationSeconds = 210,
-                                                thumbnailUrl = null,
+                                                artistName = hist.artist,
+                                                duration = formatHistoryDuration(hist.durationMs),
+                                                durationSeconds = (hist.durationMs / 1000L).toInt(),
+                                                thumbnailUrl = hist.thumbnailUrl,
                                             ),
+                                            startPositionSeconds = startSec,
                                         )
                                     },
                                     onRefreshRecommendations = ::loadHomeFeed,
@@ -664,8 +673,29 @@ fun YtmKmpApp(
                                             busy = false
                                         }
                                     },
+                                    onResumePlaylist = { stats ->
+                                        scope.launch {
+                                            val plTracks = repository.getTracks(stats.playlist.id)
+                                            if (plTracks.isNotEmpty()) {
+                                                activePlaylistId = stats.playlist.id
+                                                controller.playPlaylistWithResume(stats.playlist.id, plTracks)
+                                                showNowPlaying = true
+                                            }
+                                        }
+                                    },
+                                    onAdvanceCycle = { pid ->
+                                        scope.launch {
+                                            busy = true
+                                            runCatching { controller.advanceActivePlaylistCycle(pid) }
+                                                .onSuccess { refreshLocalState(pid) }
+                                                .onFailure { err -> showMessage("Lỗi qua cycle mới: ${err.message}") }
+                                            busy = false
+                                        }
+                                    },
                                     onPlayTrack = { track ->
-                                        controller.playFromPlaylist(tracks, track)
+                                        scope.launch {
+                                            controller.playPlaylistWithResume(track.playlistId, tracks, forceTrack = track)
+                                        }
                                     },
                                     onMarkPlayed = { track, played ->
                                         scope.launch {
@@ -749,6 +779,42 @@ fun YtmKmpApp(
                                     },
                                 )
 
+                                AppTab.HISTORY -> HistoryScreen(
+                                    historyItems = recentHistory,
+                                    onPlayHistoryItem = { hist, resumeFromSaved ->
+                                        val startSec = if (resumeFromSaved) (hist.positionMs / 1000L).toInt() else 0
+                                        controller.playSingleTrack(
+                                            QueueTrack(
+                                                queueKey = "hist_${hist.videoId}",
+                                                localTrackId = -1L,
+                                                playlistId = "REMOTE",
+                                                videoId = hist.videoId,
+                                                setVideoId = null,
+                                                title = hist.title,
+                                                artistName = hist.artist,
+                                                duration = formatHistoryDuration(hist.durationMs),
+                                                durationSeconds = (hist.durationMs / 1000L).toInt(),
+                                                thumbnailUrl = hist.thumbnailUrl,
+                                            ),
+                                            startPositionSeconds = startSec,
+                                        )
+                                        showNowPlaying = true
+                                    },
+                                    onDeleteHistoryItem = { videoId ->
+                                        scope.launch {
+                                            repository.deletePlaybackHistoryItem(videoId)
+                                            recentHistory = repository.getPlaybackHistory()
+                                        }
+                                    },
+                                    onClearAllHistory = {
+                                        scope.launch {
+                                            repository.clearAllPlaybackHistory()
+                                            recentHistory = emptyList()
+                                            showMessage("Đã xóa toàn bộ lịch sử phát.")
+                                        }
+                                    },
+                                )
+
                                 AppTab.SETTINGS -> SettingsScreen(
                                     session = session,
                                     config = shuffleRules,
@@ -803,6 +869,14 @@ fun YtmKmpApp(
                         onSeekSeconds = { controller.seekTo(it) },
                         onSeekMs = { controller.seekToMs(it) },
                         onVolumeChange = { controller.setVolume(it) },
+                        onPlaybackSpeedChange = { controller.setPlaybackSpeed(it) },
+                        onAdvanceCycle = { pid ->
+                            scope.launch {
+                                runCatching { controller.advanceActivePlaylistCycle(pid) }
+                                    .onSuccess { refreshLocalState(pid) }
+                                    .onFailure { err -> showMessage("Lỗi qua cycle mới: ${err.message}") }
+                            }
+                        },
                         onToggleSmartShuffle = { controller.toggleSmartShuffle() },
                         onCycleRepeat = { controller.cycleRepeatMode() },
                         onToggleVideoMode = { controller.toggleVideoMode() },
@@ -810,11 +884,13 @@ fun YtmKmpApp(
                         onSaveResumePoint = { track, mmSs ->
                             scope.launch {
                                 repository.saveResumePoint(track.playlistId, track.videoId, mmSs)
+                                controller.flushSnapshotSync()
                                 refreshLocalState(track.playlistId)
                                 showMessage("Đã lưu điểm dừng '${track.title}' @ $mmSs")
                             }
                         },
                         onOpenSleepTimer = { showSleepTimerDialog = true },
+                        onExtendSleepTimerFiveMin = { controller.extendSleepTimerMinutes(5) },
                         onCancelSleepTimer = { controller.cancelSleepTimer() },
                         onSelectQueueIndex = { idx -> controller.playAtIndex(idx) },
                         onMoveQueueItem = { from, to -> controller.moveQueueItem(from, to) },
@@ -829,6 +905,7 @@ fun YtmKmpApp(
                     sleepTimerFlow = controller.sleepTimer,
                     currentTrackTitle = playerState.currentTrack?.title,
                     onStartMinutes = { mins -> controller.startSleepTimerMinutes(mins) },
+                    onExtendFiveMinutes = { controller.extendSleepTimerMinutes(5) },
                     onStartEndOfTrack = { controller.startSleepAfterCurrentTrack() },
                     onCancel = { controller.cancelSleepTimer() },
                     onDismiss = { showSleepTimerDialog = false },
@@ -849,4 +926,12 @@ fun YtmKmpApp(
             }
         }
     }
+}
+
+private fun formatHistoryDuration(durationMs: Long): String {
+    val totalSec = (durationMs / 1000L).toInt().coerceAtLeast(0)
+    if (totalSec <= 0) return "--:--"
+    val mins = totalSec / 60
+    val secs = totalSec % 60
+    return "${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}"
 }
