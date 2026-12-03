@@ -23,8 +23,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -44,21 +46,63 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ytmkmp.db.PlaybackHistory
+import com.ytmkmp.player.isConsideredWatched
 
 enum class HistoryFilterTab(val label: String) {
     LOCAL("Lịch sử trên máy"),
     YOUTUBE("Lịch sử YouTube"),
 }
 
+fun isHistoryItemWatched(item: PlaybackHistory): Boolean = isConsideredWatched(
+    positionMs = maxOf(item.positionMs, item.maxPositionMs),
+    durationMs = item.durationMs,
+    youtubePercentWatched = item.youtubePercentWatched,
+    isWatchedOnYouTube = item.isWatchedOnYouTube != 0L,
+)
+
 fun filterPlaybackHistory(
     items: List<PlaybackHistory>,
     tab: HistoryFilterTab,
-): List<PlaybackHistory> = when (tab) {
-    HistoryFilterTab.LOCAL -> items
-    HistoryFilterTab.YOUTUBE -> items.filter { it.isWatchedOnYouTube != 0L }
+    hideWatched: Boolean = false,
+): List<PlaybackHistory> {
+    val tabFiltered = when (tab) {
+        HistoryFilterTab.LOCAL -> items
+        HistoryFilterTab.YOUTUBE -> items.filter { it.isWatchedOnYouTube != 0L }
+    }
+    return if (hideWatched) {
+        tabFiltered.filterNot(::isHistoryItemWatched)
+    } else {
+        tabFiltered
+    }
+}
+
+@Composable
+fun WatchedStatusBadge(
+    label: String = "Đã xem (>30s)",
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+        shape = MaterialTheme.shapes.extraSmall,
+        modifier = modifier.border(
+            1.dp,
+            MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f),
+            MaterialTheme.shapes.extraSmall,
+        ),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = FontFamily.Monospace,
+            color = MaterialTheme.colorScheme.secondary,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
 }
 
 @Composable
@@ -81,6 +125,7 @@ fun YouTubeWatchedBadge(
             style = MaterialTheme.typography.labelSmall,
             fontFamily = FontFamily.Monospace,
             color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
         )
     }
@@ -92,15 +137,19 @@ fun HistoryScreen(
     historyItems: List<PlaybackHistory>,
     authenticated: Boolean,
     syncingYouTubeHistory: Boolean,
+    lastYouTubeSyncAtMs: Long = 0L,
     onSyncYouTubeHistory: () -> Unit,
     onPlayHistoryItem: (PlaybackHistory, resumeFromSaved: Boolean) -> Unit,
     onDeleteHistoryItem: (String) -> Unit,
     onClearAllHistory: () -> Unit,
 ) {
     var selectedTab by remember { mutableStateOf(HistoryFilterTab.LOCAL) }
+    var hideWatched by remember { mutableStateOf(false) }
+
     val ytCount = remember(historyItems) { historyItems.count { it.isWatchedOnYouTube != 0L } }
-    val visibleItems = remember(historyItems, selectedTab) {
-        filterPlaybackHistory(historyItems, selectedTab)
+    val watchedCount = remember(historyItems) { historyItems.count(::isHistoryItemWatched) }
+    val visibleItems = remember(historyItems, selectedTab, hideWatched) {
+        filterPlaybackHistory(historyItems, selectedTab, hideWatched)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -109,45 +158,73 @@ fun HistoryScreen(
             modifier = Modifier.fillMaxWidth().wrapContentHeight(),
         ) {
             Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Lịch sử phát (${visibleItems.size})", style = MaterialTheme.typography.titleLarge)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
                         Text(
-                            text = "Gộp tiến độ trên máy & YouTube · Không mất mốc cục bộ",
+                            text = "Lịch sử phát (${visibleItems.size})",
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 2,
+                            softWrap = true,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val syncNote = if (authenticated) {
+                            if (lastYouTubeSyncAtMs > 0L) {
+                                "Auto-Sync YouTube đang bật · Gộp tiến độ máy & YouTube, gạch bỏ khi >30s"
+                            } else {
+                                "Tự động đồng bộ YouTube & tiến độ trên máy · Đánh dấu đã xem khi >30s"
+                            }
+                        } else {
+                            "Lưu toàn bộ bài hát/video đã phát trên máy · Đánh dấu đã nghe khi >30s"
+                        }
+                        Text(
+                            text = syncNote,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 3,
+                            softWrap = true,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    if (authenticated && syncingYouTubeHistory) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.padding(top = 4.dp).size(18.dp),
+                        )
+                    }
+                }
+
+                if (authenticated || historyItems.isNotEmpty()) {
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         if (authenticated) {
                             OutlinedButton(
                                 onClick = onSyncYouTubeHistory,
                                 enabled = !syncingYouTubeHistory,
                             ) {
-                                if (syncingYouTubeHistory) {
-                                    CircularProgressIndicator(
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.Default.CloudSync,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
+                                Icon(
+                                    Icons.Default.CloudSync,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (syncingYouTubeHistory) "Đang đồng bộ..." else "Đồng bộ YT", maxLines = 1)
+                                Text(
+                                    text = if (syncingYouTubeHistory) "Đang đồng bộ..." else "Đồng bộ YT",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                         if (historyItems.isNotEmpty()) {
@@ -155,9 +232,10 @@ fun HistoryScreen(
                                 Icon(
                                     Icons.Default.DeleteSweep,
                                     contentDescription = null,
-                                    modifier = Modifier.padding(end = 6.dp),
+                                    modifier = Modifier.size(16.dp),
                                 )
-                                Text("Xóa tất cả", maxLines = 1)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Xóa tất cả", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -166,16 +244,47 @@ fun HistoryScreen(
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     FilterChip(
                         selected = selectedTab == HistoryFilterTab.LOCAL,
                         onClick = { selectedTab = HistoryFilterTab.LOCAL },
-                        label = { Text("${HistoryFilterTab.LOCAL.label} (${historyItems.size})") },
+                        label = {
+                            Text(
+                                text = "${HistoryFilterTab.LOCAL.label} (${historyItems.size})",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                     FilterChip(
                         selected = selectedTab == HistoryFilterTab.YOUTUBE,
                         onClick = { selectedTab = HistoryFilterTab.YOUTUBE },
-                        label = { Text("${HistoryFilterTab.YOUTUBE.label} ($ytCount)") },
+                        label = {
+                            Text(
+                                text = "${HistoryFilterTab.YOUTUBE.label} ($ytCount)",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                    )
+                    FilterChip(
+                        selected = hideWatched,
+                        onClick = { hideWatched = !hideWatched },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (hideWatched) Icons.Default.VisibilityOff else Icons.Default.DoneAll,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = if (hideWatched) "Đang ẩn đã nghe ($watchedCount)" else "Ẩn đã xem >30s ($watchedCount)",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                 }
             }
@@ -197,12 +306,14 @@ fun HistoryScreen(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     val emptyMsg = when {
+                        hideWatched && historyItems.isNotEmpty() ->
+                            "Tất cả mục trong danh sách này đều đã được nghe/xem (>30s). Tắt 'Ẩn đã xem' để xem lại."
                         selectedTab == HistoryFilterTab.YOUTUBE && !authenticated ->
-                            "Hãy đăng nhập Google / YouTube Music trong Cài đặt để đồng bộ lịch sử đã xem trên YouTube."
+                            "Hãy đăng nhập Google / YouTube Music trong Cài đặt để tự động đồng bộ lịch sử đã xem trên YouTube."
                         selectedTab == HistoryFilterTab.YOUTUBE ->
                             "Chưa có dữ liệu từ Lịch sử YouTube. Bấm 'Đồng bộ YT' để tải danh sách đã xem."
                         else ->
-                            "Chưa có lịch sử phát nào. Hãy phát một bài hát hoặc playlist để hệ thống tự ghi nhận."
+                            "Chưa có lịch sử phát nào. Mọi bài hát hoặc video bạn phát đều sẽ tự động lưu tại đây."
                     }
                     Text(
                         text = emptyMsg,
@@ -220,10 +331,11 @@ fun HistoryScreen(
         } else {
             LazyColumn(
                 contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             ) {
                 items(visibleItems, key = { it.videoId }, contentType = { "playback_history_row" }) { item ->
+                    val watched = isHistoryItemWatched(item)
                     val ratio = when {
                         item.durationMs > 0L && item.positionMs > 0L ->
                             (item.positionMs.toFloat() / item.durationMs.toFloat()).coerceIn(0f, 1f)
@@ -258,13 +370,16 @@ fun HistoryScreen(
                                 Text(
                                     text = item.title,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 4,
+                                    textDecoration = if (watched) TextDecoration.LineThrough else TextDecoration.None,
+                                    color = if (watched) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 3,
+                                    softWrap = true,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Spacer(modifier = Modifier.height(2.dp))
+                                Spacer(modifier = Modifier.height(3.dp))
                                 FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Text(
                                         text = item.artist,
@@ -285,6 +400,15 @@ fun HistoryScreen(
                                         fontFamily = FontFamily.Monospace,
                                         color = if (canResume) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                    if (watched) {
+                                        WatchedStatusBadge(
+                                            label = if (item.durationMs in 1L..30_000L && item.positionMs <= 30_000L) {
+                                                "Đã xem ≥80%"
+                                            } else {
+                                                "Đã xem (>30s)"
+                                            },
+                                        )
+                                    }
                                     if (item.isWatchedOnYouTube != 0L) {
                                         YouTubeWatchedBadge(percentWatched = item.youtubePercentWatched.toInt())
                                     }
@@ -299,7 +423,7 @@ fun HistoryScreen(
                             }
                             IconButton(
                                 onClick = { onPlayHistoryItem(item, canResume) },
-                                modifier = Modifier.width(38.dp),
+                                modifier = Modifier.width(36.dp),
                             ) {
                                 Icon(
                                     Icons.Default.PlayArrow,
@@ -309,7 +433,7 @@ fun HistoryScreen(
                             }
                             IconButton(
                                 onClick = { onDeleteHistoryItem(item.videoId) },
-                                modifier = Modifier.width(38.dp),
+                                modifier = Modifier.width(36.dp),
                             ) {
                                 Icon(
                                     Icons.Default.DeleteOutline,

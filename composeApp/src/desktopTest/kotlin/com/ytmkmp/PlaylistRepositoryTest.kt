@@ -1,9 +1,11 @@
 package com.ytmkmp
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.ytmkmp.api.PlaybackInfo
 import com.ytmkmp.api.PlaylistPrivacy
 import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.api.YouTubeHistoryItem
+import com.ytmkmp.data.HistoryRepository
 import com.ytmkmp.data.PlaylistRepository
 import com.ytmkmp.db.YtmDatabase
 import com.ytmkmp.player.EngineLiveSnapshot
@@ -18,10 +20,14 @@ import com.ytmkmp.player.SUPPORTED_PLAYBACK_SPEEDS
 import com.ytmkmp.player.SleepTimerManager
 import com.ytmkmp.player.SleepTimerMode
 import com.ytmkmp.player.computeSmartResumePosition
+import com.ytmkmp.player.isConsideredWatched
+import com.ytmkmp.player.isTrackPlayedInCurrentCycle
+import com.ytmkmp.player.toQueueTrack
 import com.ytmkmp.ui.HistoryFilterTab
 import com.ytmkmp.ui.filterPlaybackHistory
 import com.ytmkmp.ui.filterPlaylistTracks
 import com.ytmkmp.ui.formatSleepCountdown
+import com.ytmkmp.ui.isHistoryItemWatched
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -972,5 +978,353 @@ class PlaylistRepositoryTest {
         assertEquals(210_000L, repo.getPlaybackProgress("yt_a")?.positionMs)
         assertEquals(204_000L, repo.getPlaybackProgress("yt_b")?.positionMs)
         assertEquals(85L, repo.getPlaybackProgress("yt_b")?.youtubePercentWatched)
+    }
+
+    @Test
+    fun longPauseStreamRecoveryAndNotificationResumePreservePositionAndQueue() = runBlocking {
+        val repo = createInMemoryRepo()
+        val plId = repo.createAndSyncPlaylist(
+            session = null,
+            title = "Long Audio Series",
+            initialTracks = listOf(
+                RemoteTrack("long_vid_01", null, "Episode 1", "Author", "30:00", 1800),
+                RemoteTrack("long_vid_02", null, "Episode 2", "Author", "30:00", 1800),
+            ),
+        )
+        val tracks = repo.getTracks(plId)
+
+        var fakeClockMs = 1_000_000L
+        var streamFetchCount = 0
+        val resolvedUrls = mutableListOf<String>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val engine = PlatformAudioEngine()
+
+        val controller = PlaybackController(
+            engine = engine,
+            repository = repo,
+            scope = scope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+            clockMsProvider = { fakeClockMs },
+            streamResolverOverride = { _, videoId, videoMode ->
+                streamFetchCount++
+                val url = "http://127.0.0.1:9/${videoId}_${streamFetchCount}.m4a?expire=9999999999"
+                resolvedUrls += url
+                PlaybackInfo(
+                    videoId = videoId,
+                    title = "Episode 1",
+                    artistName = "Author",
+                    streamUrl = url,
+                    mimeType = if (videoMode) "video/mp4" else "audio/mp4",
+                    durationSeconds = 1800,
+                    isVideoStream = videoMode,
+                )
+            },
+        )
+
+        controller.playPlaylistWithResume(plId, tracks)
+        kotlinx.coroutines.delay(50L)
+        assertEquals(1, streamFetchCount)
+        assertEquals("long_vid_01", controller.state.value.currentTrack?.videoId)
+        assertEquals(2, controller.state.value.queue.size)
+
+        // Simulate playing up to 240s, pausing, and reconciling snapshot in background (must NOT overwrite pause timestamp!)
+        controller.seekToMs(240_000L)
+        controller.syncFromEngineSnapshot(
+            EngineLiveSnapshot(
+                mediaId = "long_vid_01",
+                isPlaying = false,
+                isBuffering = false,
+                positionMs = 240_000L,
+                durationMs = 1_800_000L,
+            ),
+        )
+        assertFalse(controller.state.value.isPlaying)
+
+        // Advance clock 12 minutes (>= LONG_PAUSE_STREAM_REFRESH_MS & >= SMART_REWIND_IDLE_THRESHOLD_MS)
+        fakeClockMs += 12L * 60_000L
+        // Even if Android Activity resumes and calls syncFromEngineSnapshot again, pause age must remain intact!
+        controller.syncFromEngineSnapshot(
+            EngineLiveSnapshot(
+                mediaId = "long_vid_01",
+                isPlaying = false,
+                isBuffering = false,
+                positionMs = 240_000L,
+                durationMs = 1_800_000L,
+            ),
+        )
+
+        val fetchBeforeResume = streamFetchCount
+        controller.togglePlayPause()
+        kotlinx.coroutines.delay(50L)
+        assertTrue(streamFetchCount > fetchBeforeResume, "Expected fresh stream fetch after long pause")
+        assertEquals(240_000L - PlaybackController.SMART_REWIND_DURATION_MS, controller.progress.value.positionMs)
+        assertEquals(2, controller.state.value.queue.size)
+        assertEquals(plId, controller.state.value.activePlaylistId)
+
+        // Simulate Media3 / vlcj throwing error after resuming stale socket -> auto recovery re-fetches cleanly
+        val fetchBeforeError = streamFetchCount
+        controller.seekToMs(310_000L)
+        engine.onStreamPlaybackFailed?.invoke("HTTP 403 Forbidden")
+        kotlinx.coroutines.delay(50L)
+        assertTrue(streamFetchCount > fetchBeforeError, "Expected auto stream recovery after playback error")
+        assertEquals(310_000L, controller.progress.value.positionMs)
+        assertEquals("long_vid_01", controller.state.value.currentTrack?.videoId)
+
+        // Simulate service dropped (mediaId = null) while paused, then notification Play pressed
+        controller.syncFromEngineSnapshot(
+            EngineLiveSnapshot(
+                mediaId = null,
+                isPlaying = false,
+                isBuffering = false,
+                positionMs = 310_000L,
+                durationMs = 1_800_000L,
+            ),
+        )
+        assertFalse(controller.state.value.streamResolved)
+        val fetchBeforeNotifPlay = streamFetchCount
+        engine.onPlayRequestedWhenIdle?.invoke()
+        kotlinx.coroutines.delay(50L)
+        assertTrue(streamFetchCount > fetchBeforeNotifPlay, "Expected recovery when notification Play pressed while idle")
+        assertEquals("long_vid_01", controller.state.value.currentTrack?.videoId)
+
+        controller.release()
+        scope.cancel()
+    }
+
+    @Test
+    fun watchedOver30SecondsAndShortVideoRuleAppliesToLocalAndYouTubeHistory() = runBlocking {
+        // Exactly 30s is NOT watched yet; > 30s IS watched
+        assertFalse(isConsideredWatched(positionMs = 30_000L, durationMs = 240_000L))
+        assertTrue(isConsideredWatched(positionMs = 30_001L, durationMs = 240_000L))
+
+        // Short video <= 30s requires >= 80% of duration
+        assertFalse(isConsideredWatched(positionMs = 15_000L, durationMs = 20_000L))
+        assertTrue(isConsideredWatched(positionMs = 16_000L, durationMs = 20_000L))
+
+        // YouTube history synced with percentDurationWatched -> converted watchedMs > 30s marks as watched
+        assertTrue(
+            isConsideredWatched(
+                positionMs = 0L,
+                durationMs = 300_000L,
+                youtubePercentWatched = 20L,
+                isWatchedOnYouTube = true,
+            ),
+        )
+        assertFalse(
+            isConsideredWatched(
+                positionMs = 0L,
+                durationMs = 300_000L,
+                youtubePercentWatched = 5L,
+                isWatchedOnYouTube = true,
+            ),
+        )
+
+        val repo = createInMemoryRepo()
+        repo.recordPlaybackHistoryPlay(
+            QueueTrack("k1", -1L, "REMOTE", "loc_watched", null, "Local >30s", "Artist", "3:00", 180, null),
+            positionMs = 35_000L,
+            durationMs = 180_000L,
+        )
+        repo.recordPlaybackHistoryPlay(
+            QueueTrack("k2", -1L, "REMOTE", "loc_unwatched", null, "Local 15s", "Artist", "3:00", 180, null),
+            positionMs = 15_000L,
+            durationMs = 180_000L,
+        )
+        repo.mergeYouTubeHistoryItems(
+            listOf(
+                YouTubeHistoryItem(
+                    videoId = "yt_over_30",
+                    title = "YT Watched 40%",
+                    artistName = "Channel",
+                    duration = "5:00",
+                    durationSeconds = 300,
+                    durationMs = 300_000L,
+                    thumbnailUrl = null,
+                    percentDurationWatched = 40,
+                    watchedPositionMs = 120_000L,
+                ),
+            ),
+            syncNowMs = 50_000L,
+        )
+
+        val all = repo.getPlaybackHistory()
+        assertEquals(2, all.count(::isHistoryItemWatched))
+        val unWatchedOnly = filterPlaybackHistory(all, HistoryFilterTab.LOCAL, hideWatched = true)
+        assertEquals(listOf("loc_unwatched"), unWatchedOnly.map { it.videoId })
+    }
+
+    @Test
+    fun cycleResetClearsStrikeThroughForNewCycleWhilePreservingTotalHistoryAndCounters() = runBlocking {
+        val repo = createInMemoryRepo()
+        val pid = repo.createAndSyncPlaylist(
+            session = null,
+            title = "Audiobook Cycle",
+            initialTracks = listOf(
+                RemoteTrack("d1", null, "Chapter 1", "Narrator", "4:00", 240),
+                RemoteTrack("d2", null, "Chapter 2", "Narrator", "4:00", 240),
+            ),
+        )
+        var fakeClockMs = 100_000L
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlaybackController(
+            engine = PlatformAudioEngine(),
+            repository = repo,
+            scope = scope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = { finished ->
+                val match = repo.getTracks(pid).firstOrNull { it.id == finished.localTrackId }
+                if (match != null) repo.markTrackPlayed(match, true)
+            },
+            clockMsProvider = { fakeClockMs },
+        )
+
+        val tracks = repo.getTracks(pid)
+        controller.playPlaylistWithResume(pid, tracks)
+        kotlinx.coroutines.delay(40L)
+
+        // Advance chapter 1 past 30s (e.g. 45s) -> auto-marked watched (>30s) in Cycle #1!
+        fakeClockMs += 5_000L
+        controller.seekToMs(45_000L)
+        controller.flushSnapshotSync(overridePositionMs = 45_000L, overrideDurationMs = 240_000L)
+
+        val cycle1Tracks = repo.getTracks(pid)
+        val progMap1 = repo.getAllPlaybackProgressMap()
+        val stats1 = repo.getAllPlaylistsWithStats().first { it.playlist.id == pid }
+        assertEquals(1L, cycle1Tracks[0].isPlayedInCycle)
+        assertTrue(isTrackPlayedInCurrentCycle(cycle1Tracks[0].isPlayedInCycle, progMap1["d1"], 240L, stats1.playlist.cycleStartedAt))
+        assertEquals(1, stats1.playedTracks)
+        assertTrue(isHistoryItemWatched(repo.getPlaybackHistory().first { it.videoId == "d1" }))
+
+        // Advance to Cycle #2 -> strike-through MUST reset for Cycle #2 while PlaybackHistory & counters persist
+        fakeClockMs += 10_000L
+        controller.advanceActivePlaylistCycle(pid)
+        kotlinx.coroutines.delay(40L)
+
+        val cycle2Tracks = repo.getTracks(pid)
+        val progMap2 = repo.getAllPlaybackProgressMap()
+        val stats2 = repo.getAllPlaylistsWithStats().first { it.playlist.id == pid }
+        assertEquals(2L, stats2.playlist.currentCycle)
+        assertEquals(1L, stats2.playlist.completedCycles)
+        assertEquals(0, stats2.playedTracks)
+        assertFalse(isTrackPlayedInCurrentCycle(cycle2Tracks[0].isPlayedInCycle, progMap2["d1"], 240L, stats2.playlist.cycleStartedAt))
+        assertFalse(isTrackPlayedInCurrentCycle(cycle2Tracks[1].isPlayedInCycle, progMap2["d2"], 240L, stats2.playlist.cycleStartedAt))
+
+        // Total PlaybackHistory still retains d1 as watched (>30s) across cycles!
+        assertTrue(isHistoryItemWatched(repo.getPlaybackHistory().first { it.videoId == "d1" }))
+
+        // Re-listening to d1 for >30s inside Cycle #2 marks it struck-through for Cycle #2 again
+        fakeClockMs += 5_000L
+        controller.seekToMs(32_000L)
+        controller.flushSnapshotSync(overridePositionMs = 32_000L, overrideDurationMs = 240_000L)
+        val stats2After = repo.getAllPlaylistsWithStats().first { it.playlist.id == pid }
+        assertEquals(1, stats2After.playedTracks)
+
+        controller.release()
+        scope.cancel()
+    }
+
+    @Test
+    fun fullHistoryWithoutPlaylistAndDirectSearchVideoPlaybackWorkSeamlessly() = runBlocking {
+        val repo = createInMemoryRepo()
+        repo.seedDemoDataIfEmpty()
+        repo.upsertPlaylistResume("DEMO_FOCUS", "d2", 1, 55_000L, 225_000L, 1, 0, 1_000L)
+
+        var lastVideoModeUsed: Boolean? = null
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlaybackController(
+            engine = PlatformAudioEngine(),
+            repository = repo,
+            scope = scope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+            streamResolverOverride = { _, videoId, videoMode ->
+                lastVideoModeUsed = videoMode
+                PlaybackInfo(
+                    videoId = videoId,
+                    title = "Standalone Video $videoId",
+                    artistName = "Search Channel",
+                    streamUrl = "http://127.0.0.1:9/$videoId.mp4?expire=9999999999",
+                    mimeType = if (videoMode) "video/mp4" else "audio/mp4",
+                    durationSeconds = 600,
+                    isVideoStream = videoMode,
+                )
+            },
+        )
+
+        // Direct play from Search result WITHOUT adding to any playlist (first audio-only, then videoMode=true)
+        val searchResult = RemoteTrack("search_vid_99", null, "Full Lecture 99", "Channel Z", "10:00", 600)
+        controller.playSingleTrack(searchResult.toQueueTrack())
+        kotlinx.coroutines.delay(50L)
+        assertEquals(false, lastVideoModeUsed)
+        assertNull(controller.state.value.activePlaylistId)
+
+        controller.seekToMs(75_000L)
+        controller.toggleVideoMode()
+        kotlinx.coroutines.delay(50L)
+        assertEquals(true, lastVideoModeUsed)
+        assertEquals(75_000L, controller.progress.value.positionMs)
+        controller.flushSnapshotSync(overridePositionMs = 75_000L, overrideDurationMs = 600_000L)
+
+        // Verify standalone track saved to PlaybackHistory & PlaybackProgress and DEMO_FOCUS resume remained untouched
+        val histEntry = repo.getPlaybackHistory().firstOrNull { it.videoId == "search_vid_99" }
+        assertNotNull(histEntry)
+        assertEquals(75_000L, histEntry.positionMs)
+        assertTrue(isHistoryItemWatched(histEntry))
+        assertEquals("d2", repo.getPlaylistResume("DEMO_FOCUS")?.videoId)
+        assertEquals(55_000L, repo.getPlaylistResume("DEMO_FOCUS")?.positionMs)
+
+        // Verify YouTube FEhistory standalone item (not in any playlist) also persists fully
+        repo.mergeYouTubeHistoryItems(
+            listOf(
+                YouTubeHistoryItem(
+                    videoId = "yt_standalone_77",
+                    title = "Standalone YT Podcast",
+                    artistName = "Podcaster",
+                    duration = "20:00",
+                    durationSeconds = 1200,
+                    durationMs = 1_200_000L,
+                    thumbnailUrl = null,
+                    percentDurationWatched = 30,
+                    watchedPositionMs = 360_000L,
+                ),
+            ),
+            syncNowMs = 99_000L,
+        )
+        val ytStandalone = repo.getPlaybackHistory().firstOrNull { it.videoId == "yt_standalone_77" }
+        assertNotNull(ytStandalone)
+        assertEquals(360_000L, ytStandalone.positionMs)
+        assertEquals(1L, ytStandalone.isWatchedOnYouTube)
+        assertTrue(isHistoryItemWatched(ytStandalone))
+
+        controller.release()
+        scope.cancel()
+    }
+
+    @Test
+    fun autoSyncIntervalThresholdWorksAndTriggersOnlyWhenStale() = runBlocking {
+        val repo = createInMemoryRepo()
+        val t0 = 1_000_000L
+        assertTrue(repo.shouldAutoSyncYouTubeHistory(nowMs = t0))
+
+        repo.mergeYouTubeHistoryItems(
+            listOf(
+                YouTubeHistoryItem(
+                    videoId = "auto_sync_1",
+                    title = "Track Auto",
+                    artistName = "Artist",
+                    duration = "3:00",
+                    durationSeconds = 180,
+                    durationMs = 180_000L,
+                    thumbnailUrl = null,
+                    percentDurationWatched = 50,
+                    watchedPositionMs = 90_000L,
+                ),
+            ),
+            syncNowMs = t0,
+        )
+
+        assertFalse(repo.shouldAutoSyncYouTubeHistory(nowMs = t0 + 4L * 60_000L))
+        assertTrue(repo.shouldAutoSyncYouTubeHistory(nowMs = t0 + HistoryRepository.AUTO_SYNC_INTERVAL_MS))
     }
 }

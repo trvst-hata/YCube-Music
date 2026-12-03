@@ -54,6 +54,7 @@ actual class DatabaseDriverFactory(private val context: Context) {
                             thumbnailUrl TEXT,
                             durationMs INTEGER NOT NULL,
                             positionMs INTEGER NOT NULL,
+                            maxPositionMs INTEGER NOT NULL DEFAULT 0,
                             playCount INTEGER NOT NULL DEFAULT 1,
                             lastPlayedAt INTEGER NOT NULL,
                             isWatchedOnYouTube INTEGER NOT NULL DEFAULT 0,
@@ -122,6 +123,7 @@ actual class DatabaseDriverFactory(private val context: Context) {
                     ensureTableColumn(db, "PlaybackProgress", "youtubePercentWatched", "INTEGER NOT NULL DEFAULT 0")
                     ensureTableColumn(db, "PlaybackHistory", "isWatchedOnYouTube", "INTEGER NOT NULL DEFAULT 0")
                     ensureTableColumn(db, "PlaybackHistory", "youtubePercentWatched", "INTEGER NOT NULL DEFAULT 0")
+                    ensureTableColumn(db, "PlaybackHistory", "maxPositionMs", "INTEGER NOT NULL DEFAULT 0")
                 }
             },
         )

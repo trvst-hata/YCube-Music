@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -63,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ytmkmp.api.RemoteBrowseItem
@@ -71,6 +73,7 @@ import com.ytmkmp.api.SearchFilter
 import com.ytmkmp.api.SearchResponse
 import com.ytmkmp.data.PlaylistStats
 import com.ytmkmp.db.PlaybackProgress
+import com.ytmkmp.player.isConsideredWatched
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -103,9 +106,28 @@ fun SearchScreen(
 ) {
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(SearchFilter.ALL) }
+    var hideWatched by remember { mutableStateOf(false) }
     var showReviewDialog by remember { mutableStateOf(false) }
     var showSuggestionsBox by remember { mutableStateOf(false) }
     val selectedList = selectedTracks.values.toList()
+
+    fun isRemoteTrackWatched(t: RemoteTrack): Boolean {
+        val prog = trackProgressMap[t.videoId] ?: return false
+        val effDur = prog.durationMs.takeIf { it > 0L } ?: (t.durationSeconds.coerceAtLeast(0) * 1000L)
+        return isConsideredWatched(
+            positionMs = prog.positionMs,
+            durationMs = effDur,
+            youtubePercentWatched = prog.youtubePercentWatched,
+            isWatchedOnYouTube = prog.isWatchedOnYouTube != 0L,
+        )
+    }
+
+    val visibleSearchTracks = remember(response.tracks, hideWatched, trackProgressMap) {
+        if (hideWatched) response.tracks.filterNot(::isRemoteTrackWatched) else response.tracks
+    }
+    val visibleBrowseTracks = remember(browseDetailTracks, hideWatched, trackProgressMap) {
+        if (hideWatched) browseDetailTracks.filterNot(::isRemoteTrackWatched) else browseDetailTracks
+    }
 
     fun submitSearch(targetQuery: String) {
         val clean = targetQuery.trim()
@@ -298,6 +320,13 @@ fun SearchScreen(
                         label = { Text(f.label) },
                     )
                 }
+                item(key = "hide_watched_chip", contentType = { "search_filter_chip" }) {
+                    FilterChip(
+                        selected = hideWatched,
+                        onClick = { hideWatched = !hideWatched },
+                        label = { Text("Ẩn đã xem >30s", maxLines = 1) },
+                    )
+                }
             }
 
             if (!authenticated) {
@@ -333,7 +362,7 @@ fun SearchScreen(
                     )
                 }
                 TrackSearchResultList(
-                    tracks = browseDetailTracks,
+                    tracks = visibleBrowseTracks,
                     playlists = playlists,
                     trackProgressMap = trackProgressMap,
                     selectedVideoIds = selectedTracks.keys,
@@ -415,7 +444,7 @@ fun SearchScreen(
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                         }
                     }
-                    items(response.tracks, key = { "tr_${it.videoId}" }, contentType = { "search_track_row" }) { track ->
+                    items(visibleSearchTracks, key = { "tr_${it.videoId}" }, contentType = { "search_track_row" }) { track ->
                         TrackSearchRow(
                             track = track,
                             progress = trackProgressMap[track.videoId],
@@ -608,6 +637,12 @@ private fun TrackSearchRow(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val effDurMs = progress?.durationMs?.takeIf { it > 0L } ?: (track.durationSeconds.coerceAtLeast(0) * 1000L)
+    val isWatched = progress != null && isConsideredWatched(
+        positionMs = progress.positionMs,
+        durationMs = effDurMs,
+        youtubePercentWatched = progress.youtubePercentWatched,
+        isWatchedOnYouTube = progress.isWatchedOnYouTube != 0L,
+    )
     val watchedRatio = when {
         progress != null && effDurMs > 0L && progress.positionMs > 0L ->
             (progress.positionMs.toFloat() / effDurMs.toFloat()).coerceIn(0f, 1f)
@@ -645,6 +680,8 @@ private fun TrackSearchRow(
             Text(
                 text = track.title,
                 style = MaterialTheme.typography.bodyMedium,
+                textDecoration = if (isWatched) TextDecoration.LineThrough else TextDecoration.None,
+                color = if (isWatched) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
                 maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -664,6 +701,9 @@ private fun TrackSearchRow(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (isWatched) {
+                    WatchedStatusBadge(label = "Đã xem (>30s)")
+                }
                 if (progress != null && progress.isWatchedOnYouTube != 0L) {
                     YouTubeWatchedBadge(percentWatched = progress.youtubePercentWatched.toInt())
                 } else if (progress != null && progress.positionMs > 5_000L) {
@@ -682,6 +722,16 @@ private fun TrackSearchRow(
                     modifier = Modifier.fillMaxWidth().height(2.dp),
                 )
             }
+        }
+        IconButton(
+            onClick = onPlay,
+            modifier = Modifier.width(36.dp),
+        ) {
+            Icon(
+                Icons.Default.PlayArrow,
+                contentDescription = "Phát / Xem ngay",
+                tint = MaterialTheme.colorScheme.primary,
+            )
         }
         IconButton(
             onClick = onEnqueue,

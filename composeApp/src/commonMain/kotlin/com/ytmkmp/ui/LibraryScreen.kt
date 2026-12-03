@@ -76,6 +76,7 @@ import com.ytmkmp.api.RemoteBrowseItem
 import com.ytmkmp.data.PlaylistStats
 import com.ytmkmp.db.PlaybackProgress
 import com.ytmkmp.db.TrackEntity
+import com.ytmkmp.player.isTrackPlayedInCurrentCycle
 import kotlinx.coroutines.launch
 
 @Immutable
@@ -542,8 +543,27 @@ private fun TrackListPane(
     modifier: Modifier = Modifier,
 ) {
     var inPlaylistQuery by remember(activeStats?.playlist?.id) { mutableStateOf("") }
+    var hidePlayedInCycle by remember(activeStats?.playlist?.id) { mutableStateOf(false) }
+    val cycleStartedAt = activeStats?.resumeState?.cycleStartedAt?.takeIf { it > 0L }
+        ?: activeStats?.playlist?.cycleStartedAt
+        ?: 0L
     val filteredEntries = remember(tracks, inPlaylistQuery) {
         filterPlaylistTracks(tracks, inPlaylistQuery)
+    }
+    val visibleEntries = remember(filteredEntries, hidePlayedInCycle, trackProgressMap, cycleStartedAt) {
+        if (!hidePlayedInCycle) {
+            filteredEntries
+        } else {
+            filteredEntries.filterNot { entry ->
+                val t = entry.track
+                isTrackPlayedInCurrentCycle(
+                    isPlayedInCycleFlag = t.isPlayedInCycle,
+                    progress = trackProgressMap[t.videoId],
+                    durationSeconds = t.durationSeconds,
+                    cycleStartedAtMs = cycleStartedAt,
+                )
+            }
+        }
     }
 
     Box(modifier = modifier) {
@@ -693,13 +713,23 @@ private fun TrackListPane(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            if (inPlaylistQuery.isNotBlank()) {
-                                Text(
-                                    text = "Tìm thấy ${filteredEntries.size}/${tracks.size}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.primary,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                FilterChip(
+                                    selected = hidePlayedInCycle,
+                                    onClick = { hidePlayedInCycle = !hidePlayedInCycle },
+                                    label = { Text("Ẩn đã nghe", maxLines = 1) },
                                 )
+                                if (inPlaylistQuery.isNotBlank()) {
+                                    Text(
+                                        text = "${visibleEntries.size}/${tracks.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
                             }
                         }
                     }
@@ -707,7 +737,7 @@ private fun TrackListPane(
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-            if (tracks.isNotEmpty() && filteredEntries.isEmpty() && inPlaylistQuery.isNotBlank()) {
+            if (tracks.isNotEmpty() && visibleEntries.isEmpty() && (inPlaylistQuery.isNotBlank() || hidePlayedInCycle)) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
@@ -717,12 +747,22 @@ private fun TrackListPane(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "Không có video/bài hát nào khớp \"$inPlaylistQuery\".",
+                            text = if (inPlaylistQuery.isNotBlank()) {
+                                "Không có video/bài hát nào khớp \"$inPlaylistQuery\"."
+                            } else {
+                                val cNum = activeStats?.resumeState?.currentCycle ?: activeStats?.playlist?.currentCycle ?: 1L
+                                "Tất cả bài trong Cycle #$cNum đã được đánh dấu đã nghe (>30s)."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        OutlinedButton(onClick = { inPlaylistQuery = "" }) {
-                            Text("Xóa từ khóa tìm kiếm")
+                        OutlinedButton(
+                            onClick = {
+                                inPlaylistQuery = ""
+                                hidePlayedInCycle = false
+                            },
+                        ) {
+                            Text("Hiện lại toàn bộ danh sách")
                         }
                     }
                 }
@@ -731,12 +771,17 @@ private fun TrackListPane(
                     contentPadding = PaddingValues(bottom = if (selectedTrackIds.isNotEmpty()) 96.dp else 12.dp),
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 ) {
-                    items(filteredEntries, key = { it.track.id }, contentType = { "library_track" }) { entry ->
+                    items(visibleEntries, key = { it.track.id }, contentType = { "library_track" }) { entry ->
                         val track = entry.track
-                        val isPlayed = track.isPlayedInCycle != 0L
+                        val progress = trackProgressMap[track.videoId]
+                        val isPlayed = isTrackPlayedInCurrentCycle(
+                            isPlayedInCycleFlag = track.isPlayedInCycle,
+                            progress = progress,
+                            durationSeconds = track.durationSeconds,
+                            cycleStartedAtMs = cycleStartedAt,
+                        )
                         val isSelected = track.id in selectedTrackIds
                         val isResumeTarget = activeStats?.playlist?.lastTrackId == track.videoId
-                        val progress = trackProgressMap[track.videoId]
                         val watchedOnYt = progress != null && progress.isWatchedOnYouTube != 0L
                         val progressRatio = when {
                             progress != null && progress.durationMs > 0L && progress.positionMs > 0L ->
@@ -808,6 +853,9 @@ private fun TrackListPane(
                                             fontFamily = FontFamily.Monospace,
                                             color = MaterialTheme.colorScheme.primary,
                                         )
+                                    }
+                                    if (isPlayed) {
+                                        WatchedStatusBadge(label = "Đã nghe (>30s)")
                                     }
                                     if (watchedOnYt) {
                                         YouTubeWatchedBadge(percentWatched = progress!!.youtubePercentWatched.toInt())

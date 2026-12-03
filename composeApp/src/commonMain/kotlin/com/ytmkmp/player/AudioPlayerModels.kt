@@ -69,7 +69,7 @@ data class QueueTrack(
             }
 
     val isDemoTrack: Boolean
-        get() = playlistId.startsWith("DEMO_") || (videoId.length < 6 && (videoId.startsWith("d") || videoId.startsWith("v")))
+        get() = videoId.length < 6 && (videoId.startsWith("d") || videoId.startsWith("v"))
 }
 
 fun TrackEntity.toQueueTrack(uniqueSuffix: String = id.toString()): QueueTrack = QueueTrack(
@@ -156,6 +156,8 @@ expect class PlatformAudioEngine {
     var onMediaNextRequested: (() -> Unit)?
     var onMediaPreviousRequested: (() -> Unit)?
     var onSleepTimerExpired: (() -> Unit)?
+    var onStreamPlaybackFailed: ((String) -> Unit)?
+    var onPlayRequestedWhenIdle: (() -> Unit)?
 
     fun refreshPlaybackState()
 

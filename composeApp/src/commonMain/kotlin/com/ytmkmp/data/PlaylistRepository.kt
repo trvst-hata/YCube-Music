@@ -24,6 +24,7 @@ import com.ytmkmp.db.TrackEntity
 import com.ytmkmp.db.YtmDatabase
 import com.ytmkmp.player.QueueTrack
 import com.ytmkmp.player.RepeatMode
+import com.ytmkmp.player.isTrackPlayedInCurrentCycle
 import com.ytmkmp.shuffle.ShuffleEngine
 import com.ytmkmp.shuffle.ShufflePlanResult
 import com.ytmkmp.shuffle.ShuffleRuleConfig
@@ -56,9 +57,11 @@ class PlaylistRepository(
 
     suspend fun getAllPlaylistsWithStats(): List<PlaylistStats> = withContext(Dispatchers.Default) {
         val resumeMap = q.selectAllPlaylistResumes().executeAsList().associateBy { it.playlistId }
+        val progressMap = q.selectAllProgress().executeAsList().associateBy { it.videoId }
         q.selectAllPlaylists().executeAsList().map { pl ->
             val tracks = q.selectTracksByPlaylist(pl.id).executeAsList()
             val resume = resumeMap[pl.id]
+            val cycleStartedAt = resume?.cycleStartedAt?.takeIf { it > 0L } ?: pl.cycleStartedAt
             val resumeTitle = resume?.let { r ->
                 tracks.firstOrNull { it.videoId == r.videoId }?.title
                     ?: tracks.getOrNull(r.trackIndex.toInt())?.title
@@ -66,7 +69,14 @@ class PlaylistRepository(
             PlaylistStats(
                 playlist = pl,
                 totalTracks = tracks.size,
-                playedTracks = tracks.count { it.isPlayedInCycle != 0L },
+                playedTracks = tracks.count { track ->
+                    isTrackPlayedInCurrentCycle(
+                        isPlayedInCycleFlag = track.isPlayedInCycle,
+                        progress = progressMap[track.videoId],
+                        durationSeconds = track.durationSeconds,
+                        cycleStartedAtMs = cycleStartedAt,
+                    )
+                },
                 resumeState = resume,
                 resumeTrackTitle = resumeTitle,
             )
@@ -269,6 +279,15 @@ class PlaylistRepository(
         )
     }
 
+    fun markTrackWatchedInCycleSync(
+        trackId: Long,
+        watchedAtMs: Long = currentUnixMillis(),
+    ): Boolean {
+        if (trackId < 0L) return false
+        q.markTrackWatchedInCycle(lastPlayedAt = watchedAtMs, id = trackId)
+        return true
+    }
+
     suspend fun markTrackPlayed(
         track: TrackEntity,
         played: Boolean,
@@ -276,9 +295,10 @@ class PlaylistRepository(
         val now = currentUnixMillis()
         var rolledOver = false
         db.transaction {
+            val shouldIncrementPlayCount = played && track.isPlayedInCycle == 0L
             q.markTrackPlayed(
                 isPlayedInCycle = if (played) 1L else 0L,
-                playCount = if (played) 1L else 0L,
+                playCount = if (shouldIncrementPlayCount) 1L else 0L,
                 lastPlayedAt = if (played) now else track.lastPlayedAt,
                 id = track.id,
             )
@@ -319,8 +339,11 @@ class PlaylistRepository(
         rolledOver
     }
 
-    suspend fun advanceToNextCycle(playlistId: String): PlaylistResumeState = withContext(Dispatchers.Default) {
-        val now = currentUnixMillis()
+    suspend fun advanceToNextCycle(
+        playlistId: String,
+        nowMs: Long = currentUnixMillis(),
+    ): PlaylistResumeState = withContext(Dispatchers.Default) {
+        val now = nowMs
         db.transactionWithResult {
             val pl = q.selectPlaylistById(playlistId).executeAsOneOrNull()
                 ?: error("Playlist $playlistId not found")
@@ -493,6 +516,13 @@ class PlaylistRepository(
         fallbackDescription: String? = null,
     ): List<VideoChapter> = client.fetchChapters(session, videoId, fallbackDescription)
 
+    suspend fun getLastYouTubeSyncAt(): Long = historyRepository.getLastYouTubeSyncAt()
+
+    suspend fun shouldAutoSyncYouTubeHistory(
+        nowMs: Long = currentUnixMillis(),
+        minIntervalMs: Long = HistoryRepository.AUTO_SYNC_INTERVAL_MS,
+    ): Boolean = historyRepository.shouldAutoSyncYouTubeHistory(nowMs, minIntervalMs)
+
     suspend fun syncYouTubeWatchHistory(
         session: AuthSession,
         maxPages: Int = 5,
@@ -540,7 +570,8 @@ class PlaylistRepository(
         videoId: String,
         positionMs: Long,
         durationMs: Long,
-    ) = historyRepository.updatePlaybackHistoryPositionSync(videoId, positionMs, durationMs)
+        fallbackTrack: QueueTrack? = null,
+    ) = historyRepository.updatePlaybackHistoryPositionSync(videoId, positionMs, durationMs, fallbackTrack)
 
     suspend fun getPlaybackHistory(limit: Long = 300): List<PlaybackHistory> =
         historyRepository.getPlaybackHistory(limit)

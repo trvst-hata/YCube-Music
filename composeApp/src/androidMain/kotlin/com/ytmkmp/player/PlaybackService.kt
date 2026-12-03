@@ -110,6 +110,12 @@ class PlaybackService : MediaSessionService() {
                 }
             }
 
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                val posMs = player.currentPosition.coerceAtLeast(0L)
+                val durMs = player.duration.takeIf { it > 0L } ?: 0L
+                runCatching { onSyncPersistState?.invoke(posMs, durMs, "SERVICE_PLAYER_ERROR") }
+            }
+
             override fun onPositionDiscontinuity(
                 oldPosition: Player.PositionInfo,
                 newPosition: Player.PositionInfo,
@@ -152,6 +158,22 @@ class PlaybackService : MediaSessionService() {
                     Player.COMMAND_SEEK_TO_PREVIOUS,
                     Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> true
                     else -> super.isCommandAvailable(command)
+                }
+            }
+
+            override fun play() {
+                if (player.currentMediaItem == null || player.playbackState == Player.STATE_IDLE || player.playerError != null) {
+                    onPlayWhenIdleAction?.invoke() ?: super.play()
+                } else {
+                    super.play()
+                }
+            }
+
+            override fun prepare() {
+                if (player.currentMediaItem == null) {
+                    onPlayWhenIdleAction?.invoke() ?: super.prepare()
+                } else {
+                    super.prepare()
                 }
             }
 
@@ -249,6 +271,9 @@ class PlaybackService : MediaSessionService() {
 
         @Volatile
         var onSleepTimerExpired: (() -> Unit)? = null
+
+        @Volatile
+        var onPlayWhenIdleAction: (() -> Unit)? = null
 
         @Volatile
         var onSeekNotificationAction: ((positionMs: Long) -> Unit)? = null

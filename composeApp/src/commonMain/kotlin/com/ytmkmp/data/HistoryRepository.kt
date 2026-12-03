@@ -39,6 +39,18 @@ class HistoryRepository(
 ) {
     private val q = db.ytmDatabaseQueries
 
+    suspend fun getLastYouTubeSyncAt(): Long = withContext(Dispatchers.Default) {
+        q.getSyncMetaInt(KEY_LAST_YT_HISTORY_SYNC_AT).executeAsOneOrNull() ?: 0L
+    }
+
+    suspend fun shouldAutoSyncYouTubeHistory(
+        nowMs: Long = currentUnixMillis(),
+        minIntervalMs: Long = AUTO_SYNC_INTERVAL_MS,
+    ): Boolean {
+        val lastSync = getLastYouTubeSyncAt()
+        return lastSync <= 0L || (nowMs - lastSync) >= minIntervalMs
+    }
+
     suspend fun syncYouTubeWatchHistory(
         session: AuthSession,
         maxPages: Int = 5,
@@ -216,15 +228,33 @@ class HistoryRepository(
         videoId: String,
         positionMs: Long,
         durationMs: Long,
+        fallbackTrack: QueueTrack? = null,
     ) {
         if (videoId.isBlank()) return
         val now = currentUnixMillis()
-        q.updatePlaybackHistoryPosition(
-            positionMs = positionMs.coerceAtLeast(0L),
-            durationMs = durationMs.coerceAtLeast(0L),
-            lastPlayedAt = now,
-            videoId = videoId,
-        )
+        val safePos = positionMs.coerceAtLeast(0L)
+        val safeDur = durationMs.coerceAtLeast(0L)
+        val existing = q.getPlaybackHistoryByVideoId(videoId).executeAsOneOrNull()
+        if (existing != null) {
+            q.updatePlaybackHistoryPosition(
+                positionMs = safePos,
+                durationMs = safeDur,
+                lastPlayedAt = now,
+                videoId = videoId,
+            )
+        } else if (fallbackTrack != null) {
+            val resolvedDur = safeDur.takeIf { it > 0L }
+                ?: (fallbackTrack.durationSeconds.coerceAtLeast(0) * 1000L)
+            q.upsertPlaybackHistoryPosition(
+                videoId = videoId,
+                title = fallbackTrack.title,
+                artist = fallbackTrack.artistName,
+                thumbnailUrl = fallbackTrack.resolvedThumbnailUrl,
+                durationMs = resolvedDur,
+                positionMs = safePos,
+                lastPlayedAt = now,
+            )
+        }
     }
 
     suspend fun getPlaybackHistory(limit: Long = 300): List<PlaybackHistory> = withContext(Dispatchers.Default) {
@@ -241,5 +271,6 @@ class HistoryRepository(
 
     companion object {
         const val KEY_LAST_YT_HISTORY_SYNC_AT = "last_youtube_history_sync_at"
+        const val AUTO_SYNC_INTERVAL_MS = 5 * 60_000L
     }
 }

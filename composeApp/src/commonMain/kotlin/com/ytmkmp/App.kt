@@ -80,6 +80,7 @@ import com.ytmkmp.ui.SettingsScreen
 import com.ytmkmp.ui.SleepTimerDialog
 import com.ytmkmp.ui.YtmAppTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private enum class AppTab(val label: String) {
@@ -141,6 +142,7 @@ fun YtmKmpApp(
     var shuffleRules by remember { mutableStateOf(ShuffleRuleConfig()) }
     var recentHistory by remember { mutableStateOf<List<PlaybackHistory>>(emptyList()) }
     var syncingYouTubeHistory by remember { mutableStateOf(false) }
+    var lastYouTubeSyncAtMs by remember { mutableStateOf(0L) }
     var playbackLogs by remember { mutableStateOf<List<PlaybackLog>>(emptyList()) }
     var audioCacheBytes by remember { mutableStateOf(0L) }
     var imageCacheCount by remember { mutableStateOf(0) }
@@ -155,6 +157,7 @@ fun YtmKmpApp(
         trackProgressMap = repository.getAllPlaybackProgressMap()
         shuffleRules = repository.getShuffleRules()
         recentHistory = repository.getPlaybackHistory()
+        lastYouTubeSyncAtMs = repository.getLastYouTubeSyncAt()
         playbackLogs = repository.getRecentPlaybackLogs()
         recentSearchQueries = repository.getRecentSearchQueries()
         audioCacheBytes = audioEngine.getCacheSizeBytes()
@@ -241,7 +244,7 @@ fun YtmKmpApp(
         }
     }
 
-    fun syncYouTubeHistory(notifyUser: Boolean = true) {
+    fun syncYouTubeHistory(notifyUser: Boolean = true, force: Boolean = false) {
         val activeSession = session
         if (activeSession == null) {
             if (notifyUser) showAuthDialog = true
@@ -249,11 +252,15 @@ fun YtmKmpApp(
         }
         if (syncingYouTubeHistory) return
         scope.launch {
+            if (!force && !repository.shouldAutoSyncYouTubeHistory()) {
+                return@launch
+            }
             syncingYouTubeHistory = true
             runCatching { repository.syncYouTubeWatchHistory(activeSession) }
                 .onSuccess { count ->
                     trackProgressMap = repository.getAllPlaybackProgressMap()
                     recentHistory = repository.getPlaybackHistory()
+                    lastYouTubeSyncAtMs = repository.getLastYouTubeSyncAt()
                     if (notifyUser) {
                         showMessage("Đã đồng bộ $count mục từ Lịch sử YouTube.")
                     }
@@ -274,7 +281,23 @@ fun YtmKmpApp(
         controller.restoreColdStartSession()
         if (session != null) {
             loadHomeFeed()
-            syncYouTubeHistory(notifyUser = false)
+            syncYouTubeHistory(notifyUser = false, force = false)
+        }
+    }
+
+    // Auto-Sync when opening History tab (if never synced or older than 5 minutes)
+    LaunchedEffect(activeTab, session) {
+        if (activeTab == AppTab.HISTORY && session != null) {
+            syncYouTubeHistory(notifyUser = false, force = false)
+        }
+    }
+
+    // Periodic background Auto-Sync while authenticated
+    LaunchedEffect(session) {
+        val activeSession = session ?: return@LaunchedEffect
+        while (isActive && session === activeSession) {
+            delay(60_000L)
+            syncYouTubeHistory(notifyUser = false, force = false)
         }
     }
 
@@ -486,6 +509,9 @@ fun YtmKmpApp(
                                     },
                                     onPlayRemoteTrack = { rt ->
                                         controller.playSingleTrack(rt.toQueueTrack())
+                                        if (playerState.videoMode) {
+                                            showNowPlaying = true
+                                        }
                                     },
                                     onEnqueueRemoteTrack = { rt ->
                                         controller.enqueueTrack(rt.toQueueTrack())
@@ -625,6 +651,9 @@ fun YtmKmpApp(
                                     },
                                     onPlayRemoteTrack = { rt ->
                                         controller.playSingleTrack(rt.toQueueTrack())
+                                        if (playerState.videoMode) {
+                                            showNowPlaying = true
+                                        }
                                     },
                                     onClonePlaylist = { item, saveToAccount ->
                                         scope.launch {
@@ -817,7 +846,8 @@ fun YtmKmpApp(
                                     historyItems = recentHistory,
                                     authenticated = session != null,
                                     syncingYouTubeHistory = syncingYouTubeHistory,
-                                    onSyncYouTubeHistory = { syncYouTubeHistory(notifyUser = true) },
+                                    lastYouTubeSyncAtMs = lastYouTubeSyncAtMs,
+                                    onSyncYouTubeHistory = { syncYouTubeHistory(notifyUser = true, force = true) },
                                     onPlayHistoryItem = { hist, resumeFromSaved ->
                                         val startMs = if (resumeFromSaved) hist.positionMs else 0L
                                         controller.playSingleTrack(
@@ -967,7 +997,7 @@ fun YtmKmpApp(
                         session = captured
                         showAuthDialog = false
                         loadHomeFeed()
-                        syncYouTubeHistory(notifyUser = false)
+                        syncYouTubeHistory(notifyUser = false, force = true)
                         showMessage("Đăng nhập thành công! Đã lưu cookie mã hóa local.")
                     },
                     onDismiss = { showAuthDialog = false },

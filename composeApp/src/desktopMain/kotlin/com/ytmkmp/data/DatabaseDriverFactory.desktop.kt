@@ -56,6 +56,7 @@ actual class DatabaseDriverFactory {
                         thumbnailUrl TEXT,
                         durationMs INTEGER NOT NULL,
                         positionMs INTEGER NOT NULL,
+                        maxPositionMs INTEGER NOT NULL DEFAULT 0,
                         playCount INTEGER NOT NULL DEFAULT 1,
                         lastPlayedAt INTEGER NOT NULL
                     )
@@ -142,6 +143,7 @@ actual class DatabaseDriverFactory {
             ensureTableColumn(driver, "PlaybackProgress", "youtubePercentWatched", "INTEGER NOT NULL DEFAULT 0")
             ensureTableColumn(driver, "PlaybackHistory", "isWatchedOnYouTube", "INTEGER NOT NULL DEFAULT 0")
             ensureTableColumn(driver, "PlaybackHistory", "youtubePercentWatched", "INTEGER NOT NULL DEFAULT 0")
+            ensureTableColumn(driver, "PlaybackHistory", "maxPositionMs", "INTEGER NOT NULL DEFAULT 0")
         }
         return driver
     }

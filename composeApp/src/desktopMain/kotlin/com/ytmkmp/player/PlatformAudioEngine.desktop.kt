@@ -93,6 +93,10 @@ actual class PlatformAudioEngine {
     actual var onMediaNextRequested: (() -> Unit)? = null
     actual var onMediaPreviousRequested: (() -> Unit)? = null
     actual var onSleepTimerExpired: (() -> Unit)? = null
+    actual var onStreamPlaybackFailed: ((String) -> Unit)? = null
+    actual var onPlayRequestedWhenIdle: (() -> Unit)? = null
+    @Volatile
+    private var currentMediaId: String? = null
     private var sleepTimerJob: Job? = null
     @Volatile
     private var sleepAfterTrack = false
@@ -223,7 +227,9 @@ actual class PlatformAudioEngine {
                     _isBuffering.value = false
                     _isPlaying.value = false
                     vlcTickerJob?.cancel()
-                    _lastError.value = "Lỗi phát vlcj media."
+                    val msg = "Lỗi phát vlcj media."
+                    _lastError.value = msg
+                    onStreamPlaybackFailed?.invoke(msg)
                 }
             })
 
@@ -277,6 +283,7 @@ actual class PlatformAudioEngine {
     ) {
         _lastError.value = null
         _isBuffering.value = true
+        currentMediaId = track.videoId
         _positionMs.value = startPositionMs.coerceAtLeast(0L)
         _positionSeconds.value = (startPositionMs / 1000L).toInt().coerceAtLeast(0)
         renderVideoFrames.set(isVideo)
@@ -329,15 +336,19 @@ actual class PlatformAudioEngine {
                 fxPlayer = player
 
                 media.setOnError {
-                    _lastError.value = media.error?.message ?: "Lỗi giải mã media"
+                    val msg = media.error?.message ?: "Lỗi giải mã media"
+                    _lastError.value = msg
                     _isBuffering.value = false
                     _isPlaying.value = false
+                    onStreamPlaybackFailed?.invoke(msg)
                 }
 
                 player.setOnError {
-                    _lastError.value = player.error?.message ?: "Lỗi phát MediaPlayer"
+                    val msg = player.error?.message ?: "Lỗi phát MediaPlayer"
+                    _lastError.value = msg
                     _isBuffering.value = false
                     _isPlaying.value = false
+                    onStreamPlaybackFailed?.invoke(msg)
                 }
 
                 player.setOnReady {
@@ -402,12 +413,37 @@ actual class PlatformAudioEngine {
 
     actual fun resume() {
         vlcPlayer?.let { mp ->
-            scope.launch(Dispatchers.IO) { runCatching { mp.controls().play() } }
+            scope.launch(Dispatchers.IO) {
+                val ok = runCatching {
+                    val state = mp.status().state()
+                    val canResumeDirect = state == uk.co.caprica.vlcj.player.base.State.PAUSED ||
+                        state == uk.co.caprica.vlcj.player.base.State.PLAYING
+                    if (canResumeDirect) {
+                        mp.controls().play()
+                        true
+                    } else {
+                        false
+                    }
+                }.getOrDefault(false)
+                if (!ok) {
+                    onStreamPlaybackFailed?.invoke("Luồng vlcj đã dừng, đang nạp lại...")
+                }
+            }
             return
         }
-        if (!fxReady) return
+        if (!fxReady) {
+            onStreamPlaybackFailed?.invoke("Trình phát chưa sẵn sàng, đang nạp lại...")
+            return
+        }
         Platform.runLater {
-            runCatching { fxPlayer?.play() }
+            val p = fxPlayer
+            if (p == null) {
+                onStreamPlaybackFailed?.invoke("MediaPlayer đã giải phóng, đang nạp lại...")
+            } else {
+                runCatching { p.play() }.onFailure { err ->
+                    onStreamPlaybackFailed?.invoke(err.message ?: "Lỗi tiếp tục phát")
+                }
+            }
         }
     }
 
@@ -470,7 +506,7 @@ actual class PlatformAudioEngine {
         val pos = getCurrentPositionMs()
         val dur = _durationMs.value
         _liveSnapshot.value = EngineLiveSnapshot(
-            mediaId = null,
+            mediaId = currentMediaId,
             isPlaying = playingNow,
             isBuffering = _isBuffering.value,
             positionMs = pos,
@@ -479,6 +515,7 @@ actual class PlatformAudioEngine {
     }
 
     actual fun stop() {
+        currentMediaId = null
         _isPlaying.value = false
         _isBuffering.value = false
         renderVideoFrames.set(false)
