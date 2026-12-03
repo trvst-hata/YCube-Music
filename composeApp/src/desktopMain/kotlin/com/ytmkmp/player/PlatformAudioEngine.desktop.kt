@@ -125,6 +125,11 @@ actual class PlatformAudioEngine {
 
     @Synchronized
     private fun ensureVlcBackend(): Boolean {
+        if (System.getProperty("ytmkmp.test.disableAudioBackend") == "true") {
+            vlcChecked = true
+            vlcAvailable = false
+            return false
+        }
         if (vlcChecked) return vlcAvailable
         vlcChecked = true
         vlcAvailable = runCatching {
@@ -262,8 +267,24 @@ actual class PlatformAudioEngine {
         }
     }
 
+    private fun isGraphicalDisplayAvailable(): Boolean {
+        if (System.getProperty("ytmkmp.test.disableAudioBackend") == "true") return false
+        if (java.awt.GraphicsEnvironment.isHeadless()) return false
+        val os = System.getProperty("os.name").orEmpty().lowercase()
+        if (os.contains("linux")) {
+            val hasDisplay = !System.getenv("DISPLAY").isNullOrBlank()
+            val hasWayland = !System.getenv("WAYLAND_DISPLAY").isNullOrBlank()
+            if (!hasDisplay && !hasWayland) return false
+        }
+        return true
+    }
+
     private fun ensureJavaFxInitialized(): Boolean {
         if (fxReady) return true
+        if (!isGraphicalDisplayAvailable()) {
+            _lastError.value = "JavaFX Media không khả dụng trong môi trường headless"
+            return false
+        }
         return runCatching {
             runCatching { Platform.startup {} }
             Platform.setImplicitExit(false)
@@ -289,6 +310,17 @@ actual class PlatformAudioEngine {
         renderVideoFrames.set(isVideo)
         if (!isVideo) {
             _videoFrame.value = null
+        }
+
+        if (System.getProperty("ytmkmp.test.disableAudioBackend") == "true") {
+            if (track.durationSeconds > 0) {
+                val durMs = track.durationSeconds * 1000L
+                _durationMs.value = durMs
+                _durationSeconds.value = track.durationSeconds
+            }
+            _isBuffering.value = false
+            _isPlaying.value = true
+            return
         }
 
         val proxiedUrl = proxy.registerStream(
@@ -404,14 +436,22 @@ actual class PlatformAudioEngine {
             _isPlaying.value = false
             return
         }
+        _isPlaying.value = false
         if (!fxReady) return
         Platform.runLater {
             runCatching { fxPlayer?.pause() }
-            _isPlaying.value = false
         }
     }
 
     actual fun resume() {
+        if (System.getProperty("ytmkmp.test.disableAudioBackend") == "true") {
+            if (currentMediaId != null) {
+                _isPlaying.value = true
+            } else {
+                onPlayRequestedWhenIdle?.invoke()
+            }
+            return
+        }
         vlcPlayer?.let { mp ->
             scope.launch(Dispatchers.IO) {
                 val ok = runCatching {
@@ -652,15 +692,22 @@ private class LocalAudioStreamProxy(
 
     private val entries = ConcurrentHashMap<String, StreamEntry>()
     private val tokenCounter = AtomicLong(0L)
-    private val executor = Executors.newCachedThreadPool()
+    private val executor = Executors.newCachedThreadPool { runnable ->
+        Thread(runnable, "ycube-audio-proxy").apply { isDaemon = true }
+    }
+    @Volatile
+    private var serverStarted = false
 
-    private val server: HttpServer? = runCatching {
-        HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
-            createContext("/stream/") { exchange -> handleExchange(exchange) }
-            this.executor = this@LocalAudioStreamProxy.executor
-            start()
-        }
-    }.getOrNull()
+    private val server: HttpServer? by lazy {
+        serverStarted = true
+        runCatching {
+            HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+                createContext("/stream/") { exchange -> handleExchange(exchange) }
+                this.executor = this@LocalAudioStreamProxy.executor
+                start()
+            }
+        }.getOrNull()
+    }
 
     fun registerStream(
         videoId: String,
@@ -814,7 +861,9 @@ private class LocalAudioStreamProxy(
     }
 
     fun shutdown() {
-        runCatching { server?.stop(0) }
+        if (serverStarted) {
+            runCatching { server?.stop(0) }
+        }
         runCatching { executor.shutdownNow() }
     }
 }

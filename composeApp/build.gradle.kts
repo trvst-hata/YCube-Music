@@ -216,3 +216,7 @@ compose.desktop {
         }
     }
 }
+
+tasks.withType<Test>().configureEach {
+    systemProperty("ytmkmp.test.disableAudioBackend", "true")
+}
