@@ -373,6 +373,10 @@ actual class PlatformAudioEngine(
         headers: Map<String, String>,
     ) {
         PlaybackService.activeRequestHeaders = headers
+        PlaybackService.lastPausedElapsedMs = 0L
+        PlaybackService.activeStreamExpiresAtSeconds = runCatching {
+            Uri.parse(url).getQueryParameter("expire")?.toLongOrNull() ?: 0L
+        }.getOrDefault(0L)
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(track.title)
             .setArtist(track.artistName)

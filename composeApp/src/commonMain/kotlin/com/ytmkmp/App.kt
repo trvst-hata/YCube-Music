@@ -251,26 +251,29 @@ fun YtmKmpApp(
             return
         }
         if (syncingYouTubeHistory) return
+        syncingYouTubeHistory = true
         scope.launch {
-            if (!force && !repository.shouldAutoSyncYouTubeHistory()) {
-                return@launch
+            try {
+                if (!force && !repository.shouldAutoSyncYouTubeHistory()) {
+                    return@launch
+                }
+                runCatching { repository.syncYouTubeWatchHistory(activeSession) }
+                    .onSuccess { count ->
+                        trackProgressMap = repository.getAllPlaybackProgressMap()
+                        recentHistory = repository.getPlaybackHistory()
+                        lastYouTubeSyncAtMs = repository.getLastYouTubeSyncAt()
+                        if (notifyUser) {
+                            showMessage("Đã đồng bộ $count mục từ Lịch sử YouTube.")
+                        }
+                    }
+                    .onFailure { err ->
+                        if (notifyUser) {
+                            showMessage("Đồng bộ lịch sử YouTube lỗi: ${err.message}")
+                        }
+                    }
+            } finally {
+                syncingYouTubeHistory = false
             }
-            syncingYouTubeHistory = true
-            runCatching { repository.syncYouTubeWatchHistory(activeSession) }
-                .onSuccess { count ->
-                    trackProgressMap = repository.getAllPlaybackProgressMap()
-                    recentHistory = repository.getPlaybackHistory()
-                    lastYouTubeSyncAtMs = repository.getLastYouTubeSyncAt()
-                    if (notifyUser) {
-                        showMessage("Đã đồng bộ $count mục từ Lịch sử YouTube.")
-                    }
-                }
-                .onFailure { err ->
-                    if (notifyUser) {
-                        showMessage("Đồng bộ lịch sử YouTube lỗi: ${err.message}")
-                    }
-                }
-            syncingYouTubeHistory = false
         }
     }
 
@@ -767,6 +770,19 @@ fun YtmKmpApp(
                                             if (rolled) {
                                                 showMessage("Hoàn tất chu kỳ! Đã tự động chuyển sang vòng mới.")
                                             }
+                                        }
+                                    },
+                                    onMarkAllPreviousWatched = { playlistId, targetTrack ->
+                                        scope.launch {
+                                            busy = true
+                                            runCatching {
+                                                controller.markAllPreviousAsWatched(playlistId, targetTrack.id)
+                                            }.onSuccess {
+                                                refreshLocalState(playlistId)
+                                            }.onFailure { err ->
+                                                showMessage("Lỗi đánh dấu các bài trước: ${err.message}")
+                                            }
+                                            busy = false
                                         }
                                     },
                                     onPushToPlaylist = { targetId ->

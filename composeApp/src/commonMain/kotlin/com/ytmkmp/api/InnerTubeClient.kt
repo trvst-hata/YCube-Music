@@ -68,7 +68,8 @@ class InnerTubeClient(
         visitorData: String? = null,
         attachOriginHeader: Boolean = true,
     ): JsonObject {
-        val authHeader = session?.buildAuthorizationHeader()
+        val requestOrigin = if (baseApi.startsWith(WWW_BASE_API)) "https://www.youtube.com" else AuthSession.YTM_ORIGIN
+        val authHeader = session?.buildAuthorizationHeader(origin = requestOrigin)
 
         val payload = buildJsonObject {
             for ((k, v) in body) put(k, v)
@@ -90,9 +91,8 @@ class InnerTubeClient(
                 header("X-Goog-Visitor-Id", visitorData)
             }
             if (attachOriginHeader) {
-                val origin = if (baseApi.startsWith(WWW_BASE_API)) "https://www.youtube.com" else AuthSession.YTM_ORIGIN
-                header(HttpHeaders.Origin, origin)
-                header("X-Origin", origin)
+                header(HttpHeaders.Origin, requestOrigin)
+                header("X-Origin", requestOrigin)
             }
             header(HttpHeaders.UserAgent, userAgent)
             setBody(payload.toString())
@@ -676,12 +676,43 @@ class InnerTubeClient(
     }
 
     /**
-     * Fetches the authenticated user's watch history via `youtubei/v1/browse` (`browseId = "FEhistory"`),
-     * traversing continuation tokens and falling back to YT Music history if needed.
+     * Fetches the authenticated user's full watch history via `youtubei/v1/browse`,
+     * recursively traversing continuation tokens across both WEB (`FEhistory`)
+     * and WEB_REMIX (`FEmusic_history`).
      */
     suspend fun fetchYouTubeWatchHistory(
         session: AuthSession,
-        maxPages: Int = 5,
+        maxPages: Int = 100,
+    ): List<YouTubeHistoryItem> = fetchYouTubeWatchHistoryWithFetcher(
+        session = session,
+        maxPages = maxPages,
+    ) { browseId, baseApi, continuation, context ->
+        val body = if (continuation == null) {
+            buildJsonObject { put("browseId", browseId) }
+        } else {
+            buildJsonObject {}
+        }
+        postEndpointOptionalAuth(
+            session = session,
+            endpoint = "browse",
+            body = body,
+            continuation = continuation,
+            context = context,
+            userAgent = DEFAULT_USER_AGENT,
+            baseApi = baseApi,
+            attachOriginHeader = true,
+        )
+    }
+
+    internal suspend fun fetchYouTubeWatchHistoryWithFetcher(
+        session: AuthSession,
+        maxPages: Int = 100,
+        pageFetcher: suspend (
+            browseId: String,
+            baseApi: String,
+            continuation: ContinuationRef?,
+            context: JsonObject,
+        ) -> JsonObject,
     ): List<YouTubeHistoryItem> {
         if (session.buildAuthorizationHeader() == null) {
             throw InnerTubeException("Chưa có SAPISID cookie hợp lệ để đồng bộ Lịch sử YouTube.")
@@ -692,68 +723,70 @@ class InnerTubeClient(
             browseId: String,
             baseApi: String,
             contextBuilder: () -> JsonObject,
-        ) {
+        ): Int {
             val seenTokens = mutableSetOf<String>()
             var continuation: ContinuationRef? = null
             var page = 0
+            var collectedCount = 0
+            var consecutiveEmptyPages = 0
+
             do {
-                val body = if (continuation == null) {
-                    buildJsonObject { put("browseId", browseId) }
-                } else {
-                    buildJsonObject {}
-                }
-                val root = postEndpointOptionalAuth(
-                    session = session,
-                    endpoint = "browse",
-                    body = body,
-                    continuation = continuation,
-                    context = contextBuilder(),
-                    userAgent = DEFAULT_USER_AGENT,
-                    baseApi = baseApi,
-                    attachOriginHeader = true,
-                )
+                val root = pageFetcher(browseId, baseApi, continuation, contextBuilder())
                 val parsedPage = parseYouTubeHistoryPage(root)
+                collectedCount += parsedPage.items.size
+                if (parsedPage.items.isEmpty()) {
+                    consecutiveEmptyPages++
+                } else {
+                    consecutiveEmptyPages = 0
+                }
                 for (item in parsedPage.items) {
                     val prev = merged[item.videoId]
-                    if (prev == null || item.percentDurationWatched > prev.percentDurationWatched) {
-                        merged[item.videoId] = if (prev != null && item.durationMs <= 0L) {
-                            item.copy(
-                                duration = prev.duration,
-                                durationSeconds = prev.durationSeconds,
-                                durationMs = prev.durationMs,
-                                watchedPositionMs = computeWatchedPositionMs(item.percentDurationWatched, prev.durationMs),
-                            )
-                        } else {
-                            item
-                        }
+                    if (prev == null || item.percentDurationWatched > prev.percentDurationWatched ||
+                        (prev.durationMs <= 0L && item.durationMs > 0L)
+                    ) {
+                        val effectiveDurMs = if (item.durationMs > 0L) item.durationMs else (prev?.durationMs ?: 0L)
+                        val effectivePct = maxOf(item.percentDurationWatched, prev?.percentDurationWatched ?: 0)
+                        merged[item.videoId] = item.copy(
+                            duration = if (item.duration != "--:--" && item.duration.isNotBlank()) item.duration else (prev?.duration ?: item.duration),
+                            durationSeconds = if (item.durationSeconds > 0) item.durationSeconds else (prev?.durationSeconds ?: 0),
+                            durationMs = effectiveDurMs,
+                            percentDurationWatched = effectivePct,
+                            watchedPositionMs = maxOf(
+                                item.watchedPositionMs,
+                                prev?.watchedPositionMs ?: 0L,
+                                computeWatchedPositionMs(effectivePct, effectiveDurMs),
+                            ),
+                        )
                     }
                 }
                 val nextToken = parsedPage.nextContinuation
-                continuation = if (!nextToken.isNullOrBlank() && seenTokens.add(nextToken)) {
+                continuation = if (!nextToken.isNullOrBlank() && seenTokens.add(nextToken) && consecutiveEmptyPages < 2) {
                     ContinuationRef(token = nextToken, isCommand = true)
                 } else {
                     null
                 }
                 page++
             } while (continuation != null && page < maxPages)
+            return collectedCount
         }
 
         var primaryError: Throwable? = null
-        runCatching {
+        val wwwCount = runCatching {
             collectFromEndpoint("FEhistory", WWW_BASE_API) { InnerTubeJson.buildWebContext() }
-        }.onFailure { primaryError = it }
+        }.onFailure { primaryError = it }.getOrDefault(0)
 
-        if (merged.isEmpty()) {
+        if (wwwCount == 0) {
             runCatching {
                 collectFromEndpoint("FEhistory", BASE_API) { InnerTubeJson.buildContext() }
-            }
-        }
-        if (merged.isEmpty()) {
-            runCatching {
-                collectFromEndpoint("FEmusic_history", BASE_API) { InnerTubeJson.buildContext() }
             }.onFailure { err ->
                 if (primaryError == null) primaryError = err
             }
+        }
+
+        runCatching {
+            collectFromEndpoint("FEmusic_history", BASE_API) { InnerTubeJson.buildContext() }
+        }.onFailure { err ->
+            if (primaryError == null) primaryError = err
         }
 
         if (merged.isEmpty() && primaryError != null) {

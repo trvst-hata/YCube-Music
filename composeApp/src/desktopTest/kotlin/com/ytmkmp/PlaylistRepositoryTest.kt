@@ -1,10 +1,12 @@
 package com.ytmkmp
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.api.PlaybackInfo
 import com.ytmkmp.api.PlaylistPrivacy
 import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.api.YouTubeHistoryItem
+import com.ytmkmp.auth.AuthSession
 import com.ytmkmp.data.HistoryRepository
 import com.ytmkmp.data.PlaylistRepository
 import com.ytmkmp.db.YtmDatabase
@@ -33,6 +35,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -1326,5 +1330,256 @@ class PlaylistRepositoryTest {
 
         assertFalse(repo.shouldAutoSyncYouTubeHistory(nowMs = t0 + 4L * 60_000L))
         assertTrue(repo.shouldAutoSyncYouTubeHistory(nowMs = t0 + HistoryRepository.AUTO_SYNC_INTERVAL_MS))
+    }
+
+    @Test
+    fun coldStartFallsBackToPlaylistResumeAndPlaybackHistoryInPausedState() = runBlocking {
+        // Case 1: No AppPlaybackSession, only PlaylistResumeState
+        val db1 = createInMemoryDb()
+        val repo1 = PlaylistRepository(db1)
+        val pid = repo1.createAndSyncPlaylist(
+            session = null,
+            title = "Audiobook Resume",
+            initialTracks = listOf(
+                RemoteTrack("ep1", null, "Tập 1", "Kênh Đọc Truyện", "10:00", 600),
+                RemoteTrack("ep2", null, "Tập 2", "Kênh Đọc Truyện", "12:00", 720),
+            ),
+        )
+        repo1.upsertPlaylistResume(
+            playlistId = pid,
+            videoId = "ep2",
+            trackIndex = 1,
+            positionMs = 150_000L,
+            durationMs = 720_000L,
+            currentCycle = 3,
+            completedCycles = 2,
+            cycleStartedAt = 10_000L,
+        )
+
+        val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val ctrl1 = PlaybackController(PlatformAudioEngine(), repo1, scope1, {}, {})
+        assertTrue(ctrl1.restoreColdStartSession())
+        assertFalse(ctrl1.state.value.isPlaying)
+        assertEquals("ep2", ctrl1.state.value.currentTrack?.videoId)
+        assertEquals(2, ctrl1.state.value.queue.size)
+        assertEquals(3, ctrl1.state.value.activeCycle)
+        assertEquals(150_000L, ctrl1.progress.value.positionMs)
+        assertEquals(720_000L, ctrl1.progress.value.durationMs)
+        ctrl1.release()
+        scope1.cancel()
+
+        // Case 2: Neither AppPlaybackSession nor PlaylistResumeState -> fallback to PlaybackHistory
+        val db2 = createInMemoryDb()
+        val repo2 = PlaylistRepository(db2)
+        repo2.recordPlaybackHistoryPlay(
+            QueueTrack("h1", -1L, "REMOTE", "solo_vid", null, "Podcast Riêng Lẻ", "Podcaster", "20:00", 1200, null),
+            positionMs = 240_000L,
+            durationMs = 1_200_000L,
+        )
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val ctrl2 = PlaybackController(PlatformAudioEngine(), repo2, scope2, {}, {})
+        assertTrue(ctrl2.restoreColdStartSession())
+        assertFalse(ctrl2.state.value.isPlaying)
+        assertEquals("solo_vid", ctrl2.state.value.currentTrack?.videoId)
+        assertEquals(240_000L, ctrl2.progress.value.positionMs)
+        assertEquals(1_200_000L, ctrl2.progress.value.durationMs)
+        ctrl2.release()
+        scope2.cancel()
+    }
+
+    @Test
+    fun markAllPreviousAsWatchedMarksPriorTracksSetsResumeAndResetsOnNewCycle() = runBlocking {
+        val db = createInMemoryDb()
+        val repo = PlaylistRepository(db)
+        val pid = repo.createAndSyncPlaylist(
+            session = null,
+            title = "Series 5 Tập",
+            initialTracks = (1..5).map { idx ->
+                RemoteTrack("d$idx", null, "Tập $idx", "Tác Giả", "05:00", 300)
+            },
+        )
+        val tracks = repo.getTracks(pid)
+        var fakeClockMs = 500_000L
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlaybackController(
+            engine = PlatformAudioEngine(),
+            repository = repo,
+            scope = scope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+            clockMsProvider = { fakeClockMs },
+        )
+
+        // Select targetIndex = 3 (Tập 4) when Tập 1..3 have never been in PlaybackHistory
+        val result = controller.markAllPreviousAsWatched(pid, tracks[3].id)
+        assertEquals(3, result.markedCount)
+        assertEquals(3, result.newlyMarkedCount)
+        assertEquals(3, result.targetIndex)
+        assertEquals("d4", result.resumeState.videoId)
+        assertEquals(3L, result.resumeState.trackIndex)
+        assertTrue(repo.getPlaybackHistory().isEmpty())
+
+        val afterMarkTracks = repo.getTracks(pid)
+        assertEquals(listOf(1L, 1L, 1L, 0L, 0L), afterMarkTracks.map { it.isPlayedInCycle })
+        val statsAfter = repo.getAllPlaylistsWithStats().first { it.playlist.id == pid }
+        assertEquals(3, statsAfter.playedTracks)
+
+        // Resuming the playlist MUST start at Tập 4 (index 3), NOT jump back to Tập 1!
+        controller.playPlaylistWithResume(pid, afterMarkTracks)
+        kotlinx.coroutines.delay(50L)
+        assertEquals("d4", controller.state.value.currentTrack?.videoId)
+        assertEquals(3, controller.state.value.currentIndex)
+
+        // Advancing to Cycle #2 clears all strike-through marks cleanly
+        fakeClockMs += 10_000L
+        controller.advanceActivePlaylistCycle(pid)
+        kotlinx.coroutines.delay(40L)
+        val cycle2Tracks = repo.getTracks(pid)
+        assertTrue(cycle2Tracks.all { it.isPlayedInCycle == 0L })
+        val statsCycle2 = repo.getAllPlaylistsWithStats().first { it.playlist.id == pid }
+        assertEquals(2L, statsCycle2.playlist.currentCycle)
+        assertEquals(0, statsCycle2.playedTracks)
+
+        controller.release()
+        scope.cancel()
+    }
+
+    @Test
+    fun youtubeHistoryContinuationTraversalMergesWebAndMusicPagesAndSupportsLocalSearch() = runBlocking {
+        val jsonParser = Json { ignoreUnknownKeys = true }
+        val session = AuthSession(
+            cookies = mapOf("SAPISID" to "test_sapisid_value", "SID" to "test_sid_value"),
+        )
+        val client = InnerTubeClient()
+        val requestedCalls = mutableListOf<String>()
+
+        val items = client.fetchYouTubeWatchHistoryWithFetcher(session = session, maxPages = 10) { browseId, _, continuation, _ ->
+            requestedCalls += "${browseId}:${continuation?.token ?: "INITIAL"}"
+            val raw = when (browseId) {
+                "FEhistory" -> when (continuation?.token) {
+                    null -> """
+                        {
+                          "contents": {
+                            "twoColumnBrowseResultsRenderer": {
+                              "tabs": [{
+                                "tabRenderer": {
+                                  "content": {
+                                    "sectionListRenderer": {
+                                      "contents": [
+                                        {
+                                          "videoRenderer": {
+                                            "videoId": "yt_hist_1",
+                                            "title": {"runs": [{"text": "Tiên Nghịch Tập 10"}]},
+                                            "ownerText": {"runs": [{"text": "Kênh Audio A"}]},
+                                            "lengthText": {"simpleText": "20:00"},
+                                            "thumbnailOverlays": [{"thumbnailOverlayResumePlaybackRenderer": {"percentDurationWatched": 45}}]
+                                          }
+                                        },
+                                        {
+                                          "continuationItemRenderer": {
+                                            "continuationEndpoint": {"continuationCommand": {"token": "tok_fe_p2"}}
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  }
+                                }
+                              }]
+                            }
+                          }
+                        }
+                    """.trimIndent()
+                    "tok_fe_p2" -> """
+                        {
+                          "onResponseReceivedActions": [{
+                            "appendContinuationItemsAction": {
+                              "continuationItems": [
+                                {
+                                  "videoRenderer": {
+                                    "videoId": "yt_hist_2",
+                                    "title": {"runs": [{"text": "Lofi Coding Beats"}]},
+                                    "ownerText": {"runs": [{"text": "Chill Channel"}]},
+                                    "lengthText": {"simpleText": "10:00"},
+                                    "thumbnailOverlays": [{"thumbnailOverlayResumePlaybackRenderer": {"percentDurationWatched": 80}}]
+                                  }
+                                },
+                                {
+                                  "continuationItemRenderer": {
+                                    "continuationEndpoint": {"continuationCommand": {"token": "tok_fe_p3"}}
+                                  }
+                                }
+                              ]
+                            }
+                          }]
+                        }
+                    """.trimIndent()
+                    "tok_fe_p3" -> """
+                        {
+                          "onResponseReceivedActions": [{
+                            "appendContinuationItemsAction": {
+                              "continuationItems": [
+                                {
+                                  "videoRenderer": {
+                                    "videoId": "yt_hist_3",
+                                    "title": {"runs": [{"text": "Kotlin Coroutines Deep Dive"}]},
+                                    "ownerText": {"runs": [{"text": "Dev Talks"}]},
+                                    "lengthText": {"simpleText": "30:00"},
+                                    "thumbnailOverlays": [{"thumbnailOverlayResumePlaybackRenderer": {"percentDurationWatched": 15}}]
+                                  }
+                                }
+                              ]
+                            }
+                          }]
+                        }
+                    """.trimIndent()
+                    else -> "{}"
+                }
+                "FEmusic_history" -> when (continuation?.token) {
+                    null -> """
+                        {
+                          "contents": {
+                            "musicShelfRenderer": {
+                              "contents": [
+                                {
+                                  "musicResponsiveListItemRenderer": {
+                                    "playlistItemData": {"videoId": "ytm_hist_1"},
+                                    "flexColumns": [
+                                      {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Sơn Tùng M-TP - Lạc Trôi"}]}}},
+                                      {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "M-TP Official"}, {"text": " • "}, {"text": "4:00"}]}}}
+                                    ]
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        }
+                    """.trimIndent()
+                    else -> "{}"
+                }
+                else -> "{}"
+            }
+            jsonParser.parseToJsonElement(raw).jsonObject
+        }
+
+        assertEquals(
+            listOf("FEhistory:INITIAL", "FEhistory:tok_fe_p2", "FEhistory:tok_fe_p3", "FEmusic_history:INITIAL"),
+            requestedCalls,
+        )
+        assertEquals(listOf("yt_hist_1", "yt_hist_2", "yt_hist_3", "ytm_hist_1"), items.map { it.videoId })
+
+        val repo = createInMemoryRepo()
+        repo.mergeYouTubeHistoryItems(items, syncNowMs = 1_000_000L)
+        val stored = repo.getPlaybackHistory()
+        assertEquals(4, stored.size)
+
+        // Search locally by Vietnamese normalized title and by channel name
+        val byVietnameseTitle = filterPlaybackHistory(stored, HistoryFilterTab.YOUTUBE, query = "tien nghich")
+        assertEquals(listOf("yt_hist_1"), byVietnameseTitle.map { it.videoId })
+
+        val byChannel = filterPlaybackHistory(stored, HistoryFilterTab.YOUTUBE, query = "chill channel")
+        assertEquals(listOf("yt_hist_2"), byChannel.map { it.videoId })
+
+        val byMusicTitle = filterPlaybackHistory(stored, HistoryFilterTab.LOCAL, query = "lac troi")
+        assertEquals(listOf("ytm_hist_1"), byMusicTitle.map { it.videoId })
     }
 }

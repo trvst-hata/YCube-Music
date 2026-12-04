@@ -20,12 +20,14 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -35,6 +37,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.db.PlaybackHistory
 import com.ytmkmp.player.isConsideredWatched
 
@@ -68,15 +72,30 @@ fun filterPlaybackHistory(
     items: List<PlaybackHistory>,
     tab: HistoryFilterTab,
     hideWatched: Boolean = false,
+    query: String = "",
 ): List<PlaybackHistory> {
     val tabFiltered = when (tab) {
         HistoryFilterTab.LOCAL -> items
         HistoryFilterTab.YOUTUBE -> items.filter { it.isWatchedOnYouTube != 0L }
     }
-    return if (hideWatched) {
+    val watchedFiltered = if (hideWatched) {
         tabFiltered.filterNot(::isHistoryItemWatched)
     } else {
         tabFiltered
+    }
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return watchedFiltered
+    val normQuery = InnerTubeClient.normalizeSearchText(trimmed)
+    val tokens = normQuery.split(' ').filter { it.isNotEmpty() }
+    return watchedFiltered.filter { item ->
+        val rawMatch = item.title.contains(trimmed, ignoreCase = true) ||
+            item.artist.contains(trimmed, ignoreCase = true)
+        if (rawMatch) return@filter true
+        if (normQuery.isEmpty()) return@filter false
+        val titleNorm = InnerTubeClient.normalizeSearchText(item.title)
+        val artistNorm = InnerTubeClient.normalizeSearchText(item.artist)
+        val combined = "$titleNorm $artistNorm"
+        tokens.all { combined.contains(it) }
     }
 }
 
@@ -145,11 +164,12 @@ fun HistoryScreen(
 ) {
     var selectedTab by remember { mutableStateOf(HistoryFilterTab.LOCAL) }
     var hideWatched by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
 
     val ytCount = remember(historyItems) { historyItems.count { it.isWatchedOnYouTube != 0L } }
     val watchedCount = remember(historyItems) { historyItems.count(::isHistoryItemWatched) }
-    val visibleItems = remember(historyItems, selectedTab, hideWatched) {
-        filterPlaybackHistory(historyItems, selectedTab, hideWatched)
+    val visibleItems = remember(historyItems, selectedTab, hideWatched, searchQuery) {
+        filterPlaybackHistory(historyItems, selectedTab, hideWatched, searchQuery)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -241,6 +261,24 @@ fun HistoryScreen(
                     }
                 }
 
+                if (historyItems.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Tìm tên video, bài hát hoặc kênh...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Default.Clear, contentDescription = "Xóa từ khóa tìm kiếm")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -306,6 +344,8 @@ fun HistoryScreen(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     val emptyMsg = when {
+                        searchQuery.isNotBlank() && historyItems.isNotEmpty() ->
+                            "Không tìm thấy mục nào khớp \"$searchQuery\"."
                         hideWatched && historyItems.isNotEmpty() ->
                             "Tất cả mục trong danh sách này đều đã được nghe/xem (>30s). Tắt 'Ẩn đã xem' để xem lại."
                         selectedTab == HistoryFilterTab.YOUTUBE && !authenticated ->
@@ -321,7 +361,11 @@ fun HistoryScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
-                    if (selectedTab == HistoryFilterTab.YOUTUBE && authenticated) {
+                    if (searchQuery.isNotBlank() && historyItems.isNotEmpty()) {
+                        OutlinedButton(onClick = { searchQuery = "" }) {
+                            Text("Xóa bộ lọc tìm kiếm")
+                        }
+                    } else if (selectedTab == HistoryFilterTab.YOUTUBE && authenticated) {
                         OutlinedButton(onClick = onSyncYouTubeHistory, enabled = !syncingYouTubeHistory) {
                             Text("Đồng bộ Lịch sử YouTube ngay")
                         }

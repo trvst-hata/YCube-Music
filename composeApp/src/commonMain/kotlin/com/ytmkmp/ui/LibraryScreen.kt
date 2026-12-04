@@ -33,8 +33,10 @@ import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
@@ -141,6 +143,7 @@ fun LibraryScreen(
     onAdvanceCycle: (String) -> Unit,
     onPlayTrack: (TrackEntity) -> Unit,
     onMarkPlayed: (TrackEntity, Boolean) -> Unit,
+    onMarkAllPreviousWatched: (playlistId: String, targetTrack: TrackEntity) -> Unit,
     onPushToPlaylist: (String) -> Unit,
     onOpenCreatePlaylist: () -> Unit,
     onSearchPlaylists: suspend (String) -> List<RemoteBrowseItem>,
@@ -247,6 +250,7 @@ fun LibraryScreen(
                 onAdvanceCycle = onAdvanceCycle,
                 onPlayTrack = onPlayTrack,
                 onMarkPlayed = onMarkPlayed,
+                onMarkAllPreviousWatched = onMarkAllPreviousWatched,
                 onPushToPlaylist = onPushToPlaylist,
                 onRequestDeleteTrack = { track ->
                     val stats = activeStats ?: return@TrackListPane
@@ -342,6 +346,7 @@ fun LibraryScreen(
                 onAdvanceCycle = onAdvanceCycle,
                 onPlayTrack = onPlayTrack,
                 onMarkPlayed = onMarkPlayed,
+                onMarkAllPreviousWatched = onMarkAllPreviousWatched,
                 onPushToPlaylist = onPushToPlaylist,
                 onRequestDeleteTrack = { track ->
                     val stats = activeStats ?: return@TrackListPane
@@ -536,6 +541,7 @@ private fun TrackListPane(
     onAdvanceCycle: (String) -> Unit,
     onPlayTrack: (TrackEntity) -> Unit,
     onMarkPlayed: (TrackEntity, Boolean) -> Unit,
+    onMarkAllPreviousWatched: (playlistId: String, targetTrack: TrackEntity) -> Unit,
     onPushToPlaylist: (String) -> Unit,
     onRequestDeleteTrack: (TrackEntity) -> Unit,
     onRequestDeleteSelected: () -> Unit,
@@ -544,6 +550,21 @@ private fun TrackListPane(
 ) {
     var inPlaylistQuery by remember(activeStats?.playlist?.id) { mutableStateOf("") }
     var hidePlayedInCycle by remember(activeStats?.playlist?.id) { mutableStateOf(false) }
+    var openTrackMenuId by remember(activeStats?.playlist?.id) { mutableStateOf<Long?>(null) }
+    var showMarkPreviousPicker by remember(activeStats?.playlist?.id) { mutableStateOf(false) }
+
+    if (showMarkPreviousPicker && activeStats != null && tracks.size > 1) {
+        MarkPreviousPickerDialog(
+            playlistTitle = activeStats.playlist.title,
+            currentCycle = activeStats.resumeState?.currentCycle ?: activeStats.playlist.currentCycle,
+            tracks = tracks,
+            onDismiss = { showMarkPreviousPicker = false },
+            onSelectTarget = { targetTrack ->
+                showMarkPreviousPicker = false
+                onMarkAllPreviousWatched(activeStats.playlist.id, targetTrack)
+            },
+        )
+    }
     val cycleStartedAt = activeStats?.resumeState?.cycleStartedAt?.takeIf { it > 0L }
         ?: activeStats?.playlist?.cycleStartedAt
         ?: 0L
@@ -650,6 +671,19 @@ private fun TrackListPane(
                                 enabled = !busy,
                             ) {
                                 Text("Qua cycle mới", maxLines = 1)
+                            }
+                            if (tracks.size > 1) {
+                                OutlinedButton(
+                                    onClick = { showMarkPreviousPicker = true },
+                                    enabled = !busy,
+                                ) {
+                                    Icon(
+                                        Icons.Default.DoneAll,
+                                        contentDescription = null,
+                                        modifier = Modifier.padding(end = 4.dp).width(16.dp).height(16.dp),
+                                    )
+                                    Text("Gạch bài trước...", maxLines = 1)
+                                }
                             }
                         }
                         OutlinedButton(onClick = onSyncLibrary, enabled = !busy) {
@@ -871,13 +905,13 @@ private fun TrackListPane(
                             }
                             IconButton(
                                 onClick = { onPlayTrack(track) },
-                                modifier = Modifier.width(38.dp),
+                                modifier = Modifier.width(34.dp),
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = "Phát")
                             }
                             IconButton(
                                 onClick = { onMarkPlayed(track, !isPlayed) },
-                                modifier = Modifier.width(38.dp),
+                                modifier = Modifier.width(34.dp),
                             ) {
                                 Icon(
                                     Icons.Default.Check,
@@ -885,16 +919,69 @@ private fun TrackListPane(
                                     tint = if (isPlayed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            IconButton(
-                                onClick = { onRequestDeleteTrack(track) },
-                                enabled = !busy,
-                                modifier = Modifier.width(38.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.DeleteOutline,
-                                    contentDescription = "Xóa khỏi YouTube Music",
-                                    tint = MaterialTheme.colorScheme.error,
-                                )
+                            Box {
+                                IconButton(
+                                    onClick = { openTrackMenuId = track.id },
+                                    enabled = !busy,
+                                    modifier = Modifier.width(34.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.MoreVert,
+                                        contentDescription = "Thao tác bài hát",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = openTrackMenuId == track.id,
+                                    onDismissRequest = { openTrackMenuId = null },
+                                ) {
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.DoneAll,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        },
+                                        text = {
+                                            Column {
+                                                Text("Gạch tất cả bài/tập trước đó")
+                                                if (entry.originalIndex > 1) {
+                                                    Text(
+                                                        text = "Đánh dấu ${entry.originalIndex - 1} mục trước & đặt mốc nghe tiếp",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        enabled = entry.originalIndex > 1 && !busy,
+                                        onClick = {
+                                            openTrackMenuId = null
+                                            onMarkAllPreviousWatched(track.playlistId, track)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                            )
+                                        },
+                                        text = {
+                                            Text(
+                                                "Xóa khỏi YouTube Music",
+                                                color = MaterialTheme.colorScheme.error,
+                                            )
+                                        },
+                                        enabled = !busy,
+                                        onClick = {
+                                            openTrackMenuId = null
+                                            onRequestDeleteTrack(track)
+                                        },
+                                    )
+                                }
                             }
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
@@ -929,6 +1016,21 @@ private fun TrackListPane(
                     )
                     OutlinedButton(onClick = onClearSelection) {
                         Text("Bỏ chọn", maxLines = 1)
+                    }
+                    if (selectedTrackIds.size == 1 && activeStats != null) {
+                        val selectedSingle = tracks.firstOrNull { it.id == selectedTrackIds.first() }
+                        val singleIdx = selectedSingle?.let { tracks.indexOf(it) } ?: -1
+                        if (selectedSingle != null && singleIdx > 0) {
+                            OutlinedButton(
+                                enabled = !busy,
+                                onClick = {
+                                    onClearSelection()
+                                    onMarkAllPreviousWatched(activeStats.playlist.id, selectedSingle)
+                                },
+                            ) {
+                                Text("Gạch $singleIdx bài trước", maxLines = 1)
+                            }
+                        }
                     }
                     Box {
                         Button(
@@ -1299,6 +1401,78 @@ private fun ImportPlaylistUrlDialog(
                 }
             }
         },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Đóng") }
+        },
+    )
+}
+
+@Composable
+private fun MarkPreviousPickerDialog(
+    playlistTitle: String,
+    currentCycle: Long,
+    tracks: List<TrackEntity>,
+    onDismiss: () -> Unit,
+    onSelectTarget: (TrackEntity) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                Icons.Default.DoneAll,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        },
+        title = { Text("Gạch tất cả bài/tập trước đó") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+            ) {
+                Text(
+                    text = "Chọn bài/tập đích trong '$playlistTitle' (Cycle #$currentCycle). Toàn bộ các mục đứng trước đó sẽ được gạch đã xem và đặt làm mốc nghe tiếp.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                    items(tracks.drop(1), key = { it.id }) { track ->
+                        val idx = tracks.indexOf(track)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectTarget(track) }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                        ) {
+                            Text(
+                                text = (idx + 1).toString().padStart(2, '0'),
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.width(28.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "Gạch $idx bài trước · Tiếp từ #${idx + 1}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                    }
+                }
+            }
+        },
+        confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Đóng") }
         },

@@ -25,6 +25,7 @@ import com.ytmkmp.db.YtmDatabase
 import com.ytmkmp.player.QueueTrack
 import com.ytmkmp.player.RepeatMode
 import com.ytmkmp.player.isTrackPlayedInCurrentCycle
+import com.ytmkmp.player.shouldAutoResumeProgress
 import com.ytmkmp.shuffle.ShuffleEngine
 import com.ytmkmp.shuffle.ShufflePlanResult
 import com.ytmkmp.shuffle.ShuffleRuleConfig
@@ -46,6 +47,14 @@ data class SyncShuffleResult(
     val shufflePlan: ShufflePlanResult,
     val syncedToRemote: Boolean,
     val remoteMoves: Int,
+)
+
+@Immutable
+data class MarkPreviousWatchedResult(
+    val markedCount: Int,
+    val newlyMarkedCount: Int,
+    val targetIndex: Int,
+    val resumeState: PlaylistResumeState,
 )
 
 class PlaylistRepository(
@@ -288,6 +297,80 @@ class PlaylistRepository(
         return true
     }
 
+    /**
+     * Marks all tracks with `orderIndex < targetIndex` as watched (`isPlayedInCycle = 1`)
+     * within the playlist's current Cycle (even if they have never been in watch history),
+     * and sets [PlaylistResumeState] to `targetIndex` so future resumes start from there.
+     */
+    suspend fun markAllPreviousAsWatched(
+        playlistId: String,
+        targetTrackId: Long,
+        nowMs: Long = currentUnixMillis(),
+    ): MarkPreviousWatchedResult = withContext(Dispatchers.Default) {
+        db.transactionWithResult {
+            val pl = q.selectPlaylistById(playlistId).executeAsOneOrNull()
+                ?: error("Playlist $playlistId not found")
+            val tracks = q.selectTracksByPlaylist(playlistId).executeAsList()
+            val targetIndex = tracks.indexOfFirst { it.id == targetTrackId }
+            if (targetIndex < 0) {
+                error("Track $targetTrackId not found in playlist $playlistId")
+            }
+
+            val existingResume = q.getPlaylistResume(playlistId).executeAsOneOrNull()
+            val curCycle = maxOf(pl.currentCycle, existingResume?.currentCycle ?: 1L)
+            val curCompleted = maxOf(pl.completedCycles, existingResume?.completedCycles ?: 0L)
+            val cycleStartedAt = existingResume?.cycleStartedAt?.takeIf { it > 0L }
+                ?: pl.cycleStartedAt.takeIf { it > 0L }
+                ?: nowMs
+
+            var newlyMarkedCount = 0
+            for (i in 0 until targetIndex) {
+                val prev = tracks[i]
+                if (prev.isPlayedInCycle == 0L) {
+                    newlyMarkedCount++
+                }
+                q.markTrackWatchedInCycle(lastPlayedAt = nowMs, id = prev.id)
+            }
+
+            val targetTrack = tracks[targetIndex]
+            val targetDurMs = (targetTrack.durationSeconds.coerceAtLeast(0L) * 1000L)
+            val existingTargetProg = q.getProgressByVideoId(targetTrack.videoId).executeAsOneOrNull()
+            val effectiveDurMs = maxOf(targetDurMs, existingTargetProg?.durationMs ?: 0L)
+            val preservedPosMs = if (
+                existingTargetProg != null &&
+                (cycleStartedAt <= 0L || existingTargetProg.updatedAt >= cycleStartedAt) &&
+                shouldAutoResumeProgress(existingTargetProg.positionMs, effectiveDurMs)
+            ) {
+                existingTargetProg.positionMs
+            } else {
+                0L
+            }
+
+            q.upsertPlaylistResume(
+                playlistId = playlistId,
+                videoId = targetTrack.videoId,
+                trackIndex = targetIndex.toLong(),
+                positionMs = preservedPosMs,
+                durationMs = effectiveDurMs,
+                currentCycle = curCycle,
+                completedCycles = curCompleted,
+                cycleStartedAt = cycleStartedAt,
+                updatedAt = nowMs,
+            )
+            val sec = (preservedPosMs / 1000L).toInt().coerceAtLeast(0)
+            val mmSs = "${(sec / 60).toString().padStart(2, '0')}:${(sec % 60).toString().padStart(2, '0')}"
+            q.updatePlaylistResume(targetTrack.videoId, mmSs, playlistId)
+
+            val savedResume = q.getPlaylistResume(playlistId).executeAsOne()
+            MarkPreviousWatchedResult(
+                markedCount = targetIndex,
+                newlyMarkedCount = newlyMarkedCount,
+                targetIndex = targetIndex,
+                resumeState = savedResume,
+            )
+        }
+    }
+
     suspend fun markTrackPlayed(
         track: TrackEntity,
         played: Boolean,
@@ -448,6 +531,10 @@ class PlaylistRepository(
         q.getPlaylistResume(playlistId).executeAsOneOrNull()
     }
 
+    suspend fun getLatestPlaylistResume(): PlaylistResumeState? = withContext(Dispatchers.Default) {
+        q.selectAllPlaylistResumes().executeAsList().firstOrNull()
+    }
+
     suspend fun clearPlaylistResume(playlistId: String) = withContext(Dispatchers.Default) {
         db.transaction {
             q.clearPlaylistResume(playlistId)
@@ -525,7 +612,7 @@ class PlaylistRepository(
 
     suspend fun syncYouTubeWatchHistory(
         session: AuthSession,
-        maxPages: Int = 5,
+        maxPages: Int = 100,
         syncNowMs: Long = currentUnixMillis(),
     ): Int = historyRepository.syncYouTubeWatchHistory(session, maxPages, syncNowMs)
 
@@ -573,7 +660,7 @@ class PlaylistRepository(
         fallbackTrack: QueueTrack? = null,
     ) = historyRepository.updatePlaybackHistoryPositionSync(videoId, positionMs, durationMs, fallbackTrack)
 
-    suspend fun getPlaybackHistory(limit: Long = 300): List<PlaybackHistory> =
+    suspend fun getPlaybackHistory(limit: Long = 10_000L): List<PlaybackHistory> =
         historyRepository.getPlaybackHistory(limit)
 
     suspend fun deletePlaybackHistoryItem(videoId: String) =

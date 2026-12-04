@@ -90,7 +90,12 @@ class PlaybackService : MediaSessionService() {
 
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!isPlaying && player.mediaItemCount > 0) {
+                if (isPlaying) {
+                    lastPausedElapsedMs = 0L
+                } else if (player.mediaItemCount > 0) {
+                    if (lastPausedElapsedMs <= 0L) {
+                        lastPausedElapsedMs = SystemClock.elapsedRealtime()
+                    }
                     val posMs = player.currentPosition.coerceAtLeast(0L)
                     val durMs = player.duration.takeIf { it > 0L } ?: 0L
                     runCatching { onSyncPersistState?.invoke(posMs, durMs, "SERVICE_PAUSED") }
@@ -161,10 +166,35 @@ class PlaybackService : MediaSessionService() {
                 }
             }
 
+            private fun needsStreamRefreshBeforePlay(): Boolean {
+                if (player.currentMediaItem == null ||
+                    player.playbackState == Player.STATE_IDLE ||
+                    player.playerError != null
+                ) {
+                    return true
+                }
+                val pausedAt = lastPausedElapsedMs
+                if (pausedAt > 0L && (SystemClock.elapsedRealtime() - pausedAt) >= LONG_PAUSE_REFRESH_MS) {
+                    return true
+                }
+                val expSec = activeStreamExpiresAtSeconds
+                val nowSec = System.currentTimeMillis() / 1000L
+                if (expSec > 0L && nowSec + 300L >= expSec) {
+                    return true
+                }
+                return false
+            }
+
             override fun play() {
-                if (player.currentMediaItem == null || player.playbackState == Player.STATE_IDLE || player.playerError != null) {
-                    onPlayWhenIdleAction?.invoke() ?: super.play()
+                if (needsStreamRefreshBeforePlay()) {
+                    lastPausedElapsedMs = 0L
+                    activeStreamExpiresAtSeconds = 0L
+                    onPlayWhenIdleAction?.invoke() ?: run {
+                        if (player.playbackState == Player.STATE_IDLE) super.prepare()
+                        super.play()
+                    }
                 } else {
+                    lastPausedElapsedMs = 0L
                     super.play()
                 }
             }
@@ -256,9 +286,16 @@ class PlaybackService : MediaSessionService() {
 
     companion object {
         private const val SLEEP_ALARM_REQUEST_CODE = 4091
+        private const val LONG_PAUSE_REFRESH_MS = 5L * 60_000L
 
         @Volatile
         private var activeInstance: PlaybackService? = null
+
+        @Volatile
+        var lastPausedElapsedMs: Long = 0L
+
+        @Volatile
+        var activeStreamExpiresAtSeconds: Long = 0L
 
         @Volatile
         var activeRequestHeaders: Map<String, String> = emptyMap()

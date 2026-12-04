@@ -53,7 +53,7 @@ class HistoryRepository(
 
     suspend fun syncYouTubeWatchHistory(
         session: AuthSession,
-        maxPages: Int = 5,
+        maxPages: Int = 100,
         syncNowMs: Long = currentUnixMillis(),
     ): Int {
         val remoteItems = client.fetchYouTubeWatchHistory(session = session, maxPages = maxPages)
@@ -257,7 +257,7 @@ class HistoryRepository(
         }
     }
 
-    suspend fun getPlaybackHistory(limit: Long = 300): List<PlaybackHistory> = withContext(Dispatchers.Default) {
+    suspend fun getPlaybackHistory(limit: Long = 10_000L): List<PlaybackHistory> = withContext(Dispatchers.Default) {
         q.selectAllPlaybackHistory(limit).executeAsList()
     }
 
