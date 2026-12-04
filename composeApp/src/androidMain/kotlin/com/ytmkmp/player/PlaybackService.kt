@@ -293,6 +293,29 @@ class PlaybackService : MediaSessionService() {
         @Volatile
         private var activeInstance: PlaybackService? = null
 
+        internal fun currentActiveSnapshot(): EngineLiveSnapshot? {
+            val player = activeInstance?.exoPlayer ?: return null
+            val mediaId = player.currentMediaItem?.mediaId ?: return null
+            val state = player.playbackState
+            val durMs = player.duration.takeIf { it > 0L } ?: 0L
+            if (mediaId.isBlank() || durMs <= 0L || state == Player.STATE_IDLE || state == Player.STATE_ENDED) {
+                return null
+            }
+            val playingNow = player.isPlaying
+            val meta = player.mediaMetadata
+            return EngineLiveSnapshot(
+                mediaId = mediaId,
+                isPlaying = playingNow,
+                isBuffering = state == Player.STATE_BUFFERING && !playingNow,
+                isReady = state == Player.STATE_READY || playingNow,
+                positionMs = player.currentPosition.coerceAtLeast(0L),
+                durationMs = durMs,
+                title = meta.title?.toString(),
+                artistName = meta.artist?.toString(),
+                thumbnailUrl = meta.artworkUri?.toString(),
+            )
+        }
+
         @Volatile
         var lastPausedElapsedMs: Long = 0L
 

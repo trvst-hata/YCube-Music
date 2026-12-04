@@ -246,38 +246,15 @@ actual class PlatformAudioEngine(
     actual fun refreshPlaybackState() {
         val controller = mediaController
         if (controller == null) {
-            val servicePlayer = PlaybackService.activeInstance?.exoPlayer
-            val serviceMediaId = servicePlayer?.currentMediaItem?.mediaId
-            val serviceState = servicePlayer?.playbackState ?: Player.STATE_IDLE
-            val serviceDurMs = servicePlayer?.duration?.takeIf { it > 0L } ?: 0L
-            if (servicePlayer != null &&
-                !serviceMediaId.isNullOrBlank() &&
-                serviceDurMs > 0L &&
-                serviceState != Player.STATE_IDLE &&
-                serviceState != Player.STATE_ENDED
-            ) {
-                val posMs = servicePlayer.currentPosition.coerceAtLeast(0L)
-                val playingNow = servicePlayer.isPlaying
-                val readyNow = serviceState == Player.STATE_READY || playingNow
-                val bufferingNow = serviceState == Player.STATE_BUFFERING && !playingNow
-                val meta = servicePlayer.mediaMetadata
-                _positionMs.value = posMs
-                _positionSeconds.value = (posMs / 1000L).toInt()
-                _durationMs.value = serviceDurMs
-                _durationSeconds.value = (serviceDurMs / 1000L).toInt()
-                _isBuffering.value = bufferingNow
-                _isPlaying.value = playingNow
-                _liveSnapshot.value = EngineLiveSnapshot(
-                    mediaId = serviceMediaId,
-                    isPlaying = playingNow,
-                    isBuffering = bufferingNow,
-                    isReady = readyNow,
-                    positionMs = posMs,
-                    durationMs = serviceDurMs,
-                    title = meta.title?.toString(),
-                    artistName = meta.artist?.toString(),
-                    thumbnailUrl = meta.artworkUri?.toString(),
-                )
+            val liveFromService = PlaybackService.currentActiveSnapshot()
+            if (liveFromService != null) {
+                _positionMs.value = liveFromService.positionMs
+                _positionSeconds.value = (liveFromService.positionMs / 1000L).toInt()
+                _durationMs.value = liveFromService.durationMs
+                _durationSeconds.value = (liveFromService.durationMs / 1000L).toInt()
+                _isBuffering.value = liveFromService.isBuffering
+                _isPlaying.value = liveFromService.isPlaying
+                _liveSnapshot.value = liveFromService
             }
             if (!connectingController) {
                 connectController()
