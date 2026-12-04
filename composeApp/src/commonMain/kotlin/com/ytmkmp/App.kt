@@ -185,6 +185,9 @@ fun YtmKmpApp(
                 recentHistory = repository.getPlaybackHistory()
                 playbackLogs = repository.getRecentPlaybackLogs()
                 playlists = repository.getAllPlaylistsWithStats()
+                activePlaylistId?.let { pid ->
+                    tracks = repository.getTracks(pid)
+                }
             },
         )
     }
@@ -730,8 +733,12 @@ fun YtmKmpApp(
                                             busy = true
                                             runCatching { repository.smartShuffleLocal(pid) }
                                                 .onSuccess { res ->
+                                                    val shuffledTracks = repository.getTracks(pid)
                                                     refreshLocalState(pid)
-                                                    showMessage("Đã trộn thông minh ${res.shufflePlan.shuffledCount} bài (Local SQLite · Bảo vệ playlist gốc)")
+                                                    if (shuffledTracks.isNotEmpty()) {
+                                                        controller.playShuffledPlaylistFromStart(pid, shuffledTracks)
+                                                    }
+                                                    showMessage("Đã trộn thông minh ${res.shufflePlan.shuffledCount} bài · Phát từ bài #1")
                                                 }
                                                 .onFailure { err ->
                                                     showMessage("Shuffle lỗi: ${err.message}")

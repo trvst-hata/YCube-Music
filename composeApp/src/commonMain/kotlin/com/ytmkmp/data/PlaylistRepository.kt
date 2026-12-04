@@ -255,27 +255,42 @@ class PlaylistRepository(
 
             val result = ShuffleEngine.planShuffle(candidates, recentIds, rules)
             val now = currentUnixMillis()
+            val existingResume = q.getPlaylistResume(playlistId).executeAsOneOrNull()
+            val tracksById = tracks.associateBy { it.id }
             db.transaction {
-                if (result.cycleRolledOver) {
+                val (cycle, completed, startedAt) = if (result.cycleRolledOver) {
                     val nextCycle = playlist.currentCycle + 1L
                     val nextCompleted = playlist.completedCycles + 1L
                     q.updatePlaylistCycle(nextCycle, nextCompleted, now, playlistId)
                     q.resetPlaylistCyclePlayed(playlistId)
-                    val firstVid = result.orderedTracks.firstOrNull()?.videoId.orEmpty()
-                    q.upsertPlaylistResume(
-                        playlistId = playlistId,
-                        videoId = firstVid,
-                        trackIndex = 0L,
-                        positionMs = 0L,
-                        durationMs = 0L,
-                        currentCycle = nextCycle,
-                        completedCycles = nextCompleted,
-                        cycleStartedAt = now,
-                        updatedAt = now,
-                    )
+                    Triple(nextCycle, nextCompleted, now)
+                } else {
+                    val curCycle = maxOf(playlist.currentCycle, existingResume?.currentCycle ?: 1L)
+                    val curCompleted = maxOf(playlist.completedCycles, existingResume?.completedCycles ?: 0L)
+                    val curStartedAt = existingResume?.cycleStartedAt?.takeIf { it > 0L }
+                        ?: playlist.cycleStartedAt.takeIf { it > 0L }
+                        ?: now
+                    Triple(curCycle, curCompleted, curStartedAt)
                 }
                 result.orderedTracks.forEachIndexed { idx, candidate ->
                     q.updateTrackPosition(idx.toLong(), candidate.id)
+                }
+                val firstCandidate = result.orderedTracks.firstOrNull()
+                if (firstCandidate != null) {
+                    val firstDurationMs = (tracksById[firstCandidate.id]?.durationSeconds ?: 0L)
+                        .coerceAtLeast(0L) * 1000L
+                    q.upsertPlaylistResume(
+                        playlistId = playlistId,
+                        videoId = firstCandidate.videoId,
+                        trackIndex = 0L,
+                        positionMs = 0L,
+                        durationMs = firstDurationMs,
+                        currentCycle = cycle,
+                        completedCycles = completed,
+                        cycleStartedAt = startedAt,
+                        updatedAt = now,
+                    )
+                    q.updatePlaylistResume(firstCandidate.videoId, "00:00", playlistId)
                 }
             }
             result

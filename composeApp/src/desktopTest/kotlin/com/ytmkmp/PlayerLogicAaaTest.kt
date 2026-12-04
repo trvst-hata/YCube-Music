@@ -1,0 +1,440 @@
+package com.ytmkmp
+
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.ytmkmp.api.PlaybackInfo
+import com.ytmkmp.api.RemoteTrack
+import com.ytmkmp.auth.AuthSession
+import com.ytmkmp.data.PlaylistRepository
+import com.ytmkmp.db.PlaybackProgress
+import com.ytmkmp.db.TrackEntity
+import com.ytmkmp.db.YtmDatabase
+import com.ytmkmp.player.PRE_GAIN_MAX
+import com.ytmkmp.player.PRE_GAIN_MIN
+import com.ytmkmp.player.PlatformAudioEngine
+import com.ytmkmp.player.PlaybackController
+import com.ytmkmp.player.QueueTrack
+import com.ytmkmp.player.RepeatMode
+import com.ytmkmp.player.SUPPORTED_PLAYBACK_SPEEDS
+import com.ytmkmp.player.SleepTimerManager
+import com.ytmkmp.player.SleepTimerMode
+import com.ytmkmp.player.computeSmartResumePosition
+import com.ytmkmp.player.isConsideredWatched
+import com.ytmkmp.player.isTrackPlayedInCurrentCycle
+import com.ytmkmp.player.shouldAutoResumeProgress
+import com.ytmkmp.ui.filterPlaylistTracks
+import com.ytmkmp.ui.orderPlaylistEntriesWatchedLast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import java.io.File
+import java.util.Properties
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PlayerLogicAaaTest {
+
+    private fun createInMemoryDb(): YtmDatabase {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YtmDatabase.Schema.create(driver)
+        return YtmDatabase(driver)
+    }
+
+    private fun sampleTrack(
+        id: Long,
+        videoId: String,
+        title: String,
+        artist: String,
+        position: Long,
+        durationSeconds: Long = 240L,
+        isPlayedInCycle: Long = 0L,
+    ) = TrackEntity(
+        id = id,
+        playlistId = "PL_TEST",
+        videoId = videoId,
+        setVideoId = "set_$id",
+        title = title,
+        artistName = artist,
+        duration = "4:00",
+        durationSeconds = durationSeconds,
+        position = position,
+        isPlayedInCycle = isPlayedInCycle,
+        playCount = 0L,
+        lastPlayedAt = 0L,
+    )
+
+    @Test
+    fun libraryOrderPlaylistEntriesWatchedLastKeepsOriginalIndexAndResetsOnNewCycle() = runBlocking {
+        // Arrange
+        val repo = PlaylistRepository(createInMemoryDb())
+        val pid = repo.createAndSyncPlaylist(
+            session = null,
+            title = "Audiobook Series",
+            initialTracks = listOf(
+                RemoteTrack("v1", "s1", "Episode 1", "Author", "10:00", 600),
+                RemoteTrack("v2", "s2", "Episode 2", "Author", "10:00", 600),
+                RemoteTrack("v3", "s3", "Episode 3", "Author", "10:00", 600),
+                RemoteTrack("v4", "s4", "Episode 4", "Author", "10:00", 600),
+            ),
+        )
+        val initialTracks = repo.getTracks(pid)
+
+        // Act: Mark Episode 1 (>30s live progress) & markAllPreviousAsWatched up to Episode 3 (#1, #2 watched)
+        repo.markAllPreviousAsWatched(pid, targetTrackId = initialTracks[2].id, nowMs = 5_000L)
+        repo.upsertPlaybackProgress("v4", positionMs = 35_000L, durationMs = 600_000L) // Episode 4 also > 30s
+        val updatedTracks = repo.getTracks(pid)
+        val progressMap = repo.getAllPlaybackProgressMap()
+        val pl = repo.getPlaylistById(pid)!!
+        val sortedEntries = orderPlaylistEntriesWatchedLast(
+            entries = filterPlaylistTracks(updatedTracks, ""),
+            trackProgressMap = progressMap,
+            cycleStartedAtMs = pl.cycleStartedAt,
+        )
+
+        // Assert: Unwatched (#3) is on top, watched (#1, #2, #4) pushed to bottom with original #index intact
+        assertEquals(listOf("v3", "v1", "v2", "v4"), sortedEntries.map { it.track.videoId })
+        assertEquals(listOf(3, 1, 2, 4), sortedEntries.map { it.originalIndex })
+
+        // Act: Advance to new Cycle -> watched flags reset & new cycle timestamp > old progress
+        val nextResume = repo.advanceToNextCycle(pid, nowMs = System.currentTimeMillis() + 60_000L)
+        val cycle2Tracks = repo.getTracks(pid)
+        val cycle2Entries = orderPlaylistEntriesWatchedLast(
+            entries = filterPlaylistTracks(cycle2Tracks, ""),
+            trackProgressMap = repo.getAllPlaybackProgressMap(),
+            cycleStartedAtMs = nextResume.cycleStartedAt,
+        )
+
+        // Assert: Full original order restored #1..#4
+        assertEquals(2L, nextResume.currentCycle)
+        assertEquals(listOf("v1", "v2", "v3", "v4"), cycle2Entries.map { it.track.videoId })
+        assertEquals(listOf(1, 2, 3, 4), cycle2Entries.map { it.originalIndex })
+    }
+
+    @Test
+    fun shuffleResetsPlaylistAndQueuePlaybackToIndexZeroAndPositionZero() = runBlocking {
+        // Arrange
+        val repo = PlaylistRepository(createInMemoryDb())
+        val pid = repo.createAndSyncPlaylist(
+            session = null,
+            title = "Mixtape Shuffle",
+            initialTracks = (1..8).map { i ->
+                RemoteTrack("sv_$i", "ss_$i", "Song $i", "Artist ${i % 3}", "3:20", 200)
+            },
+        )
+        val initialTracks = repo.getTracks(pid)
+        // Simulate mid-playlist resume checkpoint at track 4 @ 95s
+        repo.upsertPlaylistResume(
+            playlistId = pid,
+            videoId = initialTracks[4].videoId,
+            trackIndex = 4,
+            positionMs = 95_000L,
+            durationMs = 200_000L,
+            currentCycle = 1,
+            completedCycles = 0,
+            cycleStartedAt = 1_000L,
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlaybackController(
+            engine = PlatformAudioEngine(),
+            repository = repo,
+            scope = scope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+            streamResolverOverride = { _, vid, _ ->
+                PlaybackInfo(vid, "Title $vid", "Artist", "http://127.0.0.1:9/$vid.m4a", durationSeconds = 200)
+            },
+        )
+
+        // Act 1: Shuffle playlist locally + playShuffledPlaylistFromStart
+        repo.smartShuffleLocal(pid)
+        val shuffledTracks = repo.getTracks(pid)
+        val afterLocalShuffleResume = repo.getPlaylistResume(pid)!!
+        controller.playShuffledPlaylistFromStart(pid, shuffledTracks)
+        delay(30L)
+
+        // Assert 1: PlaylistResumeState & controller both reset cleanly to trackIndex = 0, positionMs = 0L
+        assertEquals(0L, afterLocalShuffleResume.trackIndex)
+        assertEquals(0L, afterLocalShuffleResume.positionMs)
+        assertEquals(shuffledTracks.first().videoId, afterLocalShuffleResume.videoId)
+        assertEquals(0, controller.state.value.currentIndex)
+        assertEquals(0L, controller.progress.value.positionMs)
+        assertEquals(shuffledTracks.first().videoId, controller.state.value.currentTrack?.videoId)
+        assertEquals(8, controller.state.value.queue.size)
+
+        // Arrange 2: Advance to track index 3 @ 60s with smartShuffle disabled, then toggleSmartShuffle() ON
+        controller.toggleSmartShuffle() // turn OFF first
+        controller.playAtIndex(3, explicitStartMs = 60_000L)
+        delay(30L)
+        controller.seekToMs(60_000L)
+
+        // Act 2: Turn Smart Shuffle ON -> must shuffle full queue and jump immediately to trackIndex = 0, positionMs = 0L
+        controller.toggleSmartShuffle()
+        delay(30L)
+        val resumeAfterQueueShuffle = repo.getPlaylistResume(pid)!!
+
+        // Assert 2
+        assertTrue(controller.state.value.smartShuffleEnabled)
+        assertEquals(0, controller.state.value.currentIndex)
+        assertEquals(0L, controller.progress.value.positionMs)
+        assertEquals(8, controller.state.value.queue.size)
+        assertEquals(0L, resumeAfterQueueShuffle.trackIndex)
+        assertEquals(0L, resumeAfterQueueShuffle.positionMs)
+        assertEquals(controller.state.value.queue.first().videoId, resumeAfterQueueShuffle.videoId)
+
+        controller.release()
+        scope.cancel()
+    }
+
+    @Test
+    fun playbackControllerColdStartAutoRestoresPausedStateWithQueueAndPosition() = runBlocking {
+        // Arrange: Persist prior session state via first controller then cold-start second controller
+        val db = createInMemoryDb()
+        val repo1 = PlaylistRepository(db)
+        val pid = repo1.createAndSyncPlaylist(
+            session = null,
+            title = "Cold Start Series",
+            initialTracks = listOf(
+                RemoteTrack("cs_1", "s1", "Chapter 1", "Narrator", "20:00", 1200),
+                RemoteTrack("cs_2", "s2", "Chapter 2", "Narrator", "20:00", 1200),
+            ),
+        )
+        val tracks = repo1.getTracks(pid)
+        val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val c1 = PlaybackController(
+            engine = PlatformAudioEngine(),
+            repository = repo1,
+            scope = scope1,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+            streamResolverOverride = { _, vid, _ ->
+                PlaybackInfo(vid, vid, "Narrator", "http://127.0.0.1:9/$vid.m4a", durationSeconds = 1200)
+            },
+        )
+        c1.playPlaylistWithResume(pid, tracks, forceTrack = tracks[1], explicitStartPositionMs = 420_000L)
+        delay(30L)
+        c1.flushSnapshotSync(overridePositionMs = 420_000L, overrideDurationMs = 1_200_000L)
+        c1.release()
+        scope1.cancel()
+
+        // Act: Cold start new controller reading the same SQLite database
+        val repo2 = PlaylistRepository(db)
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var resumedStreamFetches = 0
+        val c2 = PlaybackController(
+            engine = PlatformAudioEngine(),
+            repository = repo2,
+            scope = scope2,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+            streamResolverOverride = { _, vid, _ ->
+                resumedStreamFetches++
+                PlaybackInfo(vid, vid, "Narrator", "http://127.0.0.1:9/$vid.m4a", durationSeconds = 1200)
+            },
+        )
+        val restored = c2.restoreColdStartSession()
+
+        // Assert: Restored into UI cleanly in PAUSED state (no autoplay sound on startup)
+        assertTrue(restored)
+        assertFalse(c2.state.value.isPlaying)
+        assertEquals("cs_2", c2.state.value.currentTrack?.videoId)
+        assertEquals(2, c2.state.value.queue.size)
+        assertEquals(420_000L, c2.progress.value.positionMs)
+        assertEquals(0, resumedStreamFetches)
+
+        // Act 2: Tapping Play immediately starts stream from saved 420s position
+        c2.togglePlayPause()
+        delay(40L)
+        assertEquals(1, resumedStreamFetches)
+        assertEquals(420_000L, c2.progress.value.positionMs)
+
+        c2.release()
+        scope2.cancel()
+    }
+
+    @Test
+    fun playbackControllerSeekOffsetsPreGainVolumeSpeedAndRepeatModesBehaveAccurately() = runBlocking {
+        // Arrange
+        val repo = PlaylistRepository(createInMemoryDb())
+        val pid = repo.createAndSyncPlaylist(
+            session = null,
+            title = "Player Controls",
+            initialTracks = listOf(
+                RemoteTrack("ctl_1", "c1", "Track One", "Artist A", "3:00", 180),
+                RemoteTrack("ctl_2", "c2", "Track Two", "Artist B", "3:00", 180),
+            ),
+        )
+        val tracks = repo.getTracks(pid)
+        val engine = PlatformAudioEngine()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlaybackController(
+            engine = engine,
+            repository = repo,
+            scope = scope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+            streamResolverOverride = { _, vid, _ ->
+                PlaybackInfo(vid, vid, "Artist", "http://127.0.0.1:9/$vid.m4a", durationSeconds = 180)
+            },
+        )
+        controller.playPlaylistWithResume(pid, tracks)
+        delay(30L)
+
+        // Act: Seek offsets -10s, +10s, +30s and upper clamp
+        controller.seekToMs(20_000L)
+        controller.seekByMs(-10_000L)
+        val afterMinus10 = controller.progress.value.positionMs
+        controller.seekByMs(10_000L)
+        val afterPlus10 = controller.progress.value.positionMs
+        controller.seekByMs(30_000L)
+        val afterPlus30 = controller.progress.value.positionMs
+        controller.seekByMs(-999_000L)
+        val clampedZero = controller.progress.value.positionMs
+
+        // Act: preGainVolume (0.02f..1.0f) & playbackSpeed (0.5x..2.0x)
+        controller.setPreGainVolume(0.001f) // below min -> clamped to 0.02f
+        val minGain = controller.state.value.preGainVolume
+        controller.setPreGainVolume(1.8f) // above max -> clamped to 1.0f
+        val maxGain = controller.state.value.preGainVolume
+        controller.setPlaybackSpeed(0.2f)
+        val minSpeed = controller.state.value.playbackSpeed
+        controller.setPlaybackSpeed(2.0f)
+        val maxSpeed = controller.state.value.playbackSpeed
+
+        // Act: RepeatMode cycling OFF -> ALL -> ONE -> OFF (let's verify exact sequence)
+        val r0 = controller.state.value.repeatMode
+        controller.cycleRepeatMode()
+        val r1 = controller.state.value.repeatMode
+        controller.cycleRepeatMode()
+        val r2 = controller.state.value.repeatMode
+        controller.cycleRepeatMode()
+        val r3 = controller.state.value.repeatMode
+
+        // Assert
+        assertEquals(10_000L, afterMinus10)
+        assertEquals(20_000L, afterPlus10)
+        assertEquals(50_000L, afterPlus30)
+        assertEquals(0L, clampedZero)
+        assertEquals(PRE_GAIN_MIN, minGain)
+        assertEquals(PRE_GAIN_MAX, maxGain)
+        assertEquals(SUPPORTED_PLAYBACK_SPEEDS.first(), minSpeed)
+        assertEquals(2.0f, maxSpeed)
+        assertEquals(setOf(RepeatMode.OFF, RepeatMode.ALL, RepeatMode.ONE), setOf(r0, r1, r2))
+        assertEquals(r0, r3)
+
+        controller.release()
+        scope.cancel()
+    }
+
+    @Test
+    fun sleepTimerManagerCountdownEndOfTrackExtendCancelAndFadeOutRestorePreGain() = runTest {
+        // Arrange
+        var fakeElapsedMs = 0L
+        var pausedTriggered = 0
+        val fadeHistory = mutableListOf<Float>()
+        val manager = SleepTimerManager(
+            scope = backgroundScope,
+            elapsedRealtimeProvider = { fakeElapsedMs },
+            onSchedulePlatformTimer = {},
+            onSetPlatformEndOfTrack = {},
+            onCancelPlatformTimer = {},
+            onFadeScaleChanged = { fadeHistory += it },
+            onPausePlayback = { pausedTriggered++ },
+            onNotify = {},
+        )
+
+        // Act 1: Start 10s duration, advance halfway -> check remainingMs -> advance into 5s fade-out -> expire
+        manager.startDurationMs(10_000L)
+        runCurrent()
+        fakeElapsedMs = 4_000L
+        advanceTimeBy(4_000L)
+        runCurrent()
+        val remainingAt4s = manager.state.value.remainingMs
+
+        fakeElapsedMs = 7_500L
+        advanceTimeBy(3_500L)
+        runCurrent()
+        val fadeDuringLast3s = fadeHistory.last()
+
+        fakeElapsedMs = 10_000L
+        advanceTimeBy(2_500L)
+        runCurrent()
+
+        // Assert 1: Pause invoked on expiry & fadeScale restored cleanly to 1.0f for future playback!
+        assertTrue(remainingAt4s in 5_000L..6_000L)
+        assertTrue(fadeDuringLast3s < 1.0f && fadeDuringLast3s >= 0.0f)
+        assertEquals(1, pausedTriggered)
+        assertEquals(SleepTimerMode.OFF, manager.state.value.mode)
+        assertEquals(1.0f, fadeHistory.last())
+
+        // Act 2: Start 15m, extend +5m, then cancel()
+        manager.startMinutes(15)
+        runCurrent()
+        manager.extendByMinutes(5)
+        runCurrent()
+        val extendedMs = manager.state.value.remainingMs
+        manager.cancel()
+        assertEquals(20L * 60_000L, extendedMs)
+        assertEquals(SleepTimerMode.OFF, manager.state.value.mode)
+
+        // Act 3: End-of-track mode triggers pause exactly when handleTrackEnded() runs
+        manager.startEndOfTrack()
+        assertEquals(SleepTimerMode.END_OF_TRACK, manager.state.value.mode)
+        val consumedByEndOfTrack = manager.handleTrackEnded()
+        assertTrue(consumedByEndOfTrack)
+        assertEquals(2, pausedTriggered)
+        assertEquals(SleepTimerMode.OFF, manager.state.value.mode)
+    }
+
+    @Test
+    fun playlistResumeIndependenceThresholdsHistoryAndSigningConfigRemainSound() = runBlocking {
+        // Arrange
+        val repo = PlaylistRepository(createInMemoryDb())
+        val plA = repo.createAndSyncPlaylist(session = null, title = "List A", initialTracks = listOf(RemoteTrack("a1", null, "A1", "Art", "5:00", 300)))
+        val plB = repo.createAndSyncPlaylist(session = null, title = "List B", initialTracks = listOf(RemoteTrack("b1", null, "B1", "Art", "5:00", 300)))
+
+        // Act: Save independent checkpoints & check Smart Rewind + thresholds
+        repo.upsertPlaylistResume(plA, "a1", 0, 120_000L, 300_000L, 1, 0, 100L)
+        repo.upsertPlaylistResume(plB, "b1", 0, 4_500L, 300_000L, 2, 1, 200L)
+        val rewound = computeSmartResumePosition(
+            positionMs = 120_000L,
+            durationMs = 300_000L,
+            lastActivityAtMs = 1_000L,
+            nowMs = 1_000L + PlaybackController.SMART_REWIND_IDLE_THRESHOLD_MS + 1_000L,
+        )
+
+        // Assert: Resume states stay independent, <=5000ms and >=95% thresholds respected, persistent keystore present
+        assertEquals(120_000L, repo.getPlaylistResume(plA)!!.positionMs)
+        assertEquals(4_500L, repo.getPlaylistResume(plB)!!.positionMs)
+        assertFalse(shouldAutoResumeProgress(5_000L, 300_000L))
+        assertTrue(shouldAutoResumeProgress(5_001L, 300_000L))
+        assertFalse(shouldAutoResumeProgress(285_000L, 300_000L)) // >=95%
+        assertEquals(113_000L, rewound.positionMs)
+        assertFalse(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 30_000L, 300_000L, 500L, 0L, 0L), 300L, 100L))
+        assertTrue(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 30_001L, 300_000L, 500L, 0L, 0L), 300L, 100L))
+        assertTrue(isConsideredWatched(positionMs = 16_000L, durationMs = 20_000L)) // <=30s video >=80%
+
+        // Assert release keystore integrity for Android persistent signature
+        val projectRoot = File(".").absoluteFile.let { cur ->
+            if (File(cur, "keystore/ycube-release.jks").isFile) cur else File(cur, "..")
+        }
+        val ksFile = File(projectRoot, "keystore/ycube-release.jks")
+        val propsFile = File(projectRoot, "keystore/keystore.properties")
+        assertTrue(ksFile.isFile, "Missing persistent release keystore: ${ksFile.path}")
+        assertTrue(propsFile.isFile, "Missing keystore.properties: ${propsFile.path}")
+        val props = Properties().apply { propsFile.inputStream().use { load(it) } }
+        assertNotEquals("", props.getProperty("keyAlias", ""))
+        assertNotNull(repo.getPlaylistById(plA))
+        Unit
+    }
+}

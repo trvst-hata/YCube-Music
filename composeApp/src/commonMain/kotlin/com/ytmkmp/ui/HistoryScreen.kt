@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
@@ -57,8 +58,8 @@ import com.ytmkmp.db.PlaybackHistory
 import com.ytmkmp.player.isConsideredWatched
 
 enum class HistoryFilterTab(val label: String) {
-    LOCAL("Lịch sử trên máy"),
-    YOUTUBE("Lịch sử YouTube"),
+    LOCAL("Trên máy"),
+    YOUTUBE("YouTube"),
 }
 
 fun isHistoryItemWatched(item: PlaybackHistory): Boolean = isConsideredWatched(
@@ -182,81 +183,40 @@ fun HistoryScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Row(
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    Text(
+                        text = "Lịch sử phát (${visibleItems.size})",
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            text = "Lịch sử phát (${visibleItems.size})",
-                            style = MaterialTheme.typography.titleLarge,
-                            maxLines = 2,
-                            softWrap = true,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val syncNote = if (authenticated) {
-                            if (lastYouTubeSyncAtMs > 0L) {
-                                "Auto-Sync YouTube đang bật · Gộp tiến độ máy & YouTube, gạch bỏ khi >30s"
-                            } else {
-                                "Tự động đồng bộ YouTube & tiến độ trên máy · Đánh dấu đã xem khi >30s"
-                            }
+                    )
+                    if (authenticated) {
+                        if (syncingYouTubeHistory) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.padding(horizontal = 10.dp).size(18.dp),
+                            )
                         } else {
-                            "Lưu toàn bộ bài hát/video đã phát trên máy · Đánh dấu đã nghe khi >30s"
-                        }
-                        Text(
-                            text = syncNote,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 3,
-                            softWrap = true,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (authenticated && syncingYouTubeHistory) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.padding(top = 4.dp).size(18.dp),
-                        )
-                    }
-                }
-
-                if (authenticated || historyItems.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        if (authenticated) {
-                            OutlinedButton(
-                                onClick = onSyncYouTubeHistory,
-                                enabled = !syncingYouTubeHistory,
-                            ) {
+                            IconButton(onClick = onSyncYouTubeHistory) {
                                 Icon(
                                     Icons.Default.CloudSync,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (syncingYouTubeHistory) "Đang đồng bộ..." else "Đồng bộ YT",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    contentDescription = "Đồng bộ YT",
+                                    tint = MaterialTheme.colorScheme.primary,
                                 )
                             }
                         }
-                        if (historyItems.isNotEmpty()) {
-                            OutlinedButton(onClick = onClearAllHistory) {
-                                Icon(
-                                    Icons.Default.DeleteSweep,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Xóa tất cả", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
+                    }
+                    if (historyItems.isNotEmpty()) {
+                        IconButton(onClick = onClearAllHistory) {
+                            Icon(
+                                Icons.Default.DeleteSweep,
+                                contentDescription = "Xóa tất cả",
+                                tint = MaterialTheme.colorScheme.error,
+                            )
                         }
                     }
                 }
@@ -279,51 +239,57 @@ fun HistoryScreen(
                     )
                 }
 
-                FlowRow(
+                LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().wrapContentHeight(),
                 ) {
-                    FilterChip(
-                        selected = selectedTab == HistoryFilterTab.LOCAL,
-                        onClick = { selectedTab = HistoryFilterTab.LOCAL },
-                        label = {
-                            Text(
-                                text = "${HistoryFilterTab.LOCAL.label} (${historyItems.size})",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                    )
-                    FilterChip(
-                        selected = selectedTab == HistoryFilterTab.YOUTUBE,
-                        onClick = { selectedTab = HistoryFilterTab.YOUTUBE },
-                        label = {
-                            Text(
-                                text = "${HistoryFilterTab.YOUTUBE.label} ($ytCount)",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                    )
-                    FilterChip(
-                        selected = hideWatched,
-                        onClick = { hideWatched = !hideWatched },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (hideWatched) Icons.Default.VisibilityOff else Icons.Default.DoneAll,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = if (hideWatched) "Đang ẩn đã nghe ($watchedCount)" else "Ẩn đã xem >30s ($watchedCount)",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                    )
+                    item("tab_local") {
+                        FilterChip(
+                            selected = selectedTab == HistoryFilterTab.LOCAL,
+                            onClick = { selectedTab = HistoryFilterTab.LOCAL },
+                            label = {
+                                Text(
+                                    text = "${HistoryFilterTab.LOCAL.label} (${historyItems.size})",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                    }
+                    item("tab_youtube") {
+                        FilterChip(
+                            selected = selectedTab == HistoryFilterTab.YOUTUBE,
+                            onClick = { selectedTab = HistoryFilterTab.YOUTUBE },
+                            label = {
+                                Text(
+                                    text = "${HistoryFilterTab.YOUTUBE.label} ($ytCount)",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                    }
+                    item("hide_watched") {
+                        FilterChip(
+                            selected = hideWatched,
+                            onClick = { hideWatched = !hideWatched },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (hideWatched) Icons.Default.VisibilityOff else Icons.Default.DoneAll,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = "Ẩn đã xem >30s ($watchedCount)",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                    }
                 }
             }
         }

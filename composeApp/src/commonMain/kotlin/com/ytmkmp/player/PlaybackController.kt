@@ -626,6 +626,50 @@ class PlaybackController(
         )
     }
 
+    /**
+     * Loads an already shuffled playlist from trackIndex = 0, positionMs = 0L,
+     * persists the head checkpoint immediately, and starts playing from the first track.
+     */
+    suspend fun playShuffledPlaylistFromStart(
+        playlistId: String,
+        shuffledTracks: List<TrackEntity>,
+    ) {
+        if (shuffledTracks.isEmpty()) return
+        val pl = runCatching { repository.getPlaylistById(playlistId) }.getOrNull()
+        val resume = runCatching { repository.getPlaylistResume(playlistId) }.getOrNull()
+        val cycle = maxOf(pl?.currentCycle?.toInt() ?: 1, resume?.currentCycle?.toInt() ?: 1)
+        val completedCycles = maxOf(pl?.completedCycles?.toInt() ?: 0, resume?.completedCycles?.toInt() ?: 0)
+        val startedAt = resume?.cycleStartedAt?.takeIf { it > 0L }
+            ?: pl?.cycleStartedAt?.takeIf { it > 0L }
+            ?: clockMsProvider()
+
+        val queueTracks = shuffledTracks.map { it.toQueueTrack((++seqCounter).toString()) }
+        val firstDurSec = queueTracks.first().durationSeconds.coerceAtLeast(1)
+        activeCycleStartedAt = startedAt
+        _progress.value = PlaybackProgressState(
+            positionMs = 0L,
+            durationMs = firstDurSec * 1000L,
+            positionSeconds = 0,
+            durationSeconds = firstDurSec,
+        )
+        _state.update {
+            it.copy(
+                queue = queueTracks,
+                currentIndex = 0,
+                activePlaylistId = playlistId,
+                activeCycle = cycle,
+                activeCompletedCycles = completedCycles,
+                smartShuffleEnabled = true,
+            )
+        }
+        flushSnapshotSync(
+            overridePositionMs = 0L,
+            overrideDurationMs = firstDurSec * 1000L,
+            reason = "SHUFFLE_RESET_TO_HEAD",
+        )
+        playAtIndex(0, explicitStartMs = 0L, flushPrevious = false)
+    }
+
     fun playFromPlaylist(
         tracks: List<TrackEntity>,
         startTrack: TrackEntity,
@@ -1551,35 +1595,57 @@ class PlaybackController(
     }
 
     fun toggleSmartShuffle() {
-        val nextEnabled = !_state.value.smartShuffleEnabled
-        _state.update { cur ->
-            if (!nextEnabled || cur.queue.size <= 2) {
-                cur.copy(smartShuffleEnabled = nextEnabled)
-            } else {
-                val active = cur.currentTrack
-                val rest = cur.queue.filterIndexed { idx, _ -> idx != cur.currentIndex }
-                val candidates = rest.mapIndexed { idx, qt ->
-                    ShuffleTrackCandidate(
-                        id = idx.toLong(),
-                        videoId = qt.videoId,
-                        setVideoId = qt.setVideoId,
-                        artistName = qt.artistName,
-                        isPlayedInCycle = qt.isPlayedInCycle,
-                        playCount = qt.playCount,
-                        position = idx.toLong(),
-                    )
-                }
-                val plan = ShuffleEngine.planShuffle(candidates, emptyList(), activeShuffleRules)
-                val reorderedRest = plan.orderedTracks.map { cand -> rest[cand.id.toInt()] }
-                val finalQueue = if (active != null) listOf(active) + reorderedRest else reorderedRest
-                cur.copy(
-                    smartShuffleEnabled = true,
-                    queue = finalQueue,
-                    currentIndex = if (active != null) 0 else cur.currentIndex,
+        val cur = _state.value
+        val nextEnabled = !cur.smartShuffleEnabled
+        if (!nextEnabled) {
+            _state.update { it.copy(smartShuffleEnabled = false) }
+            onNotify("Đã tắt Trộn bài hàng đợi.")
+            return
+        }
+        if (cur.queue.isEmpty()) {
+            _state.update { it.copy(smartShuffleEnabled = true) }
+            onNotify("Đã bật Trộn bài theo luật cho hàng đợi.")
+            return
+        }
+        val reorderedQueue = if (cur.queue.size <= 1) {
+            cur.queue
+        } else {
+            val candidates = cur.queue.mapIndexed { idx, qt ->
+                ShuffleTrackCandidate(
+                    id = idx.toLong(),
+                    videoId = qt.videoId,
+                    setVideoId = qt.setVideoId,
+                    artistName = qt.artistName,
+                    isPlayedInCycle = qt.isPlayedInCycle,
+                    playCount = qt.playCount,
+                    position = idx.toLong(),
                 )
             }
+            val plan = ShuffleEngine.planShuffle(candidates, emptyList(), activeShuffleRules)
+            plan.orderedTracks.map { cand -> cur.queue[cand.id.toInt()] }
         }
-        onNotify(if (nextEnabled) "Đã bật Trộn bài theo luật cho hàng đợi." else "Đã tắt Trộn bài hàng đợi.")
+        val firstTrack = reorderedQueue.first()
+        val firstDurSec = firstTrack.durationSeconds.coerceAtLeast(1)
+        _progress.value = PlaybackProgressState(
+            positionMs = 0L,
+            durationMs = firstDurSec * 1000L,
+            positionSeconds = 0,
+            durationSeconds = firstDurSec,
+        )
+        _state.update {
+            it.copy(
+                smartShuffleEnabled = true,
+                queue = reorderedQueue,
+                currentIndex = 0,
+            )
+        }
+        flushSnapshotSync(
+            overridePositionMs = 0L,
+            overrideDurationMs = firstDurSec * 1000L,
+            reason = "SHUFFLE_RESET_TO_HEAD",
+        )
+        playAtIndex(0, explicitStartMs = 0L, flushPrevious = false)
+        onNotify("Đã trộn hàng đợi · Phát lại từ bài #1.")
     }
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {

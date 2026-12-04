@@ -86,4 +86,57 @@ class ShuffleEngineTest {
         }
         assertEquals(target, sim)
     }
+
+    @Test
+    fun fullPoolFisherYatesPreservesEveryTrackExactlyOnceWithoutRepetition() {
+        // Arrange
+        val tracks = (1L..50L).map { id ->
+            track(id = id, artist = "Artist ${(id % 5) + 1}")
+        }
+        val rules = ShuffleRuleConfig(
+            cycleEnabled = false,
+            recentCooldownCount = 0,
+            preferLowPlayCount = false,
+            avoidSameArtistAdjacent = true,
+        )
+
+        // Act
+        val result = ShuffleEngine.planShuffle(
+            tracks = tracks,
+            recentVideoIds = emptyList(),
+            rules = rules,
+            rng = Random(12345),
+        )
+
+        // Assert
+        assertEquals(50, result.orderedTracks.size)
+        assertEquals(tracks.map { it.videoId }.toSet(), result.orderedTracks.map { it.videoId }.toSet())
+        assertTrue(result.orderedTracks.map { it.videoId } != tracks.map { it.videoId })
+        assertEquals(0, ShuffleEngine.countAdjacentSameArtist(result.orderedTracks))
+    }
+
+    @Test
+    fun closedQueuePrioritizesUnplayedTracksBeforeAlreadyPlayedInCurrentCycle() {
+        // Arrange
+        val tracks = listOf(
+            track(1, "Artist A", played = true),
+            track(2, "Artist B", played = true),
+            track(3, "Artist C", played = false),
+            track(4, "Artist D", played = false),
+        )
+
+        // Act
+        val result = ShuffleEngine.planShuffle(
+            tracks = tracks,
+            recentVideoIds = emptyList(),
+            rules = ShuffleRuleConfig(cycleEnabled = true),
+            rng = Random(99),
+        )
+
+        // Assert
+        assertFalse(result.cycleRolledOver)
+        assertEquals(2, result.shuffledCount)
+        assertEquals(setOf("v3", "v4"), result.orderedTracks.take(2).map { it.videoId }.toSet())
+        assertEquals(setOf("v1", "v2"), result.orderedTracks.drop(2).map { it.videoId }.toSet())
+    }
 }

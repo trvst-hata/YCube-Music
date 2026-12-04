@@ -108,6 +108,36 @@ fun filterPlaylistTracks(tracks: List<TrackEntity>, query: String): List<Playlis
     }
 }
 
+/**
+ * Keeps all unwatched tracks in the current cycle at the top (preserving originalIndex order)
+ * and moves watched/crossed-out tracks to the bottom while retaining their original #index label.
+ */
+fun orderPlaylistEntriesWatchedLast(
+    entries: List<PlaylistTrackEntry>,
+    trackProgressMap: Map<String, PlaybackProgress>,
+    cycleStartedAtMs: Long,
+): List<PlaylistTrackEntry> {
+    if (entries.size <= 1) return entries
+    val unwatched = ArrayList<PlaylistTrackEntry>(entries.size)
+    val watched = ArrayList<PlaylistTrackEntry>()
+    for (entry in entries) {
+        val t = entry.track
+        val isPlayed = isTrackPlayedInCurrentCycle(
+            isPlayedInCycleFlag = t.isPlayedInCycle,
+            progress = trackProgressMap[t.videoId],
+            durationSeconds = t.durationSeconds,
+            cycleStartedAtMs = cycleStartedAtMs,
+        )
+        if (isPlayed) {
+            watched += entry
+        } else {
+            unwatched += entry
+        }
+    }
+    if (watched.isEmpty() || unwatched.isEmpty()) return entries
+    return unwatched + watched
+}
+
 private sealed interface PendingDeleteAction {
     data class Tracks(
         val playlistId: String,
@@ -245,6 +275,8 @@ fun LibraryScreen(
                 onToggleSelectAll = onToggleSelectAll,
                 onClearSelection = onClearSelection,
                 onSyncLibrary = onSyncLibrary,
+                onOpenImport = { showImportDialog = true },
+                onOpenCreatePlaylist = onOpenCreatePlaylist,
                 onSmartShuffle = onSmartShuffle,
                 onResumePlaylist = onResumePlaylist,
                 onAdvanceCycle = onAdvanceCycle,
@@ -282,40 +314,15 @@ fun LibraryScreen(
             )
         }
     } else {
-        // Mobile Portrait Layout: compact natural height header + 64dp strip, single weight(1f) on track list
+        // Mobile Portrait Layout: compact natural height playlist strip, single weight(1f) on track list
         Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .wrapContentHeight()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { showImportDialog = true },
-                    enabled = !busy,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
-                    Text("Import / Tìm Playlist", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                OutlinedButton(
-                    onClick = onOpenCreatePlaylist,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
-                    Text("Tạo mới", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 64.dp)
+                    .heightIn(min = 56.dp)
                     .wrapContentHeight(),
             ) {
                 items(playlists, key = { it.playlist.id }, contentType = { "mobile_playlist_chip" }) { stats ->
@@ -327,7 +334,6 @@ fun LibraryScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
             TrackListPane(
                 activeStats = activeStats,
                 playlists = playlists,
@@ -341,6 +347,8 @@ fun LibraryScreen(
                 onToggleSelectAll = onToggleSelectAll,
                 onClearSelection = onClearSelection,
                 onSyncLibrary = onSyncLibrary,
+                onOpenImport = { showImportDialog = true },
+                onOpenCreatePlaylist = onOpenCreatePlaylist,
                 onSmartShuffle = onSmartShuffle,
                 onResumePlaylist = onResumePlaylist,
                 onAdvanceCycle = onAdvanceCycle,
@@ -536,6 +544,8 @@ private fun TrackListPane(
     onToggleSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
     onSyncLibrary: () -> Unit,
+    onOpenImport: () -> Unit,
+    onOpenCreatePlaylist: () -> Unit,
     onSmartShuffle: () -> Unit,
     onResumePlaylist: (PlaylistStats) -> Unit,
     onAdvanceCycle: (String) -> Unit,
@@ -572,9 +582,7 @@ private fun TrackListPane(
         filterPlaylistTracks(tracks, inPlaylistQuery)
     }
     val visibleEntries = remember(filteredEntries, hidePlayedInCycle, trackProgressMap, cycleStartedAt) {
-        if (!hidePlayedInCycle) {
-            filteredEntries
-        } else {
+        if (hidePlayedInCycle) {
             filteredEntries.filterNot { entry ->
                 val t = entry.track
                 isTrackPlayedInCurrentCycle(
@@ -584,6 +592,12 @@ private fun TrackListPane(
                     cycleStartedAtMs = cycleStartedAt,
                 )
             }
+        } else {
+            orderPlaylistEntriesWatchedLast(
+                entries = filteredEntries,
+                trackProgressMap = trackProgressMap,
+                cycleStartedAtMs = cycleStartedAt,
+            )
         }
     }
 
@@ -648,68 +662,123 @@ private fun TrackListPane(
                         }
                     }
 
-                    FlowRow(
+                    LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().wrapContentHeight(),
                     ) {
                         if (activeStats != null && tracks.isNotEmpty()) {
                             val hasResume = activeStats.resumeState != null && activeStats.resumeState.positionMs > 5_000L
-                            Button(
-                                onClick = { onResumePlaylist(activeStats) },
-                                enabled = !busy,
-                            ) {
-                                Icon(
-                                    Icons.Default.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.padding(end = 4.dp),
-                                )
-                                Text(if (hasResume) "Nghe tiếp" else "Phát Playlist", maxLines = 1)
-                            }
-                            OutlinedButton(
-                                onClick = { onAdvanceCycle(activeStats.playlist.id) },
-                                enabled = !busy,
-                            ) {
-                                Text("Qua cycle mới", maxLines = 1)
-                            }
-                            if (tracks.size > 1) {
-                                OutlinedButton(
-                                    onClick = { showMarkPreviousPicker = true },
+                            item("resume") {
+                                Button(
+                                    onClick = { onResumePlaylist(activeStats) },
                                     enabled = !busy,
                                 ) {
                                     Icon(
-                                        Icons.Default.DoneAll,
+                                        Icons.Default.PlayArrow,
                                         contentDescription = null,
-                                        modifier = Modifier.padding(end = 4.dp).width(16.dp).height(16.dp),
+                                        modifier = Modifier.padding(end = 4.dp),
                                     )
-                                    Text("Gạch bài trước...", maxLines = 1)
+                                    Text(if (hasResume) "Nghe tiếp" else "Phát Playlist", maxLines = 1)
+                                }
+                            }
+                            item("shuffle") {
+                                OutlinedButton(
+                                    onClick = onSmartShuffle,
+                                    enabled = !busy,
+                                ) {
+                                    Icon(
+                                        Icons.Default.Shuffle,
+                                        contentDescription = null,
+                                        modifier = Modifier.padding(end = 4.dp),
+                                    )
+                                    Text(if (busy) "Đang xử lý..." else "Trộn bài", maxLines = 1)
                                 }
                             }
                         }
-                        OutlinedButton(onClick = onSyncLibrary, enabled = !busy) {
-                            Text("Sync (Đọc)", maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = onSmartShuffle,
-                            enabled = !busy && tracks.isNotEmpty(),
-                        ) {
-                            Icon(
-                                Icons.Default.Shuffle,
-                                contentDescription = null,
-                                modifier = Modifier.padding(end = 4.dp),
-                            )
-                            Text(if (busy) "Đang xử lý..." else "Trộn bài", maxLines = 1)
-                        }
-                        if (activeStats != null) {
-                            IconButton(
-                                onClick = onRequestDeletePlaylist,
+                        item("import") {
+                            OutlinedButton(
+                                onClick = onOpenImport,
                                 enabled = !busy,
                             ) {
                                 Icon(
-                                    Icons.Default.DeleteForever,
-                                    contentDescription = "Xóa playlist khỏi YouTube Music",
-                                    tint = MaterialTheme.colorScheme.error,
+                                    Icons.Default.Link,
+                                    contentDescription = null,
+                                    modifier = Modifier.padding(end = 4.dp),
                                 )
+                                Text("Import", maxLines = 1)
+                            }
+                        }
+                        item("create") {
+                            OutlinedButton(
+                                onClick = onOpenCreatePlaylist,
+                                enabled = !busy,
+                            ) {
+                                Icon(
+                                    Icons.Default.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.padding(end = 4.dp),
+                                )
+                                Text("Tạo mới", maxLines = 1)
+                            }
+                        }
+                        if (activeStats != null && tracks.isNotEmpty()) {
+                            item("cycle") {
+                                OutlinedButton(
+                                    onClick = { onAdvanceCycle(activeStats.playlist.id) },
+                                    enabled = !busy,
+                                ) {
+                                    Text("Qua cycle mới", maxLines = 1)
+                                }
+                            }
+                            if (tracks.size > 1) {
+                                item("mark_prev") {
+                                    OutlinedButton(
+                                        onClick = { showMarkPreviousPicker = true },
+                                        enabled = !busy,
+                                    ) {
+                                        Icon(
+                                            Icons.Default.DoneAll,
+                                            contentDescription = null,
+                                            modifier = Modifier.padding(end = 4.dp).width(16.dp).height(16.dp),
+                                        )
+                                        Text("Gạch bài trước...", maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                        item("sync") {
+                            OutlinedButton(onClick = onSyncLibrary, enabled = !busy) {
+                                Text("Sync (Đọc)", maxLines = 1)
+                            }
+                        }
+                        if (tracks.isNotEmpty()) {
+                            item("hide_watched") {
+                                FilterChip(
+                                    selected = hidePlayedInCycle,
+                                    onClick = { hidePlayedInCycle = !hidePlayedInCycle },
+                                    label = { Text("Ẩn đã nghe", maxLines = 1) },
+                                )
+                            }
+                        }
+                        if (activeStats != null) {
+                            item("delete_playlist") {
+                                OutlinedButton(
+                                    onClick = onRequestDeletePlaylist,
+                                    enabled = !busy,
+                                ) {
+                                    Icon(
+                                        Icons.Default.DeleteForever,
+                                        contentDescription = "Xóa playlist khỏi YouTube Music",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.padding(end = 4.dp).width(16.dp).height(16.dp),
+                                    )
+                                    Text(
+                                        text = "Xóa",
+                                        maxLines = 1,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
                             }
                         }
                     }
@@ -747,23 +816,13 @@ private fun TrackListPane(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                FilterChip(
-                                    selected = hidePlayedInCycle,
-                                    onClick = { hidePlayedInCycle = !hidePlayedInCycle },
-                                    label = { Text("Ẩn đã nghe", maxLines = 1) },
+                            if (inPlaylistQuery.isNotBlank() || hidePlayedInCycle) {
+                                Text(
+                                    text = "${visibleEntries.size}/${tracks.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.primary,
                                 )
-                                if (inPlaylistQuery.isNotBlank()) {
-                                    Text(
-                                        text = "${visibleEntries.size}/${tracks.size}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
                             }
                         }
                     }
