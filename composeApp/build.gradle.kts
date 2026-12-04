@@ -99,8 +99,8 @@ android {
         applicationId = "com.ytmkmp.player"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 17
-        versionName = "1.0.11"
+        versionCode = 18
+        versionName = "1.0.12"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
@@ -195,7 +195,7 @@ compose.desktop {
                 TargetFormat.Deb,
             )
             packageName = "YCubeMusic"
-            packageVersion = "1.0.11"
+            packageVersion = "1.0.12"
             description = "YCube Music — Standalone YouTube Music Smart Playlist & Player"
             vendor = "YCube"
 
