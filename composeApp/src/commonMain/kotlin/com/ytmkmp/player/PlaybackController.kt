@@ -153,7 +153,19 @@ class PlaybackController(
             engine.isPlaying.collect { playing ->
                 if (_state.value.streamResolved) {
                     val wasPlaying = _state.value.isPlaying
-                    _state.update { it.copy(isPlaying = playing) }
+                    _state.update { cur ->
+                        val nextNote = if (playing && cur.statusNote?.startsWith("Đang lấy luồng") == true) {
+                            "Đang phát đồng bộ"
+                        } else {
+                            cur.statusNote
+                        }
+                        cur.copy(
+                            isPlaying = playing,
+                            isBuffering = if (playing) false else cur.isBuffering,
+                            isLoadingStream = if (playing) false else cur.isLoadingStream,
+                            statusNote = nextNote,
+                        )
+                    }
                     if (playing) {
                         lastPauseTimestampMs = 0L
                         streamRecoveryRetries = 0
@@ -261,6 +273,31 @@ class PlaybackController(
             )
         }
         applyEffectiveEngineVolume()
+
+        // If background Service / ExoPlayer already holds an active track, sync directly from it
+        // instead of overwriting live state with SQLite Cold Start Restore.
+        engine.refreshPlaybackState()
+        val liveActive = engine.liveSnapshot.value
+        if (liveActive != null && !liveActive.mediaId.isNullOrBlank() && liveActive.durationMs > 0L) {
+            if (_state.value.queue.isEmpty() && saved != null) {
+                val restoredQueue = runCatching {
+                    sessionJson.decodeFromString<List<QueueTrack>>(saved.queueJson)
+                }.getOrDefault(emptyList())
+                if (restoredQueue.any { it.videoId == liveActive.mediaId }) {
+                    activeCycleStartedAt = saved.cycleStartedAt
+                    _state.update {
+                        it.copy(
+                            queue = restoredQueue,
+                            activePlaylistId = saved.playlistId,
+                            activeCycle = saved.currentCycle.toInt().coerceAtLeast(1),
+                            activeCompletedCycles = saved.completedCycles.toInt().coerceAtLeast(0),
+                        )
+                    }
+                }
+            }
+            syncFromEngineSnapshot(liveActive)
+            return false
+        }
 
         if (_state.value.queue.isNotEmpty()) {
             syncFromEngineSnapshot(engine.liveSnapshot.value)
@@ -438,6 +475,7 @@ class PlaybackController(
                 currentIndex = idx,
                 isPlaying = false,
                 isBuffering = false,
+                isLoadingStream = false,
                 streamResolved = false,
                 activePlaylistId = playlistId,
                 activeCycle = cycle,
@@ -476,7 +514,7 @@ class PlaybackController(
         if (snapshot == null) return
         val cur = _state.value
         if (snapshot.mediaId.isNullOrBlank()) {
-            if (cur.streamResolved) {
+            if (cur.streamResolved || cur.isLoadingStream) {
                 demoTimerJob?.cancel()
                 progressSaveJob?.cancel()
                 streamNeedsRecovery = true
@@ -489,6 +527,7 @@ class PlaybackController(
                     it.copy(
                         isPlaying = false,
                         isBuffering = false,
+                        isLoadingStream = false,
                         streamResolved = false,
                         statusNote = "Tiến trình phát nền đã dừng · Bấm Phát để nghe tiếp",
                     )
@@ -502,43 +541,66 @@ class PlaybackController(
             return
         }
 
-        if (cur.queue.isEmpty()) return
         val matchingIdx = cur.queue.indexOfFirst { it.videoId == snapshot.mediaId }
-        if (matchingIdx >= 0) {
-            val durMs = snapshot.durationMs.takeIf { it > 0L } ?: _progress.value.durationMs
-            val posMs = snapshot.positionMs.coerceAtLeast(0L)
-            _progress.update {
-                it.copy(
-                    positionMs = posMs,
-                    durationMs = durMs,
-                    positionSeconds = (posMs / 1000L).toInt(),
-                    durationSeconds = if (durMs > 0L) (durMs / 1000L).toInt() else it.durationSeconds,
-                )
+        val resolvedQueue = if (matchingIdx >= 0) {
+            cur.queue
+        } else {
+            val durSec = (snapshot.durationMs / 1000L).toInt().coerceAtLeast(1)
+            val mins = durSec / 60
+            val secs = durSec % 60
+            val adopted = QueueTrack(
+                queueKey = "svc_${++seqCounter}_${snapshot.mediaId}",
+                localTrackId = -1L,
+                playlistId = cur.activePlaylistId ?: "REMOTE",
+                videoId = snapshot.mediaId,
+                setVideoId = null,
+                title = snapshot.title?.takeIf { it.isNotBlank() } ?: snapshot.mediaId,
+                artistName = snapshot.artistName?.takeIf { it.isNotBlank() } ?: "YCube Music",
+                duration = "${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}",
+                durationSeconds = durSec,
+                thumbnailUrl = snapshot.thumbnailUrl,
+            )
+            cur.queue + adopted
+        }
+        val targetIdx = if (matchingIdx >= 0) matchingIdx else resolvedQueue.lastIndex
+        val durMs = snapshot.durationMs.takeIf { it > 0L } ?: _progress.value.durationMs
+        val posMs = snapshot.positionMs.coerceAtLeast(0L)
+        val clearLoading = snapshot.isPlaying || snapshot.isReady || !snapshot.isBuffering
+        _progress.update {
+            it.copy(
+                positionMs = posMs,
+                durationMs = durMs,
+                positionSeconds = (posMs / 1000L).toInt(),
+                durationSeconds = if (durMs > 0L) (durMs / 1000L).toInt() else it.durationSeconds,
+            )
+        }
+        _state.update {
+            it.copy(
+                queue = resolvedQueue,
+                currentIndex = targetIdx,
+                streamResolved = true,
+                isPlaying = snapshot.isPlaying,
+                isBuffering = if (snapshot.isPlaying || snapshot.isReady) false else snapshot.isBuffering,
+                isLoadingStream = if (clearLoading) false else it.isLoadingStream,
+                statusNote = if (snapshot.isPlaying) {
+                    "Đang phát đồng bộ"
+                } else if (snapshot.isReady) {
+                    "Đang tạm dừng"
+                } else {
+                    it.statusNote ?: "Đang tạm dừng"
+                },
+            )
+        }
+        if (snapshot.isPlaying) {
+            lastPauseTimestampMs = 0L
+            streamRecoveryRetries = 0
+            streamNeedsRecovery = false
+            startPeriodicProgressSaver()
+        } else {
+            if (cur.isPlaying || lastPauseTimestampMs <= 0L) {
+                lastPauseTimestampMs = clockMsProvider()
             }
-            _state.update {
-                it.copy(
-                    currentIndex = matchingIdx,
-                    streamResolved = true,
-                    isPlaying = snapshot.isPlaying,
-                    isBuffering = snapshot.isBuffering,
-                    statusNote = if (snapshot.isPlaying) {
-                        "Đang phát đồng bộ"
-                    } else {
-                        "Đang tạm dừng"
-                    },
-                )
-            }
-            if (snapshot.isPlaying) {
-                lastPauseTimestampMs = 0L
-                streamRecoveryRetries = 0
-                streamNeedsRecovery = false
-                startPeriodicProgressSaver()
-            } else {
-                if (cur.isPlaying || lastPauseTimestampMs <= 0L) {
-                    lastPauseTimestampMs = clockMsProvider()
-                }
-                stopPeriodicProgressSaverAndFlush()
-            }
+            stopPeriodicProgressSaverAndFlush()
         }
     }
 
@@ -774,11 +836,53 @@ class PlaybackController(
         forceFreshStream: Boolean = false,
         flushPrevious: Boolean = true,
     ) {
+        val track = _state.value.queue.getOrNull(index) ?: return
+        val curBefore = _state.value
+        val snapBefore = engine.liveSnapshot.value
+        val cacheKeyBefore = "${track.videoId}:${curBefore.videoMode}"
+        val cachedEntry = streamCache[cacheKeyBefore]
+        val streamNotExpired = cachedEntry == null || cachedEntry.isValid(currentUnixSeconds())
+        val alreadyLoadedInPlayer = !track.isDemoTrack &&
+            !forceFreshStream &&
+            explicitStartMs == null &&
+            !streamNeedsRecovery &&
+            curBefore.currentTrack?.videoId == track.videoId &&
+            snapBefore != null &&
+            snapBefore.mediaId == track.videoId &&
+            snapBefore.durationMs > 0L &&
+            (snapBefore.isReady || snapBefore.isPlaying) &&
+            streamNotExpired
+        if (alreadyLoadedInPlayer) {
+            val livePos = snapBefore!!.positionMs.takeIf { it > 0L } ?: _progress.value.positionMs.coerceAtLeast(0L)
+            val liveDur = snapBefore.durationMs.takeIf { it > 0L } ?: _progress.value.durationMs
+            _progress.update {
+                it.copy(
+                    positionMs = livePos,
+                    durationMs = liveDur,
+                    positionSeconds = (livePos / 1000L).toInt(),
+                    durationSeconds = (liveDur / 1000L).toInt().coerceAtLeast(1),
+                )
+            }
+            if (!snapBefore.isPlaying) {
+                engine.resume()
+            }
+            _state.update {
+                it.copy(
+                    currentIndex = index,
+                    streamResolved = true,
+                    isLoadingStream = false,
+                    isBuffering = false,
+                    isPlaying = true,
+                    statusNote = "Đang phát đồng bộ",
+                )
+            }
+            return
+        }
+
         if (flushPrevious) {
             flushSnapshotAsync()
         }
 
-        val track = _state.value.queue.getOrNull(index) ?: return
         val wantVideo = _state.value.videoMode && !track.isDemoTrack
         val generation = ++currentPlayGeneration
         lastPauseTimestampMs = 0L
@@ -810,7 +914,8 @@ class PlaybackController(
             it.copy(
                 currentIndex = index,
                 isPlaying = false,
-                isBuffering = true,
+                isBuffering = !track.isDemoTrack,
+                isLoadingStream = !track.isDemoTrack,
                 streamResolved = false,
                 chapters = emptyList(),
                 lyricsText = null,
@@ -943,6 +1048,7 @@ class PlaybackController(
                     _state.update {
                         it.copy(
                             streamResolved = true,
+                            isLoadingStream = false,
                             isBuffering = true,
                             statusNote = buildString {
                                 append(if (info.isVideoStream) "Video Muxed" else "Audio Stream")
@@ -983,6 +1089,7 @@ class PlaybackController(
                     _state.update {
                         it.copy(
                             streamResolved = false,
+                            isLoadingStream = false,
                             isBuffering = false,
                             isPlaying = false,
                             statusNote = "Không lấy được luồng trực tiếp (hãy đăng nhập hoặc thử bài khác).",
@@ -1003,6 +1110,7 @@ class PlaybackController(
                 _state.update {
                     it.copy(
                         streamResolved = false,
+                        isLoadingStream = false,
                         isBuffering = false,
                         isPlaying = false,
                         statusNote = "Lỗi stream: ${err.message}",
@@ -1261,10 +1369,15 @@ class PlaybackController(
             val targetPosMs = rewoundTarget ?: curPosMs
             val cacheKey = "${track.videoId}:${cur.videoMode}"
             val cacheValid = streamCache[cacheKey]?.isValid(currentUnixSeconds()) == true
+            val liveSnap = engine.liveSnapshot.value
+            val engineReadySameTrack = liveSnap != null &&
+                liveSnap.mediaId == track.videoId &&
+                liveSnap.durationMs > 0L &&
+                (liveSnap.isReady || liveSnap.isPlaying)
             val needsFreshStream = !track.isDemoTrack && (
                 streamNeedsRecovery ||
                     pausedDurationMs >= LONG_PAUSE_STREAM_REFRESH_MS ||
-                    !cacheValid
+                    (!cacheValid && !engineReadySameTrack)
                 )
 
             if (needsFreshStream) {
@@ -1290,7 +1403,7 @@ class PlaybackController(
                 seekToMs(rewoundTarget)
             }
             engine.resume()
-            _state.update { it.copy(isPlaying = true) }
+            _state.update { it.copy(isPlaying = true, isLoadingStream = false, isBuffering = false) }
             scope.launch {
                 runCatching {
                     repository.logPlaybackEvent(

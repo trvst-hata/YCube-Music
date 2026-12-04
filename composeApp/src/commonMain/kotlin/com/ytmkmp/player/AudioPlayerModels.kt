@@ -25,8 +25,12 @@ data class EngineLiveSnapshot(
     val mediaId: String? = null,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
+    val isReady: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
+    val title: String? = null,
+    val artistName: String? = null,
+    val thumbnailUrl: String? = null,
 )
 
 enum class SleepTimerMode {
@@ -128,6 +132,7 @@ data class PlayerUiState(
     val smartShuffleEnabled: Boolean = false,
     val videoMode: Boolean = false,
     val streamResolved: Boolean = false,
+    val isLoadingStream: Boolean = false,
     val likedVideoIds: Set<String> = emptySet(),
     val chapters: List<VideoChapter> = emptyList(),
     val lyricsText: String? = null,

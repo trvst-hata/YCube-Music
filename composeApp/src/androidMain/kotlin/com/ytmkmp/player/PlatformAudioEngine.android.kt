@@ -203,7 +203,8 @@ actual class PlatformAudioEngine(
         val mediaId = controller.currentMediaItem?.mediaId
         val activeItemPresent = !mediaId.isNullOrBlank() && state != Player.STATE_IDLE && state != Player.STATE_ENDED
         val playingNow = activeItemPresent && controller.isPlaying
-        val bufferingNow = activeItemPresent && state == Player.STATE_BUFFERING
+        val readyNow = activeItemPresent && (state == Player.STATE_READY || playingNow)
+        val bufferingNow = activeItemPresent && state == Player.STATE_BUFFERING && !playingNow
         val rawPosMs = if (activeItemPresent) controller.currentPosition.coerceAtLeast(0L) else _positionMs.value
         val posMs = if (bufferingNow && rawPosMs == 0L && pendingStartSeekMs > 0L) {
             pendingStartSeekMs
@@ -212,6 +213,7 @@ actual class PlatformAudioEngine(
             rawPosMs
         }
         val durMs = if (activeItemPresent && controller.duration > 0L) controller.duration else _durationMs.value
+        val meta = controller.mediaMetadata
 
         if (activeItemPresent) {
             _positionMs.value = posMs
@@ -232,24 +234,52 @@ actual class PlatformAudioEngine(
             mediaId = mediaId?.takeIf { activeItemPresent },
             isPlaying = playingNow,
             isBuffering = bufferingNow,
+            isReady = readyNow,
             positionMs = posMs,
             durationMs = durMs,
+            title = meta.title?.toString(),
+            artistName = meta.artist?.toString(),
+            thumbnailUrl = meta.artworkUri?.toString(),
         )
     }
 
     actual fun refreshPlaybackState() {
         val controller = mediaController
         if (controller == null) {
-            if (!connectingController) {
-                _isPlaying.value = false
-                _isBuffering.value = false
+            val servicePlayer = PlaybackService.activeInstance?.exoPlayer
+            val serviceMediaId = servicePlayer?.currentMediaItem?.mediaId
+            val serviceState = servicePlayer?.playbackState ?: Player.STATE_IDLE
+            val serviceDurMs = servicePlayer?.duration?.takeIf { it > 0L } ?: 0L
+            if (servicePlayer != null &&
+                !serviceMediaId.isNullOrBlank() &&
+                serviceDurMs > 0L &&
+                serviceState != Player.STATE_IDLE &&
+                serviceState != Player.STATE_ENDED
+            ) {
+                val posMs = servicePlayer.currentPosition.coerceAtLeast(0L)
+                val playingNow = servicePlayer.isPlaying
+                val readyNow = serviceState == Player.STATE_READY || playingNow
+                val bufferingNow = serviceState == Player.STATE_BUFFERING && !playingNow
+                val meta = servicePlayer.mediaMetadata
+                _positionMs.value = posMs
+                _positionSeconds.value = (posMs / 1000L).toInt()
+                _durationMs.value = serviceDurMs
+                _durationSeconds.value = (serviceDurMs / 1000L).toInt()
+                _isBuffering.value = bufferingNow
+                _isPlaying.value = playingNow
                 _liveSnapshot.value = EngineLiveSnapshot(
-                    mediaId = null,
-                    isPlaying = false,
-                    isBuffering = false,
-                    positionMs = _positionMs.value,
-                    durationMs = _durationMs.value,
+                    mediaId = serviceMediaId,
+                    isPlaying = playingNow,
+                    isBuffering = bufferingNow,
+                    isReady = readyNow,
+                    positionMs = posMs,
+                    durationMs = serviceDurMs,
+                    title = meta.title?.toString(),
+                    artistName = meta.artist?.toString(),
+                    thumbnailUrl = meta.artworkUri?.toString(),
                 )
+            }
+            if (!connectingController) {
                 connectController()
             }
             return
@@ -260,16 +290,27 @@ actual class PlatformAudioEngine(
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _isPlaying.value = isPlaying
-            if (isPlaying) startPositionTicker() else positionTickerJob?.cancel()
+            if (isPlaying) {
+                _isBuffering.value = false
+                startPositionTicker()
+            } else {
+                positionTickerJob?.cancel()
+            }
             val c = mediaController
             val state = c?.playbackState ?: Player.STATE_IDLE
             val active = c?.currentMediaItem?.mediaId?.takeIf { state != Player.STATE_IDLE && state != Player.STATE_ENDED }
+            val readyNow = active != null && (state == Player.STATE_READY || isPlaying)
+            val meta = c?.mediaMetadata
             _liveSnapshot.value = EngineLiveSnapshot(
                 mediaId = active,
                 isPlaying = isPlaying,
-                isBuffering = _isBuffering.value,
+                isBuffering = if (isPlaying) false else _isBuffering.value,
+                isReady = readyNow,
                 positionMs = runCatching { c?.currentPosition?.coerceAtLeast(0L) }.getOrNull() ?: _positionMs.value,
                 durationMs = runCatching { c?.duration?.takeIf { d -> d > 0L } }.getOrNull() ?: _durationMs.value,
+                title = meta?.title?.toString(),
+                artistName = meta?.artist?.toString(),
+                thumbnailUrl = meta?.artworkUri?.toString(),
             )
         }
 

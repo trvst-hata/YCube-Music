@@ -320,6 +320,17 @@ actual class PlatformAudioEngine {
             }
             _isBuffering.value = false
             _isPlaying.value = true
+            _liveSnapshot.value = EngineLiveSnapshot(
+                mediaId = track.videoId,
+                isPlaying = true,
+                isBuffering = false,
+                isReady = true,
+                positionMs = startPositionMs.coerceAtLeast(0L),
+                durationMs = _durationMs.value,
+                title = track.title,
+                artistName = track.artistName,
+                thumbnailUrl = track.thumbnailUrl,
+            )
             return
         }
 
@@ -549,6 +560,7 @@ actual class PlatformAudioEngine {
             mediaId = currentMediaId,
             isPlaying = playingNow,
             isBuffering = _isBuffering.value,
+            isReady = !currentMediaId.isNullOrBlank() && !_isBuffering.value && dur > 0L,
             positionMs = pos,
             durationMs = dur,
         )

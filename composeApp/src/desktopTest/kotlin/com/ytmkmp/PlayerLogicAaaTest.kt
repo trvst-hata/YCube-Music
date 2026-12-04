@@ -8,6 +8,7 @@ import com.ytmkmp.data.PlaylistRepository
 import com.ytmkmp.db.PlaybackProgress
 import com.ytmkmp.db.TrackEntity
 import com.ytmkmp.db.YtmDatabase
+import com.ytmkmp.player.EngineLiveSnapshot
 import com.ytmkmp.player.PRE_GAIN_MAX
 import com.ytmkmp.player.PRE_GAIN_MIN
 import com.ytmkmp.player.PlatformAudioEngine
@@ -436,5 +437,132 @@ class PlayerLogicAaaTest {
         assertNotEquals("", props.getProperty("keyAlias", ""))
         assertNotNull(repo.getPlaylistById(plA))
         Unit
+    }
+
+    @Test
+    fun restoreColdStartSessionSkipsOverwriteWhenServiceAlreadyHoldsActiveMedia() = runBlocking {
+        // Arrange: SQLite holds stale paused track s1 @ 15s, while shared active engine is actively playing s2 @ 180s
+        val db = createInMemoryDb()
+        val repo = PlaylistRepository(db)
+        val pid = repo.createAndSyncPlaylist(
+            session = null,
+            title = "Notification Resume Sync",
+            initialTracks = listOf(
+                RemoteTrack("sv_stale", "s1", "Episode 1", "Author", "10:00", 600),
+                RemoteTrack("sv_live", "s2", "Episode 2", "Author", "10:00", 600),
+            ),
+        )
+        val tracks = repo.getTracks(pid)
+        val sharedEngine = PlatformAudioEngine()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val firstCtrl = PlaybackController(
+            engine = sharedEngine,
+            repository = repo,
+            scope = scope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+            streamResolverOverride = { _, vid, _ ->
+                PlaybackInfo(vid, "Episode $vid", "Author", "http://127.0.0.1:9/$vid.m4a?expire=9999999999", durationSeconds = 600)
+            },
+        )
+        // Save stale checkpoint for sv_stale @ 15s first
+        firstCtrl.playPlaylistWithResume(pid, tracks, forceTrack = tracks[0], explicitStartPositionMs = 15_000L)
+        delay(30L)
+        firstCtrl.flushSnapshotSync(overridePositionMs = 15_000L, overrideDurationMs = 600_000L)
+        // Now background service actually plays sv_live and advances to 180s without stale UI overwriting it
+        sharedEngine.playStream(
+            url = "http://127.0.0.1:9/sv_live.m4a?expire=9999999999",
+            track = tracks[1].let { QueueTrack("live", it.id, pid, it.videoId, it.setVideoId, it.title, it.artistName, it.duration, it.durationSeconds.toInt(), null) },
+            startPositionMs = 180_000L,
+        )
+        sharedEngine.seekToMs(180_000L)
+        sharedEngine.refreshPlaybackState()
+
+        // Act: Recreate controller (simulates Activity recreate while Service stays alive) & invoke Cold Start check
+        val recreatedScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val recreatedCtrl = PlaybackController(
+            engine = sharedEngine,
+            repository = repo,
+            scope = recreatedScope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+        )
+        val ranColdStartOverwrite = recreatedCtrl.restoreColdStartSession()
+
+        // Assert: Cold Start Restore skipped; controller synced live playing state (sv_live @ 180s, isPlaying=true)
+        assertFalse(ranColdStartOverwrite)
+        assertTrue(recreatedCtrl.state.value.isPlaying)
+        assertTrue(recreatedCtrl.state.value.streamResolved)
+        assertFalse(recreatedCtrl.state.value.isLoadingStream)
+        assertFalse(recreatedCtrl.state.value.isBuffering)
+        assertEquals("sv_live", recreatedCtrl.state.value.currentTrack?.videoId)
+        assertEquals(180_000L, recreatedCtrl.progress.value.positionMs)
+
+        recreatedCtrl.release()
+        firstCtrl.release()
+        recreatedScope.cancel()
+        scope.cancel()
+    }
+
+    @Test
+    fun playAtIndexSkipsRedundantResolveStreamAndClearsLoadingStateWhenReadyOrPlaying() = runBlocking {
+        // Arrange
+        val repo = PlaylistRepository(createInMemoryDb())
+        val pid = repo.createAndSyncPlaylist(
+            session = null,
+            title = "Stream Cache Dedupe",
+            initialTracks = listOf(
+                RemoteTrack("st_1", "ss1", "Stream Track", "Artist", "5:00", 300),
+            ),
+        )
+        val tracks = repo.getTracks(pid)
+        var resolveCalls = 0
+        val engine = PlatformAudioEngine()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlaybackController(
+            engine = engine,
+            repository = repo,
+            scope = scope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+            streamResolverOverride = { _, vid, _ ->
+                resolveCalls++
+                PlaybackInfo(vid, "Stream Track", "Artist", "http://127.0.0.1:9/$vid.m4a?expire=9999999999", durationSeconds = 300)
+            },
+        )
+
+        // Act 1: First play resolves stream once and clears loading/buffering when STATE_READY/playing snapshot arrives
+        controller.playPlaylistWithResume(pid, tracks)
+        delay(40L)
+        controller.syncFromEngineSnapshot(
+            EngineLiveSnapshot(
+                mediaId = "st_1",
+                isPlaying = true,
+                isBuffering = false,
+                isReady = true,
+                positionMs = 75_000L,
+                durationMs = 300_000L,
+            ),
+        )
+
+        // Assert 1: Initial resolution occurred once; isLoadingStream & isBuffering are false; no stuck loading note
+        assertEquals(1, resolveCalls)
+        assertFalse(controller.state.value.isLoadingStream)
+        assertFalse(controller.state.value.isBuffering)
+        assertFalse(controller.state.value.statusNote.orEmpty().startsWith("Đang lấy luồng"))
+        assertEquals(75_000L, controller.progress.value.positionMs)
+
+        // Act 2: Re-invoking playAtIndex(0) for same READY/playing track skips resolveStream and preserves 75s position
+        controller.playAtIndex(0)
+        delay(30L)
+
+        // Assert 2
+        assertEquals(1, resolveCalls)
+        assertEquals(75_000L, controller.progress.value.positionMs)
+        assertFalse(controller.state.value.isLoadingStream)
+        assertFalse(controller.state.value.isBuffering)
+
+        controller.release()
+        scope.cancel()
     }
 }

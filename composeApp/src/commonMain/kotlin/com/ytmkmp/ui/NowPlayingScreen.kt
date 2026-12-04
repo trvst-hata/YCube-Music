@@ -226,7 +226,7 @@ fun NowPlayingScreen(
                 }
             }
 
-            if (!state.statusNote.isNullOrBlank()) {
+            if (!state.statusNote.isNullOrBlank() && (!state.statusNote.startsWith("Đang lấy luồng") || state.isLoadingStream)) {
                 Text(
                     text = state.statusNote,
                     style = MaterialTheme.typography.labelSmall,
@@ -602,7 +602,7 @@ private fun PlayerControlsPanel(
                     .clickable { onTogglePlayPause() },
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    if (state.isBuffering) {
+                    if (state.isLoadingStream || state.isBuffering) {
                         CircularProgressIndicator(
                             color = MaterialTheme.colorScheme.onPrimary,
                             strokeWidth = 3.dp,
