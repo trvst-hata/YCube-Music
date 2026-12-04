@@ -582,6 +582,7 @@ class InnerTubeClient(
                     continue
                 }
                 val startPositionMs = extractPlaybackStartMs(root)
+                val trackingUrls = extractPlaybackTrackingUrls(root)
                 resolvedCandidate = PlaybackInfo(
                     videoId = videoId,
                     title = title,
@@ -597,20 +598,30 @@ class InnerTubeClient(
                     streamUserAgent = attempt.userAgent,
                     requiresAuthHeaders = attempt.session != null,
                     resumePositionMs = startPositionMs,
+                    playbackTrackingUrl = trackingUrls.playbackUrl,
+                    watchtimeTrackingUrl = trackingUrls.watchtimeUrl,
                 )
                 break
             }
 
             if (resolvedCandidate != null) {
-                if (resolvedCandidate.resumePositionMs <= 0L &&
+                val missingTracking = resolvedCandidate.playbackTrackingUrl.isNullOrBlank() ||
+                    resolvedCandidate.watchtimeTrackingUrl.isNullOrBlank()
+                if ((resolvedCandidate.resumePositionMs <= 0L || missingTracking) &&
                     attempt.session == null &&
                     session != null &&
                     session.buildAuthorizationHeader() != null
                 ) {
-                    val authResumeMs = fetchAuthenticatedStartPositionMs(session, videoId, visitorData)
-                    if (authResumeMs > 0L) {
-                        return resolvedCandidate.copy(resumePositionMs = authResumeMs)
-                    }
+                    val (authResumeMs, authTracking) = fetchAuthenticatedPlayerMetadata(session, videoId, visitorData)
+                    return resolvedCandidate.copy(
+                        resumePositionMs = if (resolvedCandidate.resumePositionMs <= 0L && authResumeMs > 0L) {
+                            authResumeMs
+                        } else {
+                            resolvedCandidate.resumePositionMs
+                        },
+                        playbackTrackingUrl = resolvedCandidate.playbackTrackingUrl ?: authTracking.playbackUrl,
+                        watchtimeTrackingUrl = resolvedCandidate.watchtimeTrackingUrl ?: authTracking.watchtimeUrl,
+                    )
                 }
                 return resolvedCandidate
             }
@@ -635,11 +646,11 @@ class InnerTubeClient(
         )
     }
 
-    private suspend fun fetchAuthenticatedStartPositionMs(
+    private suspend fun fetchAuthenticatedPlayerMetadata(
         session: AuthSession,
         videoId: String,
         visitorData: String?,
-    ): Long {
+    ): Pair<Long, PlaybackTrackingUrls> {
         val reqBody = buildJsonObject {
             put("videoId", videoId)
             put("contentCheckOk", true)
@@ -658,7 +669,10 @@ class InnerTubeClient(
             )
         }.getOrNull()
         val webPos = webRoot?.let(::extractPlaybackStartMs) ?: 0L
-        if (webPos > 0L) return webPos
+        val webTracking = webRoot?.let(::extractPlaybackTrackingUrls) ?: PlaybackTrackingUrls()
+        if (webPos > 0L && !webTracking.playbackUrl.isNullOrBlank() && !webTracking.watchtimeUrl.isNullOrBlank()) {
+            return webPos to webTracking
+        }
 
         val ytmRoot = runCatching {
             postEndpointOptionalAuth(
@@ -672,7 +686,84 @@ class InnerTubeClient(
                 attachOriginHeader = true,
             )
         }.getOrNull()
-        return ytmRoot?.let(::extractPlaybackStartMs) ?: 0L
+        val ytmPos = ytmRoot?.let(::extractPlaybackStartMs) ?: 0L
+        val ytmTracking = ytmRoot?.let(::extractPlaybackTrackingUrls) ?: PlaybackTrackingUrls()
+        return maxOf(webPos, ytmPos) to PlaybackTrackingUrls(
+            playbackUrl = webTracking.playbackUrl ?: ytmTracking.playbackUrl,
+            watchtimeUrl = webTracking.watchtimeUrl ?: ytmTracking.watchtimeUrl,
+        )
+    }
+
+    /**
+     * Fires an asynchronous YouTube `videostatsPlaybackUrl` ping when authenticated playback starts.
+     * Swallows all network failures so playback is never disrupted.
+     */
+    suspend fun reportPlaybackStart(
+        session: AuthSession?,
+        playbackUrl: String?,
+        cpn: String,
+        cmtSeconds: Int = 0,
+        userAgent: String = DEFAULT_USER_AGENT,
+    ): Boolean {
+        if (session == null || playbackUrl.isNullOrBlank() || cpn.isBlank()) return false
+        if (session.buildAuthorizationHeader() == null) return false
+        val finalUrl = buildTrackingPingUrl(
+            rawBaseUrl = playbackUrl,
+            cpn = cpn,
+            cmtSeconds = cmtSeconds,
+            state = "playing",
+        ) ?: return false
+        return sendTrackingPing(session, finalUrl, userAgent)
+    }
+
+    /**
+     * Fires an asynchronous YouTube `videostatsWatchtimeUrl` ping covering `[startSeconds, endSeconds]`.
+     * Swallows all network failures so playback is never disrupted.
+     */
+    suspend fun reportWatchtime(
+        session: AuthSession?,
+        watchtimeUrl: String?,
+        cpn: String,
+        startSeconds: Int,
+        endSeconds: Int,
+        state: String = "playing",
+        lactMs: Long? = null,
+        userAgent: String = DEFAULT_USER_AGENT,
+    ): Boolean {
+        if (session == null || watchtimeUrl.isNullOrBlank() || cpn.isBlank()) return false
+        if (session.buildAuthorizationHeader() == null) return false
+        val safeStart = startSeconds.coerceAtLeast(0)
+        val safeEnd = maxOf(safeStart, endSeconds)
+        val finalUrl = buildTrackingPingUrl(
+            rawBaseUrl = watchtimeUrl,
+            cpn = cpn,
+            cmtSeconds = safeEnd,
+            startSeconds = safeStart,
+            endSeconds = safeEnd,
+            state = state,
+            lactMs = lactMs,
+        ) ?: return false
+        return sendTrackingPing(session, finalUrl, userAgent)
+    }
+
+    private suspend fun sendTrackingPing(
+        session: AuthSession,
+        finalUrl: String,
+        userAgent: String,
+    ): Boolean {
+        val origin = if (finalUrl.contains("music.youtube.com")) AuthSession.YTM_ORIGIN else "https://www.youtube.com"
+        val authHeader = session.buildAuthorizationHeader(origin = origin) ?: return false
+        return runCatching {
+            val response = httpClient.get(finalUrl) {
+                header(HttpHeaders.Cookie, session.toCookieHeader())
+                header(HttpHeaders.Authorization, authHeader)
+                header("X-Goog-AuthUser", session.authUser)
+                header(HttpHeaders.Origin, origin)
+                header("X-Origin", origin)
+                header(HttpHeaders.UserAgent, userAgent.ifBlank { DEFAULT_USER_AGENT })
+            }
+            response.status.value in 200..399
+        }.getOrDefault(false)
     }
 
     /**
@@ -1180,6 +1271,63 @@ class InnerTubeClient(
     internal companion object {
         const val BASE_API = "https://music.youtube.com/youtubei/v1"
         const val WWW_BASE_API = "https://www.youtube.com/youtubei/v1"
+        private const val CPN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+        fun generateCpn(random: kotlin.random.Random = kotlin.random.Random.Default): String =
+            CharArray(16) { CPN_ALPHABET[random.nextInt(CPN_ALPHABET.length)] }.concatToString()
+
+        internal fun extractPlaybackTrackingUrls(root: JsonObject): PlaybackTrackingUrls {
+            val tracking = root["playbackTracking"].objOrNull() ?: return PlaybackTrackingUrls()
+            val playbackUrl = tracking["videostatsPlaybackUrl"].objOrNull()?.get("baseUrl").strOrNull()
+            val watchtimeUrl = tracking["videostatsWatchtimeUrl"].objOrNull()?.get("baseUrl").strOrNull()
+            return PlaybackTrackingUrls(playbackUrl = playbackUrl, watchtimeUrl = watchtimeUrl)
+        }
+
+        internal fun buildTrackingPingUrl(
+            rawBaseUrl: String,
+            cpn: String,
+            cmtSeconds: Int,
+            startSeconds: Int? = null,
+            endSeconds: Int? = null,
+            state: String = "playing",
+            lactMs: Long? = null,
+        ): String? {
+            val trimmed = rawBaseUrl.trim()
+            if (trimmed.isEmpty()) return null
+            val normalizedHostUrl = when {
+                trimmed.startsWith("https://s.youtube.com/") ->
+                    "https://www.youtube.com/" + trimmed.removePrefix("https://s.youtube.com/")
+                trimmed.startsWith("http://s.youtube.com/") ->
+                    "https://www.youtube.com/" + trimmed.removePrefix("http://s.youtube.com/")
+                trimmed.startsWith("//s.youtube.com/") ->
+                    "https://www.youtube.com/" + trimmed.removePrefix("//s.youtube.com/")
+                trimmed.startsWith("//") -> "https:$trimmed"
+                else -> trimmed
+            }
+            var result = normalizedHostUrl.substringBefore('#')
+            result = StreamCipherResolver.appendOrReplaceQueryParam(result, "cpn", cpn)
+            result = StreamCipherResolver.appendOrReplaceQueryParam(result, "ver", "2")
+            result = StreamCipherResolver.appendOrReplaceQueryParam(result, "cmt", cmtSeconds.coerceAtLeast(0).toString())
+            result = StreamCipherResolver.appendOrReplaceQueryParam(result, "state", state)
+            if (startSeconds != null) {
+                result = StreamCipherResolver.appendOrReplaceQueryParam(
+                    result,
+                    "st",
+                    startSeconds.coerceAtLeast(0).toString(),
+                )
+            }
+            if (endSeconds != null) {
+                result = StreamCipherResolver.appendOrReplaceQueryParam(
+                    result,
+                    "et",
+                    maxOf(startSeconds ?: 0, endSeconds).coerceAtLeast(0).toString(),
+                )
+            }
+            if (lactMs != null && lactMs >= 0L) {
+                result = StreamCipherResolver.appendOrReplaceQueryParam(result, "lact", lactMs.toString())
+            }
+            return result
+        }
 
         private fun parseListItemTrack(obj: JsonObject): RemoteTrack? {
             val playlistItemData = obj["playlistItemData"].objOrNull()

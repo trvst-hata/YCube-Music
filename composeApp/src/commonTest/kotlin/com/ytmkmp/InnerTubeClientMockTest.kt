@@ -682,4 +682,86 @@ class InnerTubeClientMockTest {
         assertNull(InnerTubeClient.detectPlaylistIdStrict("lofi chill beats"))
         assertNotNull(InnerTubeClient.detectPlaylistIdStrict("OLAK5uy_abcdefgh"))
     }
+
+    @Test
+    fun playbackTrackingExtractsUrlsGeneratesCpnSendsAuthenticatedPingsAndSkipsUnauthenticated() = runTest {
+        // Arrange
+        val trackingRequests = mutableListOf<Triple<String, String?, String?>>() // url, cookie, auth
+        var pingStatusToReturn = HttpStatusCode.NoContent
+        val engine = MockEngine { request ->
+            val url = request.url.toString()
+            if (url.contains("/api/stats/")) {
+                trackingRequests += Triple(
+                    url,
+                    request.headers[HttpHeaders.Cookie],
+                    request.headers[HttpHeaders.Authorization],
+                )
+                return@MockEngine respond(content = "", status = pingStatusToReturn)
+            }
+            if (request.method.value == "GET" && url.contains("cdn.example.com")) {
+                return@MockEngine respond(content = "AUDIO", status = HttpStatusCode.PartialContent)
+            }
+            if (url.contains("/youtubei/v1/player")) {
+                return@MockEngine respond(
+                    content = """
+                    {
+                      "videoDetails": {"videoId": "trk_1", "title": "Tracked Song", "author": "Artist", "lengthSeconds": "240"},
+                      "playbackTracking": {
+                        "videostatsPlaybackUrl": {"baseUrl": "https://s.youtube.com/api/stats/playback?docid=trk_1&el=detailpage"},
+                        "videostatsWatchtimeUrl": {"baseUrl": "https://s.youtube.com/api/stats/watchtime?docid=trk_1&el=detailpage"}
+                      },
+                      "streamingData": {
+                        "adaptiveFormats": [
+                          {"itag": 140, "mimeType": "audio/mp4", "bitrate": 128000, "url": "https://cdn.example.com/trk_1.m4a"}
+                        ]
+                      }
+                    }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders(),
+                )
+            }
+            respond(content = "{}", status = HttpStatusCode.OK, headers = jsonHeaders())
+        }
+        val client = InnerTubeClient(HttpClient(engine))
+        val session = testSession()
+
+        // Act 1: Extract tracking URLs via player + generate 16-char CPN + send authenticated start & watchtime pings
+        val info = client.fetchPlaybackStream(session = session, videoId = "trk_1")
+        val cpn = InnerTubeClient.generateCpn()
+        val startOk = client.reportPlaybackStart(session, info.playbackTrackingUrl, cpn, cmtSeconds = 3)
+        val watchOk = client.reportWatchtime(session, info.watchtimeTrackingUrl, cpn, startSeconds = 3, endSeconds = 33, state = "playing", lactMs = 30_000L)
+
+        // Act 2: Unauthenticated / missing SAPISID safely skips HTTP ping; HTTP 500 degrades cleanly without crash
+        val unauthStartOk = client.reportPlaybackStart(null, info.playbackTrackingUrl, cpn, cmtSeconds = 3)
+        val unauthWatchOk = client.reportWatchtime(AuthSession(cookies = emptyMap()), info.watchtimeTrackingUrl, cpn, startSeconds = 0, endSeconds = 30)
+        pingStatusToReturn = HttpStatusCode.InternalServerError
+        val errWatchOk = client.reportWatchtime(session, info.watchtimeTrackingUrl, cpn, startSeconds = 33, endSeconds = 63)
+
+        // Assert
+        assertEquals("https://s.youtube.com/api/stats/playback?docid=trk_1&el=detailpage", info.playbackTrackingUrl)
+        assertEquals("https://s.youtube.com/api/stats/watchtime?docid=trk_1&el=detailpage", info.watchtimeTrackingUrl)
+        assertTrue(cpn.matches(Regex("^[A-Za-z0-9_-]{16}$")), "CPN must be 16 chars in [A-Za-z0-9_-]: $cpn")
+        assertTrue(startOk)
+        assertTrue(watchOk)
+        assertFalse(unauthStartOk)
+        assertFalse(unauthWatchOk)
+        assertFalse(errWatchOk)
+        assertEquals(3, trackingRequests.size)
+
+        val (startUrl, startCookie, startAuth) = trackingRequests[0]
+        assertTrue(startUrl.startsWith("https://www.youtube.com/api/stats/playback?"))
+        assertTrue(startUrl.contains("cpn=$cpn"))
+        assertTrue(startUrl.contains("cmt=3"))
+        assertTrue(startCookie.orEmpty().contains("__Secure-3PAPISID="))
+        assertTrue(startAuth.orEmpty().startsWith("SAPISIDHASH "))
+
+        val (watchUrl, _, _) = trackingRequests[1]
+        assertTrue(watchUrl.startsWith("https://www.youtube.com/api/stats/watchtime?"))
+        assertTrue(watchUrl.contains("cpn=$cpn"))
+        assertTrue(watchUrl.contains("st=3"))
+        assertTrue(watchUrl.contains("et=33"))
+        assertTrue(watchUrl.contains("state=playing"))
+        assertTrue(watchUrl.contains("lact=30000"))
+    }
 }

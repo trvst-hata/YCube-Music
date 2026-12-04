@@ -1,6 +1,7 @@
 package com.ytmkmp
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.api.PlaybackInfo
 import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.auth.AuthSession
@@ -24,6 +25,10 @@ import com.ytmkmp.player.isTrackPlayedInCurrentCycle
 import com.ytmkmp.player.shouldAutoResumeProgress
 import com.ytmkmp.ui.filterPlaylistTracks
 import com.ytmkmp.ui.orderPlaylistEntriesWatchedLast
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -561,6 +566,106 @@ class PlayerLogicAaaTest {
         assertEquals(75_000L, controller.progress.value.positionMs)
         assertFalse(controller.state.value.isLoadingStream)
         assertFalse(controller.state.value.isBuffering)
+
+        controller.release()
+        scope.cancel()
+    }
+
+    @Test
+    fun playbackControllerReportsStartAt3sPeriodicWatchtime30sAndFlushOnPauseWhenAuthenticated() = runBlocking {
+        // Arrange: Wire MockEngine capturing /api/stats pings into InnerTubeClient -> PlaylistRepository -> PlaybackController
+        val firedPings = mutableListOf<String>()
+        val mockHttp = HttpClient(
+            MockEngine { request ->
+                val url = request.url.toString()
+                if (url.contains("/api/stats/")) {
+                    firedPings += url
+                    respond(content = "", status = HttpStatusCode.NoContent)
+                } else {
+                    respond(content = "{}", status = HttpStatusCode.OK)
+                }
+            },
+        )
+        val client = InnerTubeClient(mockHttp)
+        val repo = PlaylistRepository(createInMemoryDb(), client)
+        val pid = repo.createAndSyncPlaylist(
+            session = null,
+            title = "Watchtime Ping List",
+            initialTracks = listOf(RemoteTrack("wt_1", "s1", "Tracked Song", "Artist", "5:00", 300)),
+        )
+        val tracks = repo.getTracks(pid)
+        var fakeClockMs = 1_000_000L
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlaybackController(
+            engine = PlatformAudioEngine(),
+            repository = repo,
+            scope = scope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+            clockMsProvider = { fakeClockMs },
+            streamResolverOverride = { _, vid, _ ->
+                PlaybackInfo(
+                    videoId = vid,
+                    title = "Tracked Song",
+                    artistName = "Artist",
+                    streamUrl = "http://127.0.0.1:9/$vid.m4a?expire=9999999999",
+                    durationSeconds = 300,
+                    playbackTrackingUrl = "https://s.youtube.com/api/stats/playback?docid=$vid",
+                    watchtimeTrackingUrl = "https://s.youtube.com/api/stats/watchtime?docid=$vid",
+                )
+            },
+        )
+
+        // Act 1: Play WITHOUT auth session -> 0 tracking pings emitted
+        controller.playPlaylistWithResume(pid, tracks)
+        delay(30L)
+        controller.maybeReportYouTubeTracking(35_000L)
+        controller.flushWatchtimeOnPauseOrSwitch(overridePositionMs = 35_000L)
+        delay(20L)
+        assertEquals(0, firedPings.size)
+
+        // Act 2: Set authenticated session & play track -> ping at >=3s start, >=30s interval, and Pause flush
+        controller.updateSession(
+            AuthSession(
+                cookies = mapOf("__Secure-3PAPISID" to "sap_ok", "SID" to "sid_ok", "__Secure-3PSID" to "psid_ok"),
+            ),
+        )
+        controller.playAtIndex(0, explicitStartMs = 0L, forceFreshStream = true)
+        delay(30L)
+
+        // Below 3s -> no playback start ping yet
+        controller.maybeReportYouTubeTracking(2_000L)
+        delay(10L)
+        assertEquals(0, firedPings.size)
+
+        // Cross 3s -> playback start ping fires once
+        fakeClockMs += 3_000L
+        controller.maybeReportYouTubeTracking(3_200L)
+        delay(20L)
+        assertEquals(1, firedPings.size)
+        assertTrue(firedPings[0].contains("/api/stats/playback"))
+        assertTrue(firedPings[0].contains("cmt=3"))
+
+        // Advance +31s -> periodic watchtime ping fires with st=3, et=34
+        fakeClockMs += 31_000L
+        controller.maybeReportYouTubeTracking(34_000L)
+        delay(20L)
+        assertEquals(2, firedPings.size)
+        assertTrue(firedPings[1].contains("/api/stats/watchtime"))
+        assertTrue(firedPings[1].contains("st=3"))
+        assertTrue(firedPings[1].contains("et=34"))
+        assertTrue(firedPings[1].contains("state=playing"))
+
+        // Advance +14s and tap Pause -> flushes st=34, et=48, state=paused
+        fakeClockMs += 14_000L
+        controller.seekToMs(48_000L)
+        controller.togglePlayPause()
+        delay(30L)
+        assertEquals(3, firedPings.size)
+        assertTrue(firedPings[2].contains("/api/stats/watchtime"))
+        assertTrue(firedPings[2].contains("st=34"))
+        assertTrue(firedPings[2].contains("et=48"))
+        assertTrue(firedPings[2].contains("state=paused"))
 
         controller.release()
         scope.cancel()

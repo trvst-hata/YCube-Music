@@ -612,6 +612,40 @@ class PlaylistRepository(
         videoMode: Boolean = false,
     ): PlaybackInfo = client.fetchPlaybackStream(session, videoId, preferMp4Audio, videoMode)
 
+    suspend fun reportPlaybackStart(
+        session: AuthSession?,
+        playbackUrl: String?,
+        cpn: String,
+        cmtSeconds: Int = 0,
+        userAgent: String? = null,
+    ): Boolean = client.reportPlaybackStart(
+        session = session,
+        playbackUrl = playbackUrl,
+        cpn = cpn,
+        cmtSeconds = cmtSeconds,
+        userAgent = userAgent ?: InnerTubeClient.DEFAULT_USER_AGENT,
+    )
+
+    suspend fun reportWatchtime(
+        session: AuthSession?,
+        watchtimeUrl: String?,
+        cpn: String,
+        startSeconds: Int,
+        endSeconds: Int,
+        state: String = "playing",
+        lactMs: Long? = null,
+        userAgent: String? = null,
+    ): Boolean = client.reportWatchtime(
+        session = session,
+        watchtimeUrl = watchtimeUrl,
+        cpn = cpn,
+        startSeconds = startSeconds,
+        endSeconds = endSeconds,
+        state = state,
+        lactMs = lactMs,
+        userAgent = userAgent ?: InnerTubeClient.DEFAULT_USER_AGENT,
+    )
+
     suspend fun fetchChapters(
         session: AuthSession?,
         videoId: String,

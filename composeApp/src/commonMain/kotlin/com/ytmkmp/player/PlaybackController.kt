@@ -1,5 +1,6 @@
 package com.ytmkmp.player
 
+import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.api.PlaybackInfo
 import com.ytmkmp.api.StreamCipherResolver
 import com.ytmkmp.auth.AuthSession
@@ -124,6 +125,14 @@ class PlaybackController(
     private var handledEndedGeneration: Long = -1L
     private var streamRecoveryRetries: Int = 0
     private var streamNeedsRecovery: Boolean = false
+    private var activeTrackingVideoId: String? = null
+    private var activePlaybackCpn: String? = null
+    private var activePlaybackTrackingUrl: String? = null
+    private var activeWatchtimeTrackingUrl: String? = null
+    private var activeTrackingUserAgent: String? = null
+    private var playbackStartReported: Boolean = false
+    private var lastReportedWatchtimeSec: Int = 0
+    private var activePlayStartedClockMs: Long = 0L
 
     private val streamCache = LinkedHashMap<String, CachedStreamEntry>(64, 0.75f, true)
     private val inFlightFetches = mutableMapOf<String, Deferred<PlaybackInfo>>()
@@ -198,6 +207,9 @@ class PlaybackController(
                             positionMs = posMs,
                             positionSeconds = (posMs / 1000L).toInt(),
                         )
+                    }
+                    if (_state.value.isPlaying) {
+                        maybeReportYouTubeTracking(posMs)
                     }
                 }
             }
@@ -880,6 +892,7 @@ class PlaybackController(
         }
 
         if (flushPrevious) {
+            flushWatchtimeOnPauseOrSwitch(state = "paused")
             flushSnapshotAsync()
         }
 
@@ -1072,6 +1085,13 @@ class PlaybackController(
                         startPositionMs = startMs,
                         headers = headers,
                         isVideo = info.isVideoStream,
+                    )
+                    resetPlaybackTrackingSession(
+                        videoId = updatedTrack.videoId,
+                        playbackUrl = info.playbackTrackingUrl,
+                        watchtimeUrl = info.watchtimeTrackingUrl,
+                        userAgent = info.streamUserAgent,
+                        initialPositionMs = startMs,
                     )
                     runCatching { repository.recordPlaybackHistoryPlay(updatedTrack, startMs, resolvedDurationMs) }
                     runCatching {
@@ -1361,6 +1381,7 @@ class PlaybackController(
 
         if (cur.isPlaying) {
             lastPauseTimestampMs = clockMsProvider()
+            flushWatchtimeOnPauseOrSwitch(state = "paused", overridePositionMs = curPosMs)
             engine.pause()
             _state.update { it.copy(isPlaying = false) }
             stopPeriodicProgressSaverAndFlush(reason = "PAUSE")
@@ -1886,6 +1907,7 @@ class PlaybackController(
 
     private fun pauseFromSleepTimer() {
         demoTimerJob?.cancel()
+        flushWatchtimeOnPauseOrSwitch(state = "paused")
         val cur = _state.value
         if (cur.streamResolved) {
             engine.pause()
@@ -2035,8 +2057,128 @@ class PlaybackController(
         if (!snapshot.isPlaying) return
         val livePos = if (snapshot.streamResolved) engine.getCurrentPositionMs() else _progress.value.positionMs
         if (livePos <= 0L) return
+        maybeReportYouTubeTracking(livePos)
         flushSnapshotSync(overridePositionMs = livePos)
         runCatching { onProgressPersisted?.invoke() }
+    }
+
+    private fun resetPlaybackTrackingSession(
+        videoId: String,
+        playbackUrl: String?,
+        watchtimeUrl: String?,
+        userAgent: String?,
+        initialPositionMs: Long,
+    ) {
+        activeTrackingVideoId = videoId
+        activePlaybackCpn = InnerTubeClient.generateCpn()
+        activePlaybackTrackingUrl = playbackUrl?.takeIf { it.isNotBlank() }
+        activeWatchtimeTrackingUrl = watchtimeUrl?.takeIf { it.isNotBlank() }
+        activeTrackingUserAgent = userAgent
+        playbackStartReported = false
+        lastReportedWatchtimeSec = (initialPositionMs / 1000L).toInt().coerceAtLeast(0)
+        activePlayStartedClockMs = clockMsProvider()
+    }
+
+    internal fun maybeReportYouTubeTracking(positionMs: Long) {
+        val cur = _state.value
+        if (!cur.isPlaying) return
+        val track = cur.currentTrack ?: return
+        val session = activeSession ?: return
+        if (!session.hasRequiredCookies && session.buildAuthorizationHeader() == null) return
+        val cpn = activePlaybackCpn ?: return
+        if (activeTrackingVideoId != track.videoId) return
+
+        val currentSec = (positionMs / 1000L).toInt().coerceAtLeast(0)
+        if (!playbackStartReported && positionMs >= TRACKING_START_THRESHOLD_MS) {
+            playbackStartReported = true
+            lastReportedWatchtimeSec = currentSec
+            val playbackUrl = activePlaybackTrackingUrl
+            val ua = activeTrackingUserAgent
+            if (!playbackUrl.isNullOrBlank()) {
+                scope.launch {
+                    runCatching {
+                        repository.reportPlaybackStart(
+                            session = session,
+                            playbackUrl = playbackUrl,
+                            cpn = cpn,
+                            cmtSeconds = currentSec,
+                            userAgent = ua,
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        if (playbackStartReported) {
+            if (currentSec < lastReportedWatchtimeSec) {
+                lastReportedWatchtimeSec = currentSec
+                return
+            }
+            if (currentSec - lastReportedWatchtimeSec >= WATCHTIME_PING_INTERVAL_SECONDS) {
+                val startSec = lastReportedWatchtimeSec
+                val endSec = currentSec
+                lastReportedWatchtimeSec = endSec
+                val watchUrl = activeWatchtimeTrackingUrl
+                val ua = activeTrackingUserAgent
+                val lactMs = (clockMsProvider() - activePlayStartedClockMs).coerceAtLeast(0L)
+                if (!watchUrl.isNullOrBlank()) {
+                    scope.launch {
+                        runCatching {
+                            repository.reportWatchtime(
+                                session = session,
+                                watchtimeUrl = watchUrl,
+                                cpn = cpn,
+                                startSeconds = startSec,
+                                endSeconds = endSec,
+                                state = "playing",
+                                lactMs = lactMs,
+                                userAgent = ua,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun flushWatchtimeOnPauseOrSwitch(
+        state: String = "paused",
+        overridePositionMs: Long? = null,
+    ) {
+        val track = _state.value.currentTrack ?: return
+        val session = activeSession ?: return
+        if (!session.hasRequiredCookies && session.buildAuthorizationHeader() == null) return
+        val cpn = activePlaybackCpn ?: return
+        if (!playbackStartReported || activeTrackingVideoId != track.videoId) return
+        val watchUrl = activeWatchtimeTrackingUrl ?: return
+
+        val livePos = overridePositionMs ?: if (_state.value.streamResolved) {
+            engine.getCurrentPositionMs()
+        } else {
+            _progress.value.positionMs
+        }
+        val currentSec = (livePos / 1000L).toInt().coerceAtLeast(0)
+        if (currentSec <= lastReportedWatchtimeSec) return
+        val startSec = lastReportedWatchtimeSec
+        val endSec = currentSec
+        lastReportedWatchtimeSec = endSec
+        val ua = activeTrackingUserAgent
+        val lactMs = (clockMsProvider() - activePlayStartedClockMs).coerceAtLeast(0L)
+        scope.launch {
+            runCatching {
+                repository.reportWatchtime(
+                    session = session,
+                    watchtimeUrl = watchUrl,
+                    cpn = cpn,
+                    startSeconds = startSec,
+                    endSeconds = endSec,
+                    state = state,
+                    lactMs = lactMs,
+                    userAgent = ua,
+                )
+            }
+        }
     }
 
     private suspend fun handleTrackEnded() {
@@ -2048,6 +2190,7 @@ class PlaybackController(
         val prog = _progress.value
         val finished = cur.currentTrack ?: return
         val endDur = prog.durationMs.takeIf { it > 0L } ?: (finished.durationSeconds.coerceAtLeast(1) * 1000L)
+        flushWatchtimeOnPauseOrSwitch(state = "ended", overridePositionMs = endDur)
         flushSnapshotSync(overridePositionMs = endDur, overrideDurationMs = endDur, reason = "TRACK_END")
         runCatching { onProgressPersisted?.invoke() }
 
@@ -2220,5 +2363,7 @@ class PlaybackController(
         const val SMART_REWIND_DURATION_MS = 7_000L
         const val LONG_PAUSE_STREAM_REFRESH_MS = 5L * 60_000L
         const val MAX_STREAM_RECOVERY_RETRIES = 2
+        const val TRACKING_START_THRESHOLD_MS = 3_000L
+        const val WATCHTIME_PING_INTERVAL_SECONDS = 30
     }
 }

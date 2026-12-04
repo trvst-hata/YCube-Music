@@ -45,6 +45,13 @@ data class VideoChapter(
 
 @Immutable
 @Serializable
+data class PlaybackTrackingUrls(
+    val playbackUrl: String? = null,
+    val watchtimeUrl: String? = null,
+)
+
+@Immutable
+@Serializable
 data class PlaybackInfo(
     val videoId: String,
     val title: String,
@@ -61,6 +68,8 @@ data class PlaybackInfo(
     val streamUserAgent: String? = null,
     val requiresAuthHeaders: Boolean = false,
     val resumePositionMs: Long = 0L,
+    val playbackTrackingUrl: String? = null,
+    val watchtimeTrackingUrl: String? = null,
 )
 
 @Immutable
