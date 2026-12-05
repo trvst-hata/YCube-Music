@@ -720,13 +720,16 @@ class InnerTubeClientMockTest {
                 return@MockEngine respond(content = "AUDIO", status = HttpStatusCode.PartialContent)
             }
             if (url.contains("/youtubei/v1/player")) {
+                val reqJson = parseRequestJson(request.body)
+                val clientName = reqJson["context"]?.jsonObject?.get("client")?.jsonObject?.get("clientName")?.jsonPrimitive?.content.orEmpty()
+                val baseTrackingSuffix = if (clientName == "WEB") "&source=web_auth" else "&source=anon_fast"
                 return@MockEngine respond(
                     content = """
                     {
                       "videoDetails": {"videoId": "trk_1", "title": "Tracked Song", "author": "Artist", "lengthSeconds": "240"},
                       "playbackTracking": {
-                        "videostatsPlaybackUrl": {"baseUrl": "https://s.youtube.com/api/stats/playback?docid=trk_1&el=detailpage"},
-                        "videostatsWatchtimeUrl": {"baseUrl": "https://s.youtube.com/api/stats/watchtime?docid=trk_1&el=detailpage"}
+                        "videostatsPlaybackUrl": {"baseUrl": "https://s.youtube.com/api/stats/playback?docid=trk_1$baseTrackingSuffix"},
+                        "videostatsWatchtimeUrl": {"baseUrl": "https://s.youtube.com/api/stats/watchtime?docid=trk_1$baseTrackingSuffix"}
                       },
                       "streamingData": {
                         "adaptiveFormats": [
@@ -756,9 +759,9 @@ class InnerTubeClientMockTest {
         pingStatusToReturn = HttpStatusCode.InternalServerError
         val errWatchOk = client.reportWatchtime(session, info.watchtimeTrackingUrl, cpn, startSeconds = 33, endSeconds = 63)
 
-        // Assert
-        assertEquals("https://s.youtube.com/api/stats/playback?docid=trk_1&el=detailpage", info.playbackTrackingUrl)
-        assertEquals("https://s.youtube.com/api/stats/watchtime?docid=trk_1&el=detailpage", info.watchtimeTrackingUrl)
+        // Assert: Authenticated WEB tracking URLs replace anonymous fast-branch URLs
+        assertEquals("https://s.youtube.com/api/stats/playback?docid=trk_1&source=web_auth", info.playbackTrackingUrl)
+        assertEquals("https://s.youtube.com/api/stats/watchtime?docid=trk_1&source=web_auth", info.watchtimeTrackingUrl)
         assertTrue(cpn.matches(Regex("^[A-Za-z0-9_-]{16}$")), "CPN must be 16 chars in [A-Za-z0-9_-]: $cpn")
         assertTrue(startOk)
         assertTrue(watchOk)

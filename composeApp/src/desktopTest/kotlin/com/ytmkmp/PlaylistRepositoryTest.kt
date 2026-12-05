@@ -1097,55 +1097,57 @@ class PlaylistRepositoryTest {
 
     @Test
     fun watchedOver30SecondsAndShortVideoRuleAppliesToLocalAndYouTubeHistory() = runBlocking {
-        // Exactly 30s is NOT watched yet; > 30s IS watched
+        // Unfinished tracks (including >30s or 80% short video) are NOT marked watched
         assertFalse(isConsideredWatched(positionMs = 30_000L, durationMs = 240_000L))
-        assertTrue(isConsideredWatched(positionMs = 30_001L, durationMs = 240_000L))
+        assertFalse(isConsideredWatched(positionMs = 30_001L, durationMs = 240_000L))
+        assertFalse(isConsideredWatched(positionMs = 16_000L, durationMs = 20_000L)) // 80% short video
+        assertFalse(isConsideredWatched(positionMs = 227_999L, durationMs = 240_000L)) // <95%
 
-        // Short video <= 30s requires >= 80% of duration
-        assertFalse(isConsideredWatched(positionMs = 15_000L, durationMs = 20_000L))
-        assertTrue(isConsideredWatched(positionMs = 16_000L, durationMs = 20_000L))
+        // Only >= 95% completion marks watched
+        assertTrue(isConsideredWatched(positionMs = 228_000L, durationMs = 240_000L)) // 95%
+        assertTrue(isConsideredWatched(positionMs = 19_000L, durationMs = 20_000L)) // 95% short video
 
-        // YouTube history synced with percentDurationWatched -> converted watchedMs > 30s marks as watched
-        assertTrue(
-            isConsideredWatched(
-                positionMs = 0L,
-                durationMs = 300_000L,
-                youtubePercentWatched = 20L,
-                isWatchedOnYouTube = true,
-            ),
-        )
+        // YouTube history synced with percentDurationWatched < 95% stays unwatched; >= 95% marks watched
         assertFalse(
             isConsideredWatched(
                 positionMs = 0L,
                 durationMs = 300_000L,
-                youtubePercentWatched = 5L,
+                youtubePercentWatched = 40L,
+                isWatchedOnYouTube = true,
+            ),
+        )
+        assertTrue(
+            isConsideredWatched(
+                positionMs = 0L,
+                durationMs = 300_000L,
+                youtubePercentWatched = 95L,
                 isWatchedOnYouTube = true,
             ),
         )
 
         val repo = createInMemoryRepo()
         repo.recordPlaybackHistoryPlay(
-            QueueTrack("k1", -1L, "REMOTE", "loc_watched", null, "Local >30s", "Artist", "3:00", 180, null),
-            positionMs = 35_000L,
+            QueueTrack("k1", -1L, "REMOTE", "loc_watched", null, "Local >=95%", "Artist", "3:00", 180, null),
+            positionMs = 172_000L,
             durationMs = 180_000L,
         )
         repo.recordPlaybackHistoryPlay(
-            QueueTrack("k2", -1L, "REMOTE", "loc_unwatched", null, "Local 15s", "Artist", "3:00", 180, null),
-            positionMs = 15_000L,
+            QueueTrack("k2", -1L, "REMOTE", "loc_unwatched", null, "Local 45s", "Artist", "3:00", 180, null),
+            positionMs = 45_000L,
             durationMs = 180_000L,
         )
         repo.mergeYouTubeHistoryItems(
             listOf(
                 YouTubeHistoryItem(
-                    videoId = "yt_over_30",
-                    title = "YT Watched 40%",
+                    videoId = "yt_watched_96",
+                    title = "YT Watched 96%",
                     artistName = "Channel",
                     duration = "5:00",
                     durationSeconds = 300,
                     durationMs = 300_000L,
                     thumbnailUrl = null,
-                    percentDurationWatched = 40,
-                    watchedPositionMs = 120_000L,
+                    percentDurationWatched = 96,
+                    watchedPositionMs = 288_000L,
                 ),
             ),
             syncNowMs = 50_000L,
@@ -1186,10 +1188,17 @@ class PlaylistRepositoryTest {
         controller.playPlaylistWithResume(pid, tracks)
         kotlinx.coroutines.delay(40L)
 
-        // Advance chapter 1 past 30s (e.g. 45s) -> auto-marked watched (>30s) in Cycle #1!
+        // Midway at 45s (<95%) only saves progress without marking watched
         fakeClockMs += 5_000L
         controller.seekToMs(45_000L)
         controller.flushSnapshotSync(overridePositionMs = 45_000L, overrideDurationMs = 240_000L)
+        assertEquals(0L, repo.getTracks(pid)[0].isPlayedInCycle)
+        assertFalse(isHistoryItemWatched(repo.getPlaybackHistory().first { it.videoId == "d1" }))
+
+        // Reaching >= 95% (230s / 240s) auto-marks watched in Cycle #1!
+        fakeClockMs += 5_000L
+        controller.seekToMs(230_000L)
+        controller.flushSnapshotSync(overridePositionMs = 230_000L, overrideDurationMs = 240_000L)
 
         val cycle1Tracks = repo.getTracks(pid)
         val progMap1 = repo.getAllPlaybackProgressMap()
@@ -1213,13 +1222,13 @@ class PlaylistRepositoryTest {
         assertFalse(isTrackPlayedInCurrentCycle(cycle2Tracks[0].isPlayedInCycle, progMap2["d1"], 240L, stats2.playlist.cycleStartedAt))
         assertFalse(isTrackPlayedInCurrentCycle(cycle2Tracks[1].isPlayedInCycle, progMap2["d2"], 240L, stats2.playlist.cycleStartedAt))
 
-        // Total PlaybackHistory still retains d1 as watched (>30s) across cycles!
+        // Total PlaybackHistory still retains d1 as watched (>=95%) across cycles!
         assertTrue(isHistoryItemWatched(repo.getPlaybackHistory().first { it.videoId == "d1" }))
 
-        // Re-listening to d1 for >30s inside Cycle #2 marks it struck-through for Cycle #2 again
+        // Re-listening to d1 to >=95% (232s / 240s) inside Cycle #2 marks it struck-through for Cycle #2 again
         fakeClockMs += 5_000L
-        controller.seekToMs(32_000L)
-        controller.flushSnapshotSync(overridePositionMs = 32_000L, overrideDurationMs = 240_000L)
+        controller.seekToMs(232_000L)
+        controller.flushSnapshotSync(overridePositionMs = 232_000L, overrideDurationMs = 240_000L)
         val stats2After = repo.getAllPlaylistsWithStats().first { it.playlist.id == pid }
         assertEquals(1, stats2After.playedTracks)
 
@@ -1273,7 +1282,9 @@ class PlaylistRepositoryTest {
         val histEntry = repo.getPlaybackHistory().firstOrNull { it.videoId == "search_vid_99" }
         assertNotNull(histEntry)
         assertEquals(75_000L, histEntry.positionMs)
-        assertTrue(isHistoryItemWatched(histEntry))
+        assertFalse(isHistoryItemWatched(histEntry)) // 75s / 600s (< 95%) is NOT watched yet
+        controller.flushSnapshotSync(overridePositionMs = 575_000L, overrideDurationMs = 600_000L)
+        assertTrue(isHistoryItemWatched(repo.getPlaybackHistory().first { it.videoId == "search_vid_99" }))
         assertEquals("d2", repo.getPlaylistResume("DEMO_FOCUS")?.videoId)
         assertEquals(55_000L, repo.getPlaylistResume("DEMO_FOCUS")?.positionMs)
 
@@ -1288,15 +1299,15 @@ class PlaylistRepositoryTest {
                     durationSeconds = 1200,
                     durationMs = 1_200_000L,
                     thumbnailUrl = null,
-                    percentDurationWatched = 30,
-                    watchedPositionMs = 360_000L,
+                    percentDurationWatched = 96,
+                    watchedPositionMs = 1_152_000L,
                 ),
             ),
             syncNowMs = 99_000L,
         )
         val ytStandalone = repo.getPlaybackHistory().firstOrNull { it.videoId == "yt_standalone_77" }
         assertNotNull(ytStandalone)
-        assertEquals(360_000L, ytStandalone.positionMs)
+        assertEquals(1_152_000L, ytStandalone.positionMs)
         assertEquals(1L, ytStandalone.isWatchedOnYouTube)
         assertTrue(isHistoryItemWatched(ytStandalone))
 

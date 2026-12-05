@@ -135,7 +135,7 @@ class ComposeUiLayoutTest {
         ),
         "vid_2" to PlaybackProgress(
             videoId = "vid_2",
-            positionMs = 15_000L,
+            positionMs = 120_000L,
             durationMs = 300_000L,
             updatedAt = 5_000L,
             isWatchedOnYouTube = 0L,
@@ -257,9 +257,9 @@ class ComposeUiLayoutTest {
         onNodeWithText("Episode 1 - Already Listened").assertIsDisplayed()
         onNodeWithText("Fresh Unwatched Tech Talk").assertIsDisplayed()
 
-        // Act: Scroll horizontal LazyRow to "Ẩn đã xem >30s" chip and click -> Episode 1 hides while Fresh Unwatched remains
-        onNodeWithTag("search_filter_row").performScrollToNode(hasText("Ẩn đã xem >30s"))
-        onNodeWithText("Ẩn đã xem >30s").performClick()
+        // Act: Scroll horizontal LazyRow to "Ẩn đã nghe" chip and click -> Episode 1 hides while Fresh Unwatched remains
+        onNodeWithTag("search_filter_row").performScrollToNode(hasText("Ẩn đã nghe"))
+        onNodeWithText("Ẩn đã nghe").performClick()
         waitForIdle()
         onNodeWithText("Episode 1 - Already Listened").assertDoesNotExist()
         onNodeWithText("Fresh Unwatched Tech Talk").assertIsDisplayed()
@@ -357,12 +357,12 @@ class ComposeUiLayoutTest {
                 artist = "Creator B",
                 thumbnailUrl = null,
                 durationMs = 300_000L,
-                positionMs = 90_000L,
-                maxPositionMs = 90_000L,
+                positionMs = 285_000L,
+                maxPositionMs = 285_000L,
                 playCount = 1L,
                 lastPlayedAt = 11_000L,
                 isWatchedOnYouTube = 1L,
-                youtubePercentWatched = 85L,
+                youtubePercentWatched = 95L,
             ),
         )
 

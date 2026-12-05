@@ -735,8 +735,7 @@ class InnerTubeClient(
         if (fastWinner != null) {
             val missingTracking = fastWinner.playbackTrackingUrl.isNullOrBlank() ||
                 fastWinner.watchtimeTrackingUrl.isNullOrBlank()
-            if ((fastWinner.resumePositionMs <= 0L || missingTracking) &&
-                fastOutcome.attempt.session == null &&
+            if ((fastOutcome.attempt.session == null || fastWinner.resumePositionMs <= 0L || missingTracking) &&
                 hasValidSession
             ) {
                 val (authResumeMs, authTracking) = fetchAuthenticatedPlayerMetadata(session!!, videoId, visitorData)
@@ -746,8 +745,8 @@ class InnerTubeClient(
                     } else {
                         fastWinner.resumePositionMs
                     },
-                    playbackTrackingUrl = fastWinner.playbackTrackingUrl ?: authTracking.playbackUrl,
-                    watchtimeTrackingUrl = fastWinner.watchtimeTrackingUrl ?: authTracking.watchtimeUrl,
+                    playbackTrackingUrl = authTracking.playbackUrl ?: fastWinner.playbackTrackingUrl,
+                    watchtimeTrackingUrl = authTracking.watchtimeUrl ?: fastWinner.watchtimeTrackingUrl,
                 )
             }
             return fastWinner

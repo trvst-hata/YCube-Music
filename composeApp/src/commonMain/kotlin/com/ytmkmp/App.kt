@@ -174,8 +174,10 @@ fun YtmKmpApp(
                 if (finished.localTrackId >= 0) {
                     val all = repository.getTracks(finished.playlistId)
                     val match = all.firstOrNull { it.id == finished.localTrackId }
-                    if (match != null) {
+                    if (match != null && match.isPlayedInCycle == 0L) {
                         repository.markTrackPlayed(match, true)
+                        refreshLocalState(finished.playlistId)
+                    } else {
                         refreshLocalState(finished.playlistId)
                     }
                 }

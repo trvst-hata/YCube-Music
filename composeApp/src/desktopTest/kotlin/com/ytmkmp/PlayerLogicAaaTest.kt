@@ -96,9 +96,10 @@ class PlayerLogicAaaTest {
         )
         val initialTracks = repo.getTracks(pid)
 
-        // Act: Mark Episode 1 (>30s live progress) & markAllPreviousAsWatched up to Episode 3 (#1, #2 watched)
+        // Act: markAllPreviousAsWatched up to Episode 3 (#1, #2 watched), v3 midway (35s < 95%, stays unwatched), v4 >= 95% (575s / 600s)
         repo.markAllPreviousAsWatched(pid, targetTrackId = initialTracks[2].id, nowMs = 5_000L)
-        repo.upsertPlaybackProgress("v4", positionMs = 35_000L, durationMs = 600_000L) // Episode 4 also > 30s
+        repo.upsertPlaybackProgress("v3", positionMs = 35_000L, durationMs = 600_000L) // < 95% -> NOT watched
+        repo.upsertPlaybackProgress("v4", positionMs = 575_000L, durationMs = 600_000L) // >= 95% -> watched
         val updatedTracks = repo.getTracks(pid)
         val progressMap = repo.getAllPlaybackProgressMap()
         val pl = repo.getPlaylistById(pid)!!
@@ -426,9 +427,11 @@ class PlayerLogicAaaTest {
         assertTrue(shouldAutoResumeProgress(5_001L, 300_000L))
         assertFalse(shouldAutoResumeProgress(285_000L, 300_000L)) // >=95%
         assertEquals(113_000L, rewound.positionMs)
-        assertFalse(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 30_000L, 300_000L, 500L, 0L, 0L), 300L, 100L))
-        assertTrue(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 30_001L, 300_000L, 500L, 0L, 0L), 300L, 100L))
-        assertTrue(isConsideredWatched(positionMs = 16_000L, durationMs = 20_000L)) // <=30s video >=80%
+        assertFalse(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 30_001L, 300_000L, 500L, 0L, 0L), 300L, 100L))
+        assertFalse(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 284_999L, 300_000L, 500L, 0L, 0L), 300L, 100L))
+        assertTrue(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 285_000L, 300_000L, 500L, 0L, 0L), 300L, 100L)) // >=95%
+        assertFalse(isConsideredWatched(positionMs = 16_000L, durationMs = 20_000L)) // 80% short video NOT watched
+        assertTrue(isConsideredWatched(positionMs = 19_000L, durationMs = 20_000L)) // >=95% short video watched
 
         // Assert release keystore integrity for Android persistent signature
         val projectRoot = File(".").absoluteFile.let { cur ->
@@ -697,9 +700,9 @@ class PlayerLogicAaaTest {
         assertEquals(listOf("td_1", "td_3", "td_4", "td_2"), afterMark2.map { it.track.videoId })
         assertEquals(listOf(1, 3, 4, 2), afterMark2.map { it.originalIndex })
 
-        // Act 2: Episode 4 is watched >30s via live progress, then "Bắt đầu từ đây" at Episode 3 (index=2)
-        // Must mark #1, #2 watched, UNMARK #3, #4 (clearing #4's >30s progress!), and set resume to trackIndex=2, 0ms
-        repo.upsertPlaybackProgress("td_4", positionMs = 45_000L, durationMs = 600_000L, updatedAtMs = 12_000L)
+        // Act 2: Episode 4 is watched >=95% via live progress, then "Bắt đầu từ đây" at Episode 3 (index=2)
+        // Must mark #1, #2 watched, UNMARK #3, #4 (clearing #4's progress!), and set resume to trackIndex=2, 0ms
+        repo.upsertPlaybackProgress("td_4", positionMs = 575_000L, durationMs = 600_000L, updatedAtMs = 12_000L)
         val startHere = repo.markAllPreviousAsWatched(pid, targetTrackId = tracks[2].id, nowMs = 15_000L)
         val afterStartHereTracks = repo.getTracks(pid)
         val afterStartHereSorted = orderPlaylistEntriesWatchedLast(

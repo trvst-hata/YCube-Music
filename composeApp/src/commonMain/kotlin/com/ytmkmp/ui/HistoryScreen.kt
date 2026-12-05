@@ -105,7 +105,7 @@ fun filterPlaybackHistory(
 
 @Composable
 fun WatchedStatusBadge(
-    label: String = "Đã xem (>30s)",
+    label: String = "Đã nghe",
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -288,7 +288,7 @@ fun HistoryScreen(
                             },
                             label = {
                                 Text(
-                                    text = "Ẩn đã xem >30s ($watchedCount)",
+                                    text = "Ẩn đã nghe ($watchedCount)",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -318,7 +318,7 @@ fun HistoryScreen(
                         searchQuery.isNotBlank() && historyItems.isNotEmpty() ->
                             "Không tìm thấy mục nào khớp \"$searchQuery\"."
                         hideWatched && historyItems.isNotEmpty() ->
-                            "Tất cả mục đều đã xem (>30s)."
+                            "Tất cả mục đều đã nghe xong."
                         selectedTab == HistoryFilterTab.YOUTUBE && !authenticated ->
                             "Đăng nhập để đồng bộ lịch sử YouTube."
                         selectedTab == HistoryFilterTab.YOUTUBE ->
@@ -364,7 +364,7 @@ fun HistoryScreen(
                     val badge = when {
                         item.isWatchedOnYouTube != 0L && item.youtubePercentWatched > 0L -> "YT ${item.youtubePercentWatched}%"
                         item.isWatchedOnYouTube != 0L -> "YT"
-                        watched -> if (item.durationMs in 1L..30_000L && item.positionMs <= 30_000L) "≥80%" else ">30s"
+                        watched -> "Đã nghe"
                         else -> null
                     }
                     val subtitle = "${item.artist} • $posLabel/$durLabel"

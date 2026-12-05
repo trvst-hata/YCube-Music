@@ -1115,7 +1115,7 @@ class PlaybackController(
                         videoId = updatedTrack.videoId,
                         playbackUrl = info.playbackTrackingUrl,
                         watchtimeUrl = info.watchtimeTrackingUrl,
-                        userAgent = info.streamUserAgent,
+                        userAgent = InnerTubeClient.DEFAULT_USER_AGENT,
                         initialPositionMs = startMs,
                     )
                     runCatching { repository.recordPlaybackHistoryPlay(updatedTrack, startMs, resolvedDurationMs) }
@@ -2232,11 +2232,13 @@ class PlaybackController(
         val prog = _progress.value
         val finished = cur.currentTrack ?: return
         val endDur = prog.durationMs.takeIf { it > 0L } ?: (finished.durationSeconds.coerceAtLeast(1) * 1000L)
+        val cycleBeforeFlush = cur.activeCycle
         flushWatchtimeOnPauseOrSwitch(state = "ended", overridePositionMs = endDur)
         flushSnapshotSync(overridePositionMs = endDur, overrideDurationMs = endDur, reason = "TRACK_END")
+        val rolledOverDuringFlush = _state.value.activeCycle > cycleBeforeFlush
         runCatching { onProgressPersisted?.invoke() }
 
-        if (finished.localTrackId >= 0) {
+        if (!rolledOverDuringFlush && finished.localTrackId >= 0) {
             runCatching { onTrackCompletedInPlaylist(finished) }
         }
         if (sleepTimerManager.handleTrackEnded()) {
@@ -2250,9 +2252,13 @@ class PlaybackController(
                 val activePid = cur.activePlaylistId
                 val atLastInPlaylist = !activePid.isNullOrBlank() && cur.currentIndex >= cur.queue.lastIndex
                 if (atLastInPlaylist) {
-                    val nextResume = runCatching {
-                        repository.advanceToNextCycle(activePid!!, nowMs = clockMsProvider())
-                    }.getOrNull()
+                    val nextResume = if (rolledOverDuringFlush) {
+                        runCatching { repository.getPlaylistResume(activePid!!) }.getOrNull()
+                    } else {
+                        runCatching {
+                            repository.advanceToNextCycle(activePid!!, nowMs = clockMsProvider())
+                        }.getOrNull()
+                    }
                     val refreshedTracks = runCatching { repository.getTracks(activePid!!) }.getOrDefault(emptyList())
                     if (nextResume != null && refreshedTracks.isNotEmpty()) {
                         activeCycleStartedAt = nextResume.cycleStartedAt
@@ -2262,16 +2268,18 @@ class PlaybackController(
                                 activeCompletedCycles = nextResume.completedCycles.toInt(),
                             )
                         }
-                        runCatching {
-                            repository.logPlaybackEvent(
-                                eventType = "NEXT_CYCLE",
-                                playlistId = activePid,
-                                videoId = nextResume.videoId,
-                                positionMs = 0L,
-                                detail = "Auto advance to Cycle #${nextResume.currentCycle}",
-                            )
+                        if (!rolledOverDuringFlush) {
+                            runCatching {
+                                repository.logPlaybackEvent(
+                                    eventType = "NEXT_CYCLE",
+                                    playlistId = activePid,
+                                    videoId = nextResume.videoId,
+                                    positionMs = 0L,
+                                    detail = "Auto advance to Cycle #${nextResume.currentCycle}",
+                                )
+                            }
+                            onNotify("Hoàn tất chu kỳ! Đã chuyển sang Cycle #${nextResume.currentCycle}.")
                         }
-                        onNotify("Hoàn tất chu kỳ! Đã chuyển sang Cycle #${nextResume.currentCycle}.")
                         val nextQueue = if (cur.smartShuffleEnabled && refreshedTracks.size > 1) {
                             buildSmartShuffledQueue(refreshedTracks, refreshedTracks.first())
                         } else {

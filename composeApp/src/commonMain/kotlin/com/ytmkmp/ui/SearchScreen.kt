@@ -326,7 +326,7 @@ fun SearchScreen(
                     FilterChip(
                         selected = hideWatched,
                         onClick = { hideWatched = !hideWatched },
-                        label = { Text("Ẩn đã xem >30s", maxLines = 1) },
+                        label = { Text("Ẩn đã nghe", maxLines = 1) },
                     )
                 }
             }
@@ -652,7 +652,7 @@ private fun TrackSearchRow(
         progress != null && progress.isWatchedOnYouTube != 0L && progress.youtubePercentWatched > 0L ->
             "YT ${progress.youtubePercentWatched}%"
         progress != null && progress.isWatchedOnYouTube != 0L -> "YT"
-        isWatched -> ">30s"
+        isWatched -> "Đã nghe"
         progress != null && progress.positionMs > 5_000L -> formatMmSs((progress.positionMs / 1000L).toInt())
         else -> null
     }

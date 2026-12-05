@@ -796,7 +796,7 @@ private fun TrackListPane(
                                 "Không có video/bài hát nào khớp \"$inPlaylistQuery\"."
                             } else {
                                 val cNum = activeStats?.resumeState?.currentCycle ?: activeStats?.playlist?.currentCycle ?: 1L
-                                "Tất cả bài trong Cycle #$cNum đã được đánh dấu đã nghe (>30s)."
+                                "Tất cả bài trong Cycle #$cNum đã được đánh dấu là đã nghe."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -99,6 +99,12 @@ kotlin {
         named("androidUnitTest").dependencies {
             implementation(libs.junit)
         }
+
+        named("androidInstrumentedTest").dependencies {
+            implementation("androidx.test.ext:junit:1.2.1")
+            implementation("androidx.test:runner:1.6.2")
+            implementation("androidx.test:core-ktx:1.6.1")
+        }
     }
 }
 
@@ -110,8 +116,9 @@ android {
         applicationId = "com.ytmkmp.player"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 23
-        versionName = "1.0.17"
+        versionCode = 24
+        versionName = "1.0.18"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
@@ -206,7 +213,7 @@ compose.desktop {
                 TargetFormat.Deb,
             )
             packageName = "YCubeMusic"
-            packageVersion = "1.0.17"
+            packageVersion = "1.0.18"
             description = "YCube Music — Standalone YouTube Music Smart Playlist & Player"
             vendor = "YCube"
 
