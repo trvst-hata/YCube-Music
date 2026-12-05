@@ -360,6 +360,10 @@ DELETE FROM PlaybackHistory WHERE videoId = ?;
 clearPlaybackHistory:
 DELETE FROM PlaybackHistory;
 
+deleteUnwatchedLocalPlaybackHistory:
+DELETE FROM PlaybackHistory
+WHERE isWatchedOnYouTube = 0 AND positionMs <= 0 AND maxPositionMs <= 0;
+
 -- Cold Start Session & Playback Speed
 selectAppPlaybackSession:
 SELECT * FROM AppPlaybackSession WHERE id = 1;

@@ -2120,7 +2120,8 @@ class InnerTubeClient(
                 duration = base.duration,
                 durationSeconds = base.durationSeconds,
                 durationMs = durMs,
-                thumbnailUrl = base.thumbnailUrl,
+                thumbnailUrl = base.thumbnailUrl?.takeIf { it.isNotBlank() }
+                    ?: "https://i.ytimg.com/vi/${base.videoId}/hqdefault.jpg",
                 percentDurationWatched = pct,
                 watchedPositionMs = watchedMs,
             )
@@ -2156,6 +2157,8 @@ class InnerTubeClient(
             val thumb = obj["contentImage"].objOrNull()
                 ?.findAllByKey("url")?.lastOrNull().strOrNull()
                 ?.let { if (it.startsWith("//")) "https:$it" else it }
+                ?.takeIf { it.isNotBlank() }
+                ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
             return YouTubeHistoryItem(
                 videoId = videoId,
                 title = title,
@@ -2179,33 +2182,54 @@ class InnerTubeClient(
                 }
             }
 
-            val videoKeys = listOf("videoRenderer", "compactVideoRenderer", "gridVideoRenderer", "playlistVideoRenderer")
-            for (key in videoKeys) {
-                for (el in root.findAllByKey(key)) {
-                    el.objOrNull()?.let(::parseYouTubeHistoryVideoRenderer)?.let(::recordItem)
+            val primaryRoots = buildList<JsonObject> {
+                val contents = root["contents"].objOrNull()
+                contents?.get("twoColumnBrowseResultsRenderer")?.objOrNull()?.get("tabs")?.arrOrNull()
+                    ?.forEach { tab ->
+                        tab.objOrNull()?.get("tabRenderer")?.objOrNull()?.get("content")?.objOrNull()
+                            ?.get("sectionListRenderer")?.objOrNull()?.let(::add)
+                    }
+                contents?.get("singleColumnBrowseResultsRenderer")?.objOrNull()?.get("tabs")?.arrOrNull()
+                    ?.forEach { tab ->
+                        tab.objOrNull()?.get("tabRenderer")?.objOrNull()?.get("content")?.objOrNull()
+                            ?.get("sectionListRenderer")?.objOrNull()?.let(::add)
+                    }
+                root["onResponseReceivedActions"]?.arrOrNull()?.forEach { action ->
+                    action.objOrNull()?.get("appendContinuationItemsAction")?.objOrNull()?.let(::add)
+                }
+                root["continuationContents"]?.objOrNull()?.let(::add)
+                if (isEmpty()) {
+                    if (contents != null) add(contents) else add(root)
                 }
             }
-            for (el in root.findAllByKey("lockupViewModel")) {
-                el.objOrNull()?.let(::parseYouTubeHistoryLockup)?.let(::recordItem)
-            }
-            for (el in root.findAllByKey("musicResponsiveListItemRenderer")) {
-                val obj = el.objOrNull() ?: continue
-                val base = parseListItemTrack(obj) ?: continue
-                val durMs = base.durationSeconds.coerceAtLeast(0) * 1000L
-                val pct = extractPercentDurationWatched(obj)
-                recordItem(
-                    YouTubeHistoryItem(
-                        videoId = base.videoId,
-                        title = base.title,
-                        artistName = base.artistName,
-                        duration = base.duration,
-                        durationSeconds = base.durationSeconds,
-                        durationMs = durMs,
-                        thumbnailUrl = base.thumbnailUrl,
-                        percentDurationWatched = pct,
-                        watchedPositionMs = computeWatchedPositionMs(pct, durMs),
-                    ),
-                )
+
+            for (scopeRoot in primaryRoots) {
+                for (el in scopeRoot.findAllByKey("videoRenderer")) {
+                    el.objOrNull()?.let(::parseYouTubeHistoryVideoRenderer)?.let(::recordItem)
+                }
+                for (el in scopeRoot.findAllByKey("lockupViewModel")) {
+                    el.objOrNull()?.let(::parseYouTubeHistoryLockup)?.let(::recordItem)
+                }
+                for (el in scopeRoot.findAllByKey("musicResponsiveListItemRenderer")) {
+                    val obj = el.objOrNull() ?: continue
+                    val base = parseListItemTrack(obj) ?: continue
+                    val durMs = base.durationSeconds.coerceAtLeast(0) * 1000L
+                    val pct = extractPercentDurationWatched(obj)
+                    recordItem(
+                        YouTubeHistoryItem(
+                            videoId = base.videoId,
+                            title = base.title,
+                            artistName = base.artistName,
+                            duration = base.duration,
+                            durationSeconds = base.durationSeconds,
+                            durationMs = durMs,
+                            thumbnailUrl = base.thumbnailUrl?.takeIf { it.isNotBlank() }
+                                ?: "https://i.ytimg.com/vi/${base.videoId}/hqdefault.jpg",
+                            percentDurationWatched = pct,
+                            watchedPositionMs = computeWatchedPositionMs(pct, durMs),
+                        ),
+                    )
+                }
             }
             return YouTubeHistoryPage(
                 items = byId.values.toList(),

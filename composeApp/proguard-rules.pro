@@ -4,7 +4,7 @@
 -keep public class com.ytmkmp.player.SleepTimerReceiver { *; }
 
 # Keep Kotlinx Serialization models & serializers
--keepattributes *Annotation*, InnerClasses, Signature
+-keepattributes *Annotation*, InnerClasses, Signature, EnclosingMethod
 -dontnote kotlinx.serialization.SerializationKt
 -keep,includedescriptorclasses class com.ytmkmp.**$$serializer { *; }
 -keepclassmembers class com.ytmkmp.** {
@@ -13,6 +13,7 @@
 -keepclasseswithmembers class com.ytmkmp.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep @kotlinx.serialization.Serializable class com.ytmkmp.** { *; }
 
 # Keep SQLDelight database classes & drivers
 -keep class com.ytmkmp.db.** { *; }
@@ -35,6 +36,10 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 -dontwarn kotlinx.coroutines.**
+-dontwarn kotlinx.atomicfu.**
+-dontwarn org.slf4j.**
+-dontwarn sun.misc.**
+-dontwarn java.lang.invoke.StringConcatFactory
 
 # Keep Android WebView JavaScript interfaces if used
 -keepclassmembers class * {

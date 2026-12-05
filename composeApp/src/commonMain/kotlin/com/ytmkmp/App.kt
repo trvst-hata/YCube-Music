@@ -1016,7 +1016,6 @@ fun YtmKmpApp(
                                         scope.launch {
                                             repository.saveShuffleRules(updated)
                                             shuffleRules = updated
-                                            showMessage("Đã lưu cấu hình luật trộn bài.")
                                         }
                                     },
                                     onClearCache = {

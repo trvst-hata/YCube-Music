@@ -11,8 +11,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -25,7 +28,9 @@ import com.ytmkmp.api.PlaylistPrivacy
 import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.api.SearchResponse
 import com.ytmkmp.api.VideoChapter
+import com.ytmkmp.auth.AuthSession
 import com.ytmkmp.data.PlaylistStats
+import com.ytmkmp.shuffle.ShuffleRuleConfig
 import com.ytmkmp.db.PlaybackHistory
 import com.ytmkmp.db.PlaybackProgress
 import com.ytmkmp.db.PlaylistEntity
@@ -43,10 +48,15 @@ import com.ytmkmp.ui.LibraryScreen
 import com.ytmkmp.ui.MiniPlayerBar
 import com.ytmkmp.ui.NowPlayingScreen
 import com.ytmkmp.ui.SearchScreen
+import com.ytmkmp.ui.SettingsScreen
 import com.ytmkmp.ui.YtmAppTheme
+import com.ytmkmp.ui.applyAllowAdjacentSameArtistToggle
+import com.ytmkmp.ui.isAllowAdjacentSameArtistChecked
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
@@ -374,6 +384,19 @@ class ComposeUiLayoutTest {
                 youtubePercentWatched = 0L,
             ),
             PlaybackHistory(
+                videoId = "h_unplayed_junk",
+                title = "Unplayed Junk Row",
+                artist = "Junk",
+                thumbnailUrl = null,
+                durationMs = 300_000L,
+                positionMs = 0L,
+                maxPositionMs = 0L,
+                playCount = 1L,
+                lastPlayedAt = 13_000L,
+                isWatchedOnYouTube = 0L,
+                youtubePercentWatched = 0L,
+            ),
+            PlaybackHistory(
                 videoId = "h_yt",
                 title = "Watched On YouTube Talk",
                 artist = "Creator B",
@@ -394,7 +417,7 @@ class ComposeUiLayoutTest {
                     HistoryScreen(
                         historyItems = history,
                         authenticated = true,
-                        syncingYouTubeHistory = false,
+                        syncingYouTubeHistory = true,
                         onRefreshHistory = {},
                         onPlayHistoryItem = { _, _ -> },
                         onDeleteHistoryItem = {},
@@ -404,10 +427,12 @@ class ComposeUiLayoutTest {
             }
         }
 
-        // Assert no 2-tab switcher or manual sync button; unified list shows both items + PAUSED badge
+        // Assert no 2-tab switcher or manual sync button; compact header spinner shown; unplayed 0ms item stripped
         onNodeWithText("Trên máy (2)").assertDoesNotExist()
         onNodeWithText("YouTube (1)").assertDoesNotExist()
         onNodeWithContentDescription("Đồng bộ YT").assertDoesNotExist()
+        onNodeWithTag("history_sync_spinner").assertIsDisplayed()
+        onNodeWithText("Unplayed Junk Row").assertDoesNotExist()
         onNodeWithText("Unwatched Intro Clip").assertIsDisplayed()
         onNodeWithText("Watched On YouTube Talk").assertIsDisplayed()
         onNodeWithText("PAUSED 00:12").assertIsDisplayed()
@@ -517,5 +542,72 @@ class ComposeUiLayoutTest {
         onNodeWithText("Parallel Racing Design").performClick()
         waitForIdle()
         assertEquals(125_000L, seekMsTarget)
+    }
+
+    @Test
+    fun settingsScreenCleanAccountCardInvertedArtistRepeatToggleAndAutoSave() = runComposeUiTest {
+        var currentSession by mutableStateOf<AuthSession?>(
+            AuthSession(cookies = mapOf("SAPISID" to "sap", "SID" to "sid"), updatedAtMillis = 1_000L),
+        )
+        var config by mutableStateOf(ShuffleRuleConfig(avoidSameArtistAdjacent = true))
+        var savedConfig: ShuffleRuleConfig? = null
+        val sleepFlow = MutableStateFlow(SleepTimerState())
+
+        // Verify pure helper inversion logic
+        assertFalse(isAllowAdjacentSameArtistChecked(config))
+        assertFalse(applyAllowAdjacentSameArtistToggle(config, allowAdjacentSameArtist = true).avoidSameArtistAdjacent)
+
+        setContent {
+            YtmAppTheme {
+                Box(modifier = Modifier.width(360.dp).height(900.dp)) {
+                    SettingsScreen(
+                        session = currentSession,
+                        config = config,
+                        playbackLogs = emptyList(),
+                        audioCacheBytes = 0L,
+                        imageCacheCount = 0,
+                        sleepTimerFlow = sleepFlow,
+                        hasCurrentTrack = false,
+                        onOpenAuth = {},
+                        onLogout = { currentSession = null },
+                        onSaveRules = {
+                            savedConfig = it
+                            config = it
+                        },
+                        onClearCache = {},
+                        onClearLogs = {},
+                        onStartSleepTimerMinutes = {},
+                        onStartSleepAfterCurrentTrack = {},
+                        onCancelSleepTimer = {},
+                        onOpenSleepTimerDialog = {},
+                    )
+                }
+            }
+        }
+
+        // Account card shows only "Đăng xuất" when logged in; no status/cookie text
+        onNodeWithText("Tài khoản Google / YouTube Music").assertIsDisplayed()
+        onNodeWithText("Đăng xuất").assertIsDisplayed()
+        onNodeWithText("Chưa đăng nhập").assertDoesNotExist()
+        onNodeWithText("Trộn bài không lặp").assertIsDisplayed()
+        onNodeWithText("Hẹn giờ ngủ").assertIsDisplayed()
+        onNodeWithText("Lặp nghệ sĩ liên tiếp").assertIsDisplayed()
+        onNodeWithText("Lưu cấu hình trộn").assertDoesNotExist()
+        onNodeWithText("Lịch sử phát gần đây (0)").assertDoesNotExist()
+
+        // Toggle 3rd switch ("Lặp nghệ sĩ liên tiếp") -> unchecked (avoidSameArtistAdjacent=true) becomes checked (avoidSameArtistAdjacent=false)
+        val switches = onAllNodes(isToggleable())
+        switches[2].assertIsOff()
+        switches[2].performClick()
+        waitForIdle()
+        assertNotNull(savedConfig)
+        assertFalse(savedConfig!!.avoidSameArtistAdjacent)
+        switches[2].assertIsOn()
+
+        // Logout -> switches to single "Đăng nhập" button
+        onNodeWithText("Đăng xuất").performClick()
+        waitForIdle()
+        onNodeWithText("Đăng nhập").assertIsDisplayed()
+        onNodeWithText("Đăng xuất").assertDoesNotExist()
     }
 }

@@ -116,8 +116,8 @@ android {
         applicationId = "com.ytmkmp.player"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 27
-        versionName = "1.0.21"
+        versionCode = 28
+        versionName = "1.0.22"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
@@ -166,7 +166,7 @@ android {
             }
         }
         getByName("release") {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
             isShrinkResources = false
             val relSigning = signingConfigs.getByName("release")
             signingConfig = if (relSigning.storeFile?.isFile == true) {
@@ -213,7 +213,7 @@ compose.desktop {
                 TargetFormat.Deb,
             )
             packageName = "YCubeMusic"
-            packageVersion = "1.0.21"
+            packageVersion = "1.0.22"
             description = "YCube Music — Standalone YouTube Music Smart Playlist & Player"
             vendor = "YCube"
 

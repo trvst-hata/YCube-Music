@@ -53,12 +53,20 @@ import com.ytmkmp.player.SleepTimerState
 import com.ytmkmp.shuffle.ShuffleRuleConfig
 import kotlinx.coroutines.flow.StateFlow
 
+fun isAllowAdjacentSameArtistChecked(config: ShuffleRuleConfig): Boolean =
+    !config.avoidSameArtistAdjacent
+
+fun applyAllowAdjacentSameArtistToggle(
+    config: ShuffleRuleConfig,
+    allowAdjacentSameArtist: Boolean,
+): ShuffleRuleConfig = config.copy(avoidSameArtistAdjacent = !allowAdjacentSameArtist)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     session: AuthSession?,
     config: ShuffleRuleConfig,
-    recentHistory: List<PlaybackHistory>,
+    recentHistory: List<PlaybackHistory> = emptyList(),
     playbackLogs: List<PlaybackLog>,
     audioCacheBytes: Long,
     imageCacheCount: Int,
@@ -79,6 +87,15 @@ fun SettingsScreen(
     var preferLowPlay by remember(config) { mutableStateOf(config.preferLowPlayCount) }
     var artistSpacing by remember(config) { mutableStateOf(config.avoidSameArtistAdjacent) }
 
+    fun currentRuleConfig(): ShuffleRuleConfig = ShuffleRuleConfig(
+        cycleEnabled = cycleEnabled,
+        recentCooldownCount = cooldownCount,
+        preferLowPlayCount = preferLowPlay,
+        avoidSameArtistAdjacent = artistSpacing,
+    )
+
+    val hasAuthCookie = session?.hasRequiredCookies == true
+
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -88,7 +105,7 @@ fun SettingsScreen(
             Text("Cài đặt", style = MaterialTheme.typography.titleLarge)
         }
 
-        // Account Management
+        // Account Management: clean card with title and 1 single action button
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -97,46 +114,29 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium),
             ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(16.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            Icons.Default.AccountCircle,
-                            contentDescription = null,
-                            tint = if (session != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Tài khoản Google / YouTube Music", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = if (session != null) {
-                                    "Đã kết nối (${session.cookies.size} cookies · AuthUser=${session.authUser})"
-                                } else {
-                                    "Chưa đăng nhập"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = if (session != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                    Icon(
+                        Icons.Default.AccountCircle,
+                        contentDescription = null,
+                        tint = if (hasAuthCookie) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Tài khoản Google / YouTube Music",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (hasAuthCookie) {
+                        OutlinedButton(onClick = onLogout) {
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
+                            Text("Đăng xuất", maxLines = 1)
                         }
-                    }
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    } else {
                         Button(onClick = onOpenAuth) {
-                            Text(if (session != null) "Đăng nhập lại / Đổi tài khoản" else "Đăng nhập Google", maxLines = 1)
-                        }
-                        if (session != null) {
-                            OutlinedButton(onClick = onLogout) {
-                                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
-                                Text("Đăng xuất", maxLines = 1)
-                            }
+                            Text("Đăng nhập", maxLines = 1)
                         }
                     }
                 }
@@ -155,7 +155,7 @@ fun SettingsScreen(
             )
         }
 
-        // Shuffle Rules
+        // Shuffle Rules (auto-saved immediately on change)
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -168,24 +168,34 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.padding(16.dp),
                 ) {
-                    Text("Luật trộn bài không lặp (Local SQLite)", style = MaterialTheme.typography.titleMedium)
+                    Text("Trộn bài không lặp", style = MaterialTheme.typography.titleMedium)
                     SettingToggleRow(
-                        title = "Chia chu kỳ phát (Cycle Non-Repeat)",
+                        title = "Chia chu kỳ phát",
                         subtitle = "Không lặp lại bài đã nghe trong chu kỳ hiện tại; tự qua vòng mới khi nghe hết.",
                         checked = cycleEnabled,
-                        onCheckedChange = { cycleEnabled = it },
+                        onCheckedChange = { checked ->
+                            cycleEnabled = checked
+                            onSaveRules(currentRuleConfig().copy(cycleEnabled = checked))
+                        },
                     )
                     SettingToggleRow(
                         title = "Ưu tiên bài ít lượt nghe",
                         subtitle = "Đưa các bài có số lượt nghe thấp lên trước trong mỗi đợt trộn.",
                         checked = preferLowPlay,
-                        onCheckedChange = { preferLowPlay = it },
+                        onCheckedChange = { checked ->
+                            preferLowPlay = checked
+                            onSaveRules(currentRuleConfig().copy(preferLowPlayCount = checked))
+                        },
                     )
                     SettingToggleRow(
-                        title = "Chống lặp nghệ sĩ liên tiếp (Artist Spacing)",
-                        subtitle = "Rải đều nghệ sĩ để 2 bài cùng nghệ sĩ không đứng cạnh nhau.",
-                        checked = artistSpacing,
-                        onCheckedChange = { artistSpacing = it },
+                        title = "Lặp nghệ sĩ liên tiếp",
+                        subtitle = "Cho phép xếp các bài của cùng một nghệ sĩ đứng cạnh nhau khi trộn",
+                        checked = isAllowAdjacentSameArtistChecked(currentRuleConfig()),
+                        onCheckedChange = { allowAdjacent ->
+                            val updated = applyAllowAdjacentSameArtistToggle(currentRuleConfig(), allowAdjacent)
+                            artistSpacing = updated.avoidSameArtistAdjacent
+                            onSaveRules(updated)
+                        },
                     )
                     Column {
                         Text(
@@ -195,26 +205,16 @@ fun SettingsScreen(
                         )
                         Slider(
                             value = cooldownCount.toFloat(),
-                            onValueChange = { cooldownCount = it.toInt() },
+                            onValueChange = { raw ->
+                                val nextCount = raw.toInt()
+                                if (nextCount != cooldownCount) {
+                                    cooldownCount = nextCount
+                                    onSaveRules(currentRuleConfig().copy(recentCooldownCount = nextCount))
+                                }
+                            },
                             valueRange = 0f..25f,
                             steps = 24,
                         )
-                    }
-                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                        Button(
-                            onClick = {
-                                onSaveRules(
-                                    ShuffleRuleConfig(
-                                        cycleEnabled = cycleEnabled,
-                                        recentCooldownCount = cooldownCount,
-                                        preferLowPlayCount = preferLowPlay,
-                                        avoidSameArtistAdjacent = artistSpacing,
-                                    ),
-                                )
-                            },
-                        ) {
-                            Text("Lưu cấu hình trộn")
-                        }
                     }
                 }
             }
@@ -235,9 +235,9 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Bộ nhớ đệm (Audio & Ảnh bìa)", style = MaterialTheme.typography.titleMedium)
+                        Text("Bộ nhớ đệm", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "Audio cache: ${formatBytes(audioCacheBytes)} · Ảnh trong RAM: $imageCacheCount mục",
+                            text = "Âm thanh: ${formatBytes(audioCacheBytes)} · Ảnh bìa: $imageCacheCount mục",
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -245,39 +245,10 @@ fun SettingsScreen(
                     }
                     OutlinedButton(onClick = onClearCache) {
                         Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
-                        Text("Xóa Cache")
+                        Text("Xóa bộ nhớ đệm")
                     }
                 }
             }
-        }
-
-        // Play History
-        item {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text("Lịch sử phát gần đây (${recentHistory.size})", style = MaterialTheme.typography.titleSmall)
-        }
-        items(recentHistory, key = { it.videoId }, contentType = { "history_item" }) { item ->
-            Row(
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "${item.artist} · ${item.playCount} lượt",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
         }
 
         // Diagnostic Playback Logs (Rotating SQLite Log, no sensitive data)
@@ -389,12 +360,12 @@ private fun SleepTimerSettingsCard(
                         tint = if (timer.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Column {
-                        Text("Hẹn giờ ngủ (Sleep Timer)", style = MaterialTheme.typography.titleMedium)
+                        Text("Hẹn giờ ngủ", style = MaterialTheme.typography.titleMedium)
                         Text(
                             text = when (timer.mode) {
                                 SleepTimerMode.DURATION -> "Đang đếm ngược: ${formatSleepCountdown(timer.remainingMs)}"
                                 SleepTimerMode.END_OF_TRACK -> "Sẽ tạm dừng khi hết bài hiện tại"
-                                SleepTimerMode.OFF -> "Tự tạm dừng nhạc/video khi hết giờ (kể cả khi tắt màn hình)"
+                                SleepTimerMode.OFF -> "Tự tạm dừng phát khi hết giờ kể cả khi tắt màn hình"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = if (timer.mode == SleepTimerMode.DURATION) FontFamily.Monospace else FontFamily.Default,

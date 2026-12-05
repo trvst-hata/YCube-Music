@@ -945,4 +945,62 @@ class InnerTubeClientMockTest {
         assertEquals(251, opusPreferred.first()["itag"]?.jsonPrimitive?.intOrNull)
         assertEquals(18, muxedOnlyFallback.first()["itag"]?.jsonPrimitive?.intOrNull)
     }
+
+    @Test
+    fun parseYouTubeHistoryPageExtractsOnlyPrimaryHistoryAndIgnoresSidebarRecommendations() {
+        val raw = """
+            {
+              "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                  "tabs": [{
+                    "tabRenderer": {
+                      "content": {
+                        "sectionListRenderer": {
+                          "contents": [{
+                            "itemSectionRenderer": {
+                              "contents": [
+                                {
+                                  "videoRenderer": {
+                                    "videoId": "hist_primary_1",
+                                    "title": {"runs": [{"text": "Watched Primary Video"}]},
+                                    "ownerText": {"runs": [{"text": "Real Channel"}]},
+                                    "lengthText": {"simpleText": "04:10"}
+                                  }
+                                },
+                                {
+                                  "playlistVideoRenderer": {
+                                    "videoId": "pl_leaked_99",
+                                    "title": {"runs": [{"text": "Unwatched Playlist Leak"}]},
+                                    "shortBylineText": {"runs": [{"text": "Leak"}]},
+                                    "lengthText": {"simpleText": "03:00"}
+                                  }
+                                }
+                              ]
+                            }
+                          }]
+                        }
+                      }
+                    }
+                  }],
+                  "secondaryContents": {
+                    "secondarySearchContainerRenderer": {
+                      "contents": [{
+                        "videoRenderer": {
+                          "videoId": "sidebar_rec_1",
+                          "title": {"runs": [{"text": "Recommended Unwatched Sidebar"}]},
+                          "ownerText": {"runs": [{"text": "Rec Channel"}]},
+                          "lengthText": {"simpleText": "05:00"}
+                        }
+                      }]
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val page = InnerTubeClient.parseYouTubeHistoryPage(json.parseToJsonElement(raw).jsonObject)
+        assertEquals(listOf("hist_primary_1"), page.items.map { it.videoId })
+        assertEquals("https://i.ytimg.com/vi/hist_primary_1/hqdefault.jpg", page.items.single().thumbnailUrl)
+    }
 }

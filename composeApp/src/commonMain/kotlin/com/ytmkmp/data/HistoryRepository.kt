@@ -11,35 +11,53 @@ import com.ytmkmp.player.QueueTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private fun isDemoHistoryVideoId(videoId: String): Boolean =
+    videoId.length in 2..3 && videoId.startsWith("d") && videoId.drop(1).all { it.isDigit() }
+
+/**
+ * Returns true only for entries confirmed watched on the authenticated YouTube account
+ * or real non-demo local entries with positive played duration.
+ */
+fun isActualWatchedHistoryItem(item: PlaybackHistory): Boolean =
+    item.isWatchedOnYouTube != 0L ||
+        (!isDemoHistoryVideoId(item.videoId) && (item.positionMs > 0L || item.maxPositionMs > 0L))
+
 /**
  * Merges cached [PlaybackHistory] rows with local [PlaybackProgress] snapshots by `videoId`,
- * preserving active paused timestamps and YouTube completion metadata sorted by most recent activity.
+ * excluding unwatched 0ms local/demo entries and filling standard `hqdefault.jpg` artwork fallback.
  */
 fun mergeUnifiedHistoryWithProgress(
     historyItems: List<PlaybackHistory>,
     progressMap: Map<String, PlaybackProgress>,
 ): List<PlaybackHistory> {
     if (historyItems.isEmpty()) return emptyList()
-    return historyItems.map { item ->
-        val prog = progressMap[item.videoId] ?: return@map item
-        val resolvedDuration = maxOf(item.durationMs, prog.durationMs)
-        val resolvedMaxPos = maxOf(item.maxPositionMs, item.positionMs, prog.positionMs)
-        val resolvedPos = when {
-            prog.updatedAt > item.lastPlayedAt && prog.positionMs > 0L -> prog.positionMs
-            item.positionMs <= 0L && prog.positionMs > 0L -> prog.positionMs
-            else -> item.positionMs
+    return historyItems.mapNotNull { item ->
+        val prog = progressMap[item.videoId]
+        val merged = if (prog == null) {
+            item
+        } else {
+            val resolvedDuration = maxOf(item.durationMs, prog.durationMs)
+            val resolvedMaxPos = maxOf(item.maxPositionMs, item.positionMs, prog.positionMs)
+            val resolvedPos = when {
+                prog.updatedAt > item.lastPlayedAt && prog.positionMs > 0L -> prog.positionMs
+                item.positionMs <= 0L && prog.positionMs > 0L -> prog.positionMs
+                else -> item.positionMs
+            }
+            val resolvedYtWatched = if (item.isWatchedOnYouTube != 0L || prog.isWatchedOnYouTube != 0L) 1L else 0L
+            val resolvedYtPct = maxOf(item.youtubePercentWatched, prog.youtubePercentWatched)
+            val resolvedLastPlayed = maxOf(item.lastPlayedAt, prog.updatedAt)
+            item.copy(
+                durationMs = resolvedDuration,
+                positionMs = resolvedPos,
+                maxPositionMs = resolvedMaxPos,
+                lastPlayedAt = resolvedLastPlayed,
+                isWatchedOnYouTube = resolvedYtWatched,
+                youtubePercentWatched = resolvedYtPct,
+            )
         }
-        val resolvedYtWatched = if (item.isWatchedOnYouTube != 0L || prog.isWatchedOnYouTube != 0L) 1L else 0L
-        val resolvedYtPct = maxOf(item.youtubePercentWatched, prog.youtubePercentWatched)
-        val resolvedLastPlayed = maxOf(item.lastPlayedAt, prog.updatedAt)
-        item.copy(
-            durationMs = resolvedDuration,
-            positionMs = resolvedPos,
-            maxPositionMs = resolvedMaxPos,
-            lastPlayedAt = resolvedLastPlayed,
-            isWatchedOnYouTube = resolvedYtWatched,
-            youtubePercentWatched = resolvedYtPct,
-        )
+        val resolvedThumb = merged.thumbnailUrl?.takeIf { it.isNotBlank() }
+            ?: "https://i.ytimg.com/vi/${merged.videoId}/hqdefault.jpg"
+        merged.copy(thumbnailUrl = resolvedThumb).takeIf(::isActualWatchedHistoryItem)
     }.sortedByDescending { it.lastPlayedAt }
 }
 
@@ -187,6 +205,7 @@ class HistoryRepository(
                     )
                 }
             }
+            q.deleteUnwatchedLocalPlaybackHistory()
             q.upsertSyncMetaInt(KEY_LAST_YT_HISTORY_SYNC_AT, syncNowMs)
             items.size
         }
@@ -313,6 +332,7 @@ class HistoryRepository(
     }
 
     suspend fun getUnifiedPlaybackHistory(limit: Long = 10_000L): List<PlaybackHistory> = withContext(Dispatchers.Default) {
+        q.deleteUnwatchedLocalPlaybackHistory()
         val historyItems = q.selectAllPlaybackHistory(limit).executeAsList()
         val progressMap = q.selectAllProgress().executeAsList().associateBy { it.videoId }
         mergeUnifiedHistoryWithProgress(historyItems, progressMap)

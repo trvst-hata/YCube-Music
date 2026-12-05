@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,18 +46,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ytmkmp.api.InnerTubeClient
+import com.ytmkmp.data.isActualWatchedHistoryItem
 import com.ytmkmp.db.PlaybackHistory
 import com.ytmkmp.player.isConsideredWatched
 
@@ -77,10 +81,11 @@ fun filterUnifiedHistory(
     hideWatched: Boolean = false,
     query: String = "",
 ): List<PlaybackHistory> {
+    val actualItems = items.filter(::isActualWatchedHistoryItem)
     val watchedFiltered = if (hideWatched) {
-        items.filterNot(::isHistoryItemWatched)
+        actualItems.filterNot(::isHistoryItemWatched)
     } else {
-        items
+        actualItems
     }
     val trimmed = query.trim()
     if (trimmed.isEmpty()) return watchedFiltered
@@ -176,14 +181,22 @@ fun HistoryScreen(
     var hideWatched by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var openMenuVideoId by remember { mutableStateOf<String?>(null) }
+    var userPullRefreshing by remember { mutableStateOf(false) }
 
-    val watchedCount = remember(historyItems) { historyItems.count(::isHistoryItemWatched) }
-    val visibleItems = remember(historyItems, hideWatched, searchQuery) {
-        filterUnifiedHistory(historyItems, hideWatched, searchQuery)
+    LaunchedEffect(syncingYouTubeHistory) {
+        if (!syncingYouTubeHistory) {
+            userPullRefreshing = false
+        }
+    }
+
+    val actualHistory = remember(historyItems) { historyItems.filter(::isActualWatchedHistoryItem) }
+    val watchedCount = remember(actualHistory) { actualHistory.count(::isHistoryItemWatched) }
+    val visibleItems = remember(actualHistory, hideWatched, searchQuery) {
+        filterUnifiedHistory(actualHistory, hideWatched, searchQuery)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Unified History Header + Filter Controls (no 2-tab switcher or manual sync button)
+        // Unified History Header + Filter Controls (compact 18.dp spinner beside clear button)
         Surface(
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier.fillMaxWidth().wrapContentHeight(),
@@ -205,7 +218,16 @@ fun HistoryScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f).padding(start = 4.dp),
                     )
-                    if (historyItems.isNotEmpty()) {
+                    if (syncingYouTubeHistory) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .size(18.dp)
+                                .testTag("history_sync_spinner"),
+                        )
+                    }
+                    if (actualHistory.isNotEmpty()) {
                         IconButton(onClick = onClearAllHistory) {
                             Icon(
                                 Icons.Default.DeleteSweep,
@@ -216,7 +238,7 @@ fun HistoryScreen(
                     }
                 }
 
-                if (historyItems.isNotEmpty()) {
+                if (actualHistory.isNotEmpty()) {
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
@@ -263,8 +285,11 @@ fun HistoryScreen(
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
         PullToRefreshBox(
-            isRefreshing = syncingYouTubeHistory,
-            onRefresh = onRefreshHistory,
+            isRefreshing = userPullRefreshing,
+            onRefresh = {
+                userPullRefreshing = true
+                onRefreshHistory()
+            },
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             if (visibleItems.isEmpty()) {
@@ -282,9 +307,9 @@ fun HistoryScreen(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         val emptyMsg = when {
-                            searchQuery.isNotBlank() && historyItems.isNotEmpty() ->
+                            searchQuery.isNotBlank() && actualHistory.isNotEmpty() ->
                                 "Không tìm thấy mục nào khớp \"$searchQuery\"."
-                            hideWatched && historyItems.isNotEmpty() ->
+                            hideWatched && actualHistory.isNotEmpty() ->
                                 "Tất cả mục đều đã nghe xong."
                             !authenticated ->
                                 "Chưa có lịch sử phát. Đăng nhập để đồng bộ lịch sử YouTube theo thời gian thực."
@@ -297,7 +322,7 @@ fun HistoryScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                         )
-                        if (searchQuery.isNotBlank() && historyItems.isNotEmpty()) {
+                        if (searchQuery.isNotBlank() && actualHistory.isNotEmpty()) {
                             OutlinedButton(onClick = { searchQuery = "" }) {
                                 Text("Xóa bộ lọc")
                             }
@@ -336,10 +361,13 @@ fun HistoryScreen(
                             "${item.artist} • $posLabel/$durLabel"
                         }
 
+                        val resolvedThumb = item.thumbnailUrl?.takeIf { it.isNotBlank() }
+                            ?: "https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg"
+
                         MediaTrackRow(
                             title = item.title,
                             subtitle = subtitle,
-                            thumbnailUrl = item.thumbnailUrl,
+                            thumbnailUrl = resolvedThumb,
                             progressRatio = ratio,
                             isWatched = watched,
                             badgeText = badge,

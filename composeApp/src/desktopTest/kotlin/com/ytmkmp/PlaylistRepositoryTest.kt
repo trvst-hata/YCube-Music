@@ -1640,4 +1640,51 @@ class PlaylistRepositoryTest {
         val unwatchedOnly = filterUnifiedHistory(unified, hideWatched = true)
         assertEquals(listOf("yt_paused_local"), unwatchedOnly.map { it.videoId })
     }
+
+    @Test
+    fun unifiedHistoryExcludesUnwatchedZeroPositionLocalAndDemoItemsAndProvidesThumbnailFallback() = runBlocking {
+        val repo = createInMemoryRepo()
+
+        // Polluted local 0ms unplayed playlist track and offline demo track
+        repo.recordPlaybackHistoryPlay(
+            QueueTrack("k_zero", -1L, "PL_1", "unwatched_zero", null, "Chưa từng phát", "Artist Z", "3:00", 180, null),
+            positionMs = 0L,
+            durationMs = 180_000L,
+        )
+        repo.recordPlaybackHistoryPlay(
+            QueueTrack("k_demo", -1L, "DEMO", "d1", null, "Demo Track", "Demo", "3:00", 180, null),
+            positionMs = 15_000L,
+            durationMs = 180_000L,
+        )
+        // Actually played local track + YouTube watched track (blank thumbnail)
+        repo.recordPlaybackHistoryPlay(
+            QueueTrack("k_played", -1L, "REMOTE", "local_played_1", null, "Đang nghe dở", "Artist L", "3:00", 180, null),
+            positionMs = 42_000L,
+            durationMs = 180_000L,
+        )
+        repo.mergeYouTubeHistoryItems(
+            items = listOf(
+                YouTubeHistoryItem(
+                    videoId = "yt_no_thumb_1",
+                    title = "YouTube Track No Thumb",
+                    artistName = "Artist YT",
+                    duration = "04:00",
+                    durationSeconds = 240,
+                    durationMs = 240_000L,
+                    thumbnailUrl = null,
+                    percentDurationWatched = 80,
+                    watchedPositionMs = 192_000L,
+                ),
+            ),
+            syncNowMs = 900_000L,
+        )
+
+        val unified = repo.getUnifiedPlaybackHistory()
+        assertEquals(setOf("local_played_1", "yt_no_thumb_1"), unified.map { it.videoId }.toSet())
+        assertFalse(unified.any { it.videoId == "unwatched_zero" || it.videoId == "d1" })
+        assertEquals(
+            "https://i.ytimg.com/vi/yt_no_thumb_1/hqdefault.jpg",
+            unified.first { it.videoId == "yt_no_thumb_1" }.thumbnailUrl,
+        )
+    }
 }

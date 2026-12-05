@@ -997,7 +997,6 @@ class PlaybackController(
                         },
                     )
                 }
-                runCatching { repository.recordPlaybackHistoryPlay(track, resumeMs, initialDurMs) }
                 flushSnapshotSync(overridePositionMs = resumeMs, overrideDurationMs = initialDurMs)
                 startDemoFallbackTimer()
                 startPeriodicProgressSaver()
@@ -1118,7 +1117,9 @@ class PlaybackController(
                         userAgent = InnerTubeClient.DEFAULT_USER_AGENT,
                         initialPositionMs = startMs,
                     )
-                    runCatching { repository.recordPlaybackHistoryPlay(updatedTrack, startMs, resolvedDurationMs) }
+                    if (!updatedTrack.isDemoTrack && startMs > 0L) {
+                        runCatching { repository.recordPlaybackHistoryPlay(updatedTrack, startMs, resolvedDurationMs) }
+                    }
                     runCatching {
                         repository.logPlaybackEvent(
                             eventType = "PLAY_START",
@@ -1978,7 +1979,9 @@ class PlaybackController(
         runCatching {
             val nowMs = clockMsProvider()
             repository.upsertPlaybackProgressSync(track.videoId, posMs, durMs, updatedAtMs = nowMs)
-            repository.updatePlaybackHistoryPositionSync(track.videoId, posMs, durMs, fallbackTrack = track)
+            if (posMs > 0L) {
+                repository.updatePlaybackHistoryPositionSync(track.videoId, posMs, durMs, fallbackTrack = track)
+            }
 
             val playlistId = snapshot.activePlaylistId ?: track.playlistId.takeIf {
                 it != "REMOTE" && it != "SINGLE" && !it.startsWith("HIST_")
