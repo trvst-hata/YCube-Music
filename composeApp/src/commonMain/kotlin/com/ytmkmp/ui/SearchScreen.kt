@@ -33,8 +33,10 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -62,9 +64,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ytmkmp.api.RemoteBrowseItem
@@ -181,10 +183,7 @@ fun SearchScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp)) {
-            Text("Tìm kiếm YouTube Music", style = MaterialTheme.typography.titleMedium)
-            Spacer(modifier = Modifier.height(10.dp))
-
+        Column(modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -197,7 +196,7 @@ fun SearchScreen(
                         onQueryChange(it)
                         showSuggestionsBox = true
                     },
-                    placeholder = { Text("Tìm bài hát, video YouTube, podcast, playlist...") },
+                    placeholder = { Text("Tìm bài hát, video, podcast...") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     trailingIcon = {
                         if (query.isNotEmpty()) {
@@ -307,7 +306,10 @@ fun SearchScreen(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.testTag("search_filter_row"),
+            ) {
                 items(SearchFilter.entries, key = { it.name }, contentType = { "search_filter_chip" }) { f ->
                     FilterChip(
                         selected = filter == f,
@@ -329,21 +331,12 @@ fun SearchScreen(
                 }
             }
 
-            if (!authenticated) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Gợi ý: Đăng nhập Google để kết quả tìm kiếm cá nhân hóa và thêm vào playlist trên YouTube Music.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
             if (searching) {
-                Spacer(modifier = Modifier.height(8.dp))
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Spacer(modifier = Modifier.height(6.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             if (browseDetailTitle != null) {
                 Row(
@@ -623,7 +616,6 @@ private fun TrackSearchResultList(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TrackSearchRow(
     track: RemoteTrack,
@@ -636,6 +628,7 @@ private fun TrackSearchRow(
     onAddToPlaylist: (String) -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    var playlistPickerOpen by remember { mutableStateOf(false) }
     val effDurMs = progress?.durationMs?.takeIf { it > 0L } ?: (track.durationSeconds.coerceAtLeast(0) * 1000L)
     val isWatched = progress != null && isConsideredWatched(
         positionMs = progress.positionMs,
@@ -650,117 +643,95 @@ private fun TrackSearchRow(
             (progress.youtubePercentWatched.toFloat() / 100f).coerceIn(0f, 1f)
         else -> 0f
     }
+    val subtitle = if (track.duration.isNotBlank()) {
+        "${track.artistName} • ${track.duration}"
+    } else {
+        track.artistName
+    }
+    val badgeText = when {
+        progress != null && progress.isWatchedOnYouTube != 0L && progress.youtubePercentWatched > 0L ->
+            "YT ${progress.youtubePercentWatched}%"
+        progress != null && progress.isWatchedOnYouTube != 0L -> "YT"
+        isWatched -> ">30s"
+        progress != null && progress.positionMs > 5_000L -> formatMmSs((progress.positionMs / 1000L).toInt())
+        else -> null
+    }
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .wrapContentHeight()
-            .background(
-                if (isChecked) {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                } else {
-                    MaterialTheme.colorScheme.background
-                },
+    MediaTrackRow(
+        title = track.title,
+        subtitle = subtitle,
+        thumbnailUrl = track.thumbnailUrl,
+        progressRatio = watchedRatio,
+        isWatched = isWatched,
+        isSelected = isChecked,
+        badgeText = badgeText,
+        badgeIsPrimary = true,
+        onClick = onPlay,
+        leadingContent = {
+            Checkbox(
+                checked = isChecked,
+                onCheckedChange = { onToggleSelect() },
             )
-            .clickable(onClick = onPlay)
-            .padding(vertical = 8.dp, horizontal = 4.dp),
-    ) {
-        Checkbox(
-            checked = isChecked,
-            onCheckedChange = { onToggleSelect() },
-        )
-        RemoteThumbnail(
-            url = track.thumbnailUrl,
-            contentDescription = track.title,
-            size = 42.dp,
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = track.title,
-                style = MaterialTheme.typography.bodyMedium,
-                textDecoration = if (isWatched) TextDecoration.LineThrough else TextDecoration.None,
-                color = if (isWatched) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val subtitle = if (track.duration.isNotBlank()) {
-                "${track.artistName} · ${track.duration}"
-            } else {
-                track.artistName
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (isWatched) {
-                    WatchedStatusBadge(label = "Đã xem (>30s)")
-                }
-                if (progress != null && progress.isWatchedOnYouTube != 0L) {
-                    YouTubeWatchedBadge(percentWatched = progress.youtubePercentWatched.toInt())
-                } else if (progress != null && progress.positionMs > 5_000L) {
-                    Text(
-                        text = "Đã nghe ${formatMmSs((progress.positionMs / 1000L).toInt())}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.primary,
+        },
+        trailingContent = {
+            Box {
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        Icons.Default.MoreVert,
+                        contentDescription = "Thao tác",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
-            }
-            if (watchedRatio > 0f) {
-                Spacer(modifier = Modifier.height(3.dp))
-                LinearProgressIndicator(
-                    progress = { watchedRatio },
-                    modifier = Modifier.fillMaxWidth().height(2.dp),
-                )
-            }
-        }
-        IconButton(
-            onClick = onPlay,
-            modifier = Modifier.width(36.dp),
-        ) {
-            Icon(
-                Icons.Default.PlayArrow,
-                contentDescription = "Phát / Xem ngay",
-                tint = MaterialTheme.colorScheme.primary,
-            )
-        }
-        IconButton(
-            onClick = onEnqueue,
-            modifier = Modifier.width(38.dp),
-        ) {
-            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Thêm vào hàng đợi")
-        }
-        Box {
-            IconButton(
-                onClick = { menuOpen = true },
-                enabled = playlists.isNotEmpty(),
-                modifier = Modifier.width(38.dp),
-            ) {
-                Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "Thêm vào Playlist")
-            }
-            DropdownMenu(
-                expanded = menuOpen,
-                onDismissRequest = { menuOpen = false },
-            ) {
-                playlists.forEach { pl ->
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                ) {
                     DropdownMenuItem(
-                        text = { Text(pl.playlist.title) },
+                        leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                        text = { Text("Phát ngay") },
                         onClick = {
                             menuOpen = false
-                            onAddToPlaylist(pl.playlist.id)
+                            onPlay()
                         },
                     )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
+                        text = { Text("Thêm vào hàng đợi") },
+                        onClick = {
+                            menuOpen = false
+                            onEnqueue()
+                        },
+                    )
+                    if (playlists.isNotEmpty()) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null) },
+                            text = { Text("Thêm vào Playlist...") },
+                            onClick = {
+                                menuOpen = false
+                                playlistPickerOpen = true
+                            },
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = playlistPickerOpen,
+                    onDismissRequest = { playlistPickerOpen = false },
+                ) {
+                    playlists.forEach { pl ->
+                        DropdownMenuItem(
+                            text = { Text(pl.playlist.title) },
+                            onClick = {
+                                playlistPickerOpen = false
+                                onAddToPlaylist(pl.playlist.id)
+                            },
+                        )
+                    }
                 }
             }
-        }
-    }
+        },
+    )
 }

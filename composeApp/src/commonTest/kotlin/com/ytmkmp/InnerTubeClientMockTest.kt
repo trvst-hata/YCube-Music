@@ -695,15 +695,24 @@ class InnerTubeClientMockTest {
     @Test
     fun playbackTrackingExtractsUrlsGeneratesCpnSendsAuthenticatedPingsAndSkipsUnauthenticated() = runTest {
         // Arrange
-        val trackingRequests = mutableListOf<Triple<String, String?, String?>>() // url, cookie, auth
+        data class RecordedPing(
+            val url: String,
+            val cookie: String?,
+            val auth: String?,
+            val origin: String?,
+            val referer: String?,
+        )
+        val trackingRequests = mutableListOf<RecordedPing>()
         var pingStatusToReturn = HttpStatusCode.NoContent
         val engine = MockEngine { request ->
             val url = request.url.toString()
             if (url.contains("/api/stats/")) {
-                trackingRequests += Triple(
-                    url,
-                    request.headers[HttpHeaders.Cookie],
-                    request.headers[HttpHeaders.Authorization],
+                trackingRequests += RecordedPing(
+                    url = url,
+                    cookie = request.headers[HttpHeaders.Cookie],
+                    auth = request.headers[HttpHeaders.Authorization],
+                    origin = request.headers[HttpHeaders.Origin],
+                    referer = request.headers[HttpHeaders.Referrer],
                 )
                 return@MockEngine respond(content = "", status = pingStatusToReturn)
             }
@@ -758,20 +767,25 @@ class InnerTubeClientMockTest {
         assertFalse(errWatchOk)
         assertEquals(3, trackingRequests.size)
 
-        val (startUrl, startCookie, startAuth) = trackingRequests[0]
-        assertTrue(startUrl.startsWith("https://www.youtube.com/api/stats/playback?"))
-        assertTrue(startUrl.contains("cpn=$cpn"))
-        assertTrue(startUrl.contains("cmt=3"))
-        assertTrue(startCookie.orEmpty().contains("__Secure-3PAPISID="))
-        assertTrue(startAuth.orEmpty().startsWith("SAPISIDHASH "))
+        val startPing = trackingRequests[0]
+        assertTrue(startPing.url.startsWith("https://www.youtube.com/api/stats/playback?"))
+        assertTrue(startPing.url.contains("cpn=$cpn"))
+        assertTrue(startPing.url.contains("cmt=3"))
+        assertTrue(startPing.cookie.orEmpty().contains("__Secure-3PAPISID="))
+        assertTrue(startPing.auth.orEmpty().startsWith("SAPISIDHASH "))
+        assertEquals("https://www.youtube.com", startPing.origin)
+        assertEquals("https://www.youtube.com/", startPing.referer)
 
-        val (watchUrl, _, _) = trackingRequests[1]
-        assertTrue(watchUrl.startsWith("https://www.youtube.com/api/stats/watchtime?"))
-        assertTrue(watchUrl.contains("cpn=$cpn"))
-        assertTrue(watchUrl.contains("st=3"))
-        assertTrue(watchUrl.contains("et=33"))
-        assertTrue(watchUrl.contains("state=playing"))
-        assertTrue(watchUrl.contains("lact=30000"))
+        val watchPing = trackingRequests[1]
+        assertTrue(watchPing.url.startsWith("https://www.youtube.com/api/stats/watchtime?"))
+        assertTrue(watchPing.url.contains("cpn=$cpn"))
+        assertTrue(watchPing.url.contains("st=3"))
+        assertTrue(watchPing.url.contains("et=33"))
+        assertTrue(watchPing.url.contains("state=playing"))
+        assertTrue(watchPing.url.contains("lact=30000"))
+        assertEquals("https://www.youtube.com", watchPing.origin)
+        assertEquals("https://www.youtube.com/", watchPing.referer)
+        assertTrue(watchPing.auth.orEmpty().startsWith("SAPISIDHASH "))
     }
 
     @Test

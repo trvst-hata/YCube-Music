@@ -2,6 +2,7 @@ package com.ytmkmp.ui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -86,6 +87,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -169,8 +171,8 @@ fun NowPlayingScreen(
                 Brush.verticalGradient(
                     colors = listOf(
                         animatedBgTop,
-                        Color(0xFF09090B),
-                        Color(0xFF09090B),
+                        Color(0xFF0B0F14),
+                        Color(0xFF0B0F14),
                     ),
                 ),
             ),
@@ -188,24 +190,74 @@ fun NowPlayingScreen(
                     Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Thu gọn")
                 }
 
-                // Song / Video Mode Segmented Toggle
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                // Song / Video Pill Segmented Toggle (YouTube Music style)
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF1A212B),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 ) {
-                    FilterChip(
-                        selected = !state.videoMode,
-                        onClick = { if (state.videoMode) onToggleVideoMode() },
-                        leadingIcon = { Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("Song") },
-                    )
-                    FilterChip(
-                        selected = state.videoMode,
-                        onClick = { if (!state.videoMode) onToggleVideoMode() },
-                        enabled = !track.isDemoTrack,
-                        leadingIcon = { Icon(Icons.Default.Movie, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("Video") },
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(3.dp),
+                    ) {
+                        val audioActive = !state.videoMode
+                        Surface(
+                            shape = CircleShape,
+                            color = if (audioActive) MaterialTheme.colorScheme.primary else Color.Transparent,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { if (state.videoMode) onToggleVideoMode() },
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    tint = if (audioActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = "Bài hát",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (audioActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        val videoEnabled = !track.isDemoTrack
+                        val videoActive = state.videoMode && videoEnabled
+                        Surface(
+                            shape = CircleShape,
+                            color = if (videoActive) MaterialTheme.colorScheme.primary else Color.Transparent,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(enabled = videoEnabled) { if (!state.videoMode) onToggleVideoMode() },
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Movie,
+                                    contentDescription = null,
+                                    tint = if (videoActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = "Video",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (videoActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Row(
@@ -470,9 +522,9 @@ private fun PlayerControlsPanel(
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp)
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF09090B))
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF0B0F14))
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp)),
             ) {
                 PlatformVideoSurface(
                     engine = audioEngine,
@@ -499,14 +551,15 @@ private fun PlayerControlsPanel(
                 Text(
                     text = track.title,
                     style = MaterialTheme.typography.titleLarge,
-                    maxLines = 4,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = track.artistName,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

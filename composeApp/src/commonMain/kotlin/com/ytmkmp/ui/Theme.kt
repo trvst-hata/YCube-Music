@@ -6,19 +6,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 private val YtmDarkColors = darkColorScheme(
-    primary = Color(0xFF10B981),          // Emerald 500
-    onPrimary = Color(0xFF09090B),
-    primaryContainer = Color(0xFF064E3B),
-    onPrimaryContainer = Color(0xFFA7F3D0),
-    secondary = Color(0xFF34D399),
-    onSecondary = Color(0xFF09090B),
-    background = Color(0xFF09090B),       // Zinc 950
-    onBackground = Color(0xFFF4F4F5),
-    surface = Color(0xFF18181B),          // Zinc 900
-    onSurface = Color(0xFFF4F4F5),
-    surfaceVariant = Color(0xFF27272A),   // Zinc 800
-    onSurfaceVariant = Color(0xFFA1A1AA),
-    outline = Color(0xFF27272A),
+    primary = Color(0xFF2EE573),
+    onPrimary = Color(0xFF06120B),
+    primaryContainer = Color(0xFF0F3D24),
+    onPrimaryContainer = Color(0xFF9BF5BD),
+    secondary = Color(0xFF52EFA0),
+    onSecondary = Color(0xFF06120B),
+    background = Color(0xFF0B0F14),
+    onBackground = Color(0xFFF3F6FA),
+    surface = Color(0xFF12171E),
+    onSurface = Color(0xFFF3F6FA),
+    surfaceVariant = Color(0xFF1A212B),
+    onSurfaceVariant = Color(0xFF94A3B8),
+    outline = Color(0xFF232C38),
     error = Color(0xFFEF4444),
     onError = Color(0xFFFFFFFF),
 )

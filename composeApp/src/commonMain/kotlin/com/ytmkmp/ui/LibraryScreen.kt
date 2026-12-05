@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,7 +36,6 @@ import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -68,8 +68,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ytmkmp.api.InnerTubeClient
@@ -596,54 +596,54 @@ private fun TrackListPane(
                 modifier = Modifier.fillMaxWidth().wrapContentHeight(),
             ) {
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = activeStats?.playlist?.title ?: "Chưa chọn Playlist",
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (activeStats != null) {
-                            val activeResume = activeStats.resumeState
-                            val activeCycle = activeResume?.currentCycle ?: activeStats.playlist.currentCycle
-                            val completedCycles = activeResume?.completedCycles ?: activeStats.playlist.completedCycles
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeStats?.playlist?.title ?: "Chưa chọn Playlist",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (activeStats != null) {
+                                val activeResume = activeStats.resumeState
+                                val activeCycle = activeResume?.currentCycle ?: activeStats.playlist.currentCycle
+                                val completedCycles = activeResume?.completedCycles ?: activeStats.playlist.completedCycles
+                                val resumeTxt = if (activeResume != null && activeResume.positionMs > 5_000L) {
+                                    " · @${formatMmSs((activeResume.positionMs / 1000L).toInt())}"
+                                } else {
+                                    ""
+                                }
                                 Text(
-                                    text = "Cycle #$activeCycle (đã qua $completedCycles) · ${activeStats.playedTracks}/${activeStats.totalTracks} played",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    text = "C$activeCycle ($completedCycles) · ${activeStats.playedTracks}/${activeStats.totalTracks}$resumeTxt",
+                                    style = MaterialTheme.typography.labelSmall,
                                     fontFamily = FontFamily.Monospace,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                Icon(
-                                    Icons.Default.Lock,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.height(14.dp).width(14.dp),
-                                )
-                                Text(
-                                    text = if (activeStats.playlist.isEditable != 0L) "Read-Only" else "Đã lưu (Chỉ đọc)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.primary,
                                 )
                             }
-                            if (activeResume != null && activeResume.positionMs > 5_000L && !activeStats.resumeTrackTitle.isNullOrBlank()) {
-                                Text(
-                                    text = "Nghe dở: ${activeStats.resumeTrackTitle} @ ${formatMmSs((activeResume.positionMs / 1000L).toInt())}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
+                        }
+                        IconButton(onClick = onSyncLibrary, enabled = !busy, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                Icons.Default.CloudSync,
+                                contentDescription = "Đồng bộ thư viện",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        if (activeStats != null) {
+                            IconButton(onClick = onRequestDeletePlaylist, enabled = !busy, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    Icons.Default.DeleteForever,
+                                    contentDescription = "Xóa playlist khỏi YouTube Music",
+                                    tint = MaterialTheme.colorScheme.error,
                                 )
                             }
                         }
@@ -660,26 +660,39 @@ private fun TrackListPane(
                                 Button(
                                     onClick = { onResumePlaylist(activeStats) },
                                     enabled = !busy,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
                                     Icon(
                                         Icons.Default.PlayArrow,
                                         contentDescription = null,
-                                        modifier = Modifier.padding(end = 4.dp),
+                                        modifier = Modifier.padding(end = 4.dp).size(16.dp),
                                     )
-                                    Text(if (hasResume) "Nghe tiếp" else "Phát Playlist", maxLines = 1)
+                                    Text(if (hasResume) "Nghe tiếp" else "Phát", maxLines = 1)
                                 }
                             }
                             item("shuffle") {
                                 OutlinedButton(
                                     onClick = onSmartShuffle,
                                     enabled = !busy,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                 ) {
                                     Icon(
                                         Icons.Default.Shuffle,
                                         contentDescription = null,
-                                        modifier = Modifier.padding(end = 4.dp),
+                                        modifier = Modifier.padding(end = 4.dp).size(16.dp),
                                     )
                                     Text(if (busy) "Đang xử lý..." else "Trộn bài", maxLines = 1)
+                                }
+                            }
+                        }
+                        if (activeStats != null && tracks.isNotEmpty()) {
+                            item("cycle") {
+                                OutlinedButton(
+                                    onClick = { onAdvanceCycle(activeStats.playlist.id) },
+                                    enabled = !busy,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Qua cycle mới", maxLines = 1)
                                 }
                             }
                         }
@@ -687,11 +700,12 @@ private fun TrackListPane(
                             OutlinedButton(
                                 onClick = onOpenImport,
                                 enabled = !busy,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             ) {
                                 Icon(
                                     Icons.Default.Link,
                                     contentDescription = null,
-                                    modifier = Modifier.padding(end = 4.dp),
+                                    modifier = Modifier.padding(end = 4.dp).size(16.dp),
                                 )
                                 Text("Import", maxLines = 1)
                             }
@@ -700,28 +714,14 @@ private fun TrackListPane(
                             OutlinedButton(
                                 onClick = onOpenCreatePlaylist,
                                 enabled = !busy,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             ) {
                                 Icon(
                                     Icons.Default.Add,
                                     contentDescription = null,
-                                    modifier = Modifier.padding(end = 4.dp),
+                                    modifier = Modifier.padding(end = 4.dp).size(16.dp),
                                 )
                                 Text("Tạo mới", maxLines = 1)
-                            }
-                        }
-                        if (activeStats != null && tracks.isNotEmpty()) {
-                            item("cycle") {
-                                OutlinedButton(
-                                    onClick = { onAdvanceCycle(activeStats.playlist.id) },
-                                    enabled = !busy,
-                                ) {
-                                    Text("Qua cycle mới", maxLines = 1)
-                                }
-                            }
-                        }
-                        item("sync") {
-                            OutlinedButton(onClick = onSyncLibrary, enabled = !busy) {
-                                Text("Sync (Đọc)", maxLines = 1)
                             }
                         }
                         if (tracks.isNotEmpty()) {
@@ -731,26 +731,6 @@ private fun TrackListPane(
                                     onClick = { hidePlayedInCycle = !hidePlayedInCycle },
                                     label = { Text("Ẩn đã nghe", maxLines = 1) },
                                 )
-                            }
-                        }
-                        if (activeStats != null) {
-                            item("delete_playlist") {
-                                OutlinedButton(
-                                    onClick = onRequestDeletePlaylist,
-                                    enabled = !busy,
-                                ) {
-                                    Icon(
-                                        Icons.Default.DeleteForever,
-                                        contentDescription = "Xóa playlist khỏi YouTube Music",
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.padding(end = 4.dp).width(16.dp).height(16.dp),
-                                    )
-                                    Text(
-                                        text = "Xóa",
-                                        maxLines = 1,
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                }
                             }
                         }
                     }
@@ -856,189 +836,143 @@ private fun TrackListPane(
                             else -> 0f
                         }
                         val hasResumeProgress = progress != null && progress.positionMs > 5_000L
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .wrapContentHeight()
-                                .background(
-                                    if (isSelected) {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                                    } else {
-                                        MaterialTheme.colorScheme.background
-                                    },
-                                )
-                                .clickable { onPlayTrack(track) }
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                        ) {
-                            Checkbox(
-                                checked = isSelected,
-                                onCheckedChange = { onToggleSelectTrack(track.id) },
-                            )
-                            Text(
-                                text = entry.originalIndex.toString().padStart(2, '0'),
-                                fontFamily = FontFamily.Monospace,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.width(30.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    textDecoration = if (isPlayed) TextDecoration.LineThrough else TextDecoration.None,
-                                    color = if (isPlayed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
-                                    maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = "${track.artistName} · ${track.duration} · ${track.playCount} lượt",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (isResumeTarget && !activeStats?.playlist?.lastTimestamp.isNullOrBlank()) {
-                                        Text(
-                                            text = "PAUSED ${activeStats?.playlist?.lastTimestamp}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                    } else if (hasResumeProgress) {
-                                        Text(
-                                            text = "Đã nghe ${formatMmSs((progress!!.positionMs / 1000L).toInt())}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
-                                    if (isPlayed) {
-                                        WatchedStatusBadge(label = "Đã nghe (>30s)")
-                                    }
-                                    if (watchedOnYt) {
-                                        YouTubeWatchedBadge(percentWatched = progress!!.youtubePercentWatched.toInt())
-                                    }
-                                }
-                                if ((hasResumeProgress || watchedOnYt) && progressRatio > 0f) {
-                                    Spacer(modifier = Modifier.height(3.dp))
-                                    LinearProgressIndicator(
-                                        progress = { progressRatio },
-                                        modifier = Modifier.fillMaxWidth().height(2.dp),
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = { onPlayTrack(track) },
-                                modifier = Modifier.width(34.dp),
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = "Phát")
-                            }
-                            Box {
-                                IconButton(
-                                    onClick = { openTrackMenuId = track.id },
-                                    enabled = !busy,
-                                    modifier = Modifier.width(34.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Default.MoreVert,
-                                        contentDescription = "Thao tác bài hát",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = openTrackMenuId == track.id,
-                                    onDismissRequest = { openTrackMenuId = null },
-                                ) {
-                                    DropdownMenuItem(
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Default.Check,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                            )
-                                        },
-                                        text = { Text("Đánh dấu là đã nghe") },
-                                        enabled = !isPlayed && !busy,
-                                        onClick = {
-                                            openTrackMenuId = null
-                                            onMarkPlayed(track, true)
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Default.Clear,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        },
-                                        text = { Text("Đánh dấu là chưa nghe") },
-                                        enabled = isPlayed && !busy,
-                                        onClick = {
-                                            openTrackMenuId = null
-                                            onMarkPlayed(track, false)
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Default.DoneAll,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                            )
-                                        },
-                                        text = {
-                                            Column {
-                                                Text("Bắt đầu từ đây")
-                                                Text(
-                                                    text = if (entry.originalIndex > 1) {
-                                                        "Đã nghe ${entry.originalIndex - 1} mục trước · Nghe tiếp từ #${entry.originalIndex}"
-                                                    } else {
-                                                        "Đặt toàn bộ playlist về chưa nghe từ #1"
-                                                    },
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                        },
-                                        enabled = !busy,
-                                        onClick = {
-                                            openTrackMenuId = null
-                                            onMarkAllPreviousWatched(track.playlistId, track)
-                                        },
-                                    )
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
-                                    DropdownMenuItem(
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Default.DeleteOutline,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error,
-                                            )
-                                        },
-                                        text = {
-                                            Text(
-                                                "Xóa khỏi YouTube Music",
-                                                color = MaterialTheme.colorScheme.error,
-                                            )
-                                        },
-                                        enabled = !busy,
-                                        onClick = {
-                                            openTrackMenuId = null
-                                            onRequestDeleteTrack(track)
-                                        },
-                                    )
-                                }
-                            }
+                        val badgeText = when {
+                            watchedOnYt && progress!!.youtubePercentWatched > 0L -> "YT ${progress.youtubePercentWatched}%"
+                            watchedOnYt -> "YT"
+                            isResumeTarget && !activeStats?.playlist?.lastTimestamp.isNullOrBlank() ->
+                                "PAUSED ${activeStats?.playlist?.lastTimestamp}"
+                            hasResumeProgress -> "Đã nghe ${formatMmSs((progress!!.positionMs / 1000L).toInt())}"
+                            isPlayed -> "Đã nghe"
+                            else -> null
                         }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                        val thumbUrl = "https://i.ytimg.com/vi/${track.videoId}/mqdefault.jpg"
+                        val subtitle = "${track.artistName} • ${track.duration} • ${track.playCount} lượt"
+
+                        MediaTrackRow(
+                            title = track.title,
+                            subtitle = subtitle,
+                            thumbnailUrl = thumbUrl,
+                            progressRatio = progressRatio,
+                            isWatched = isPlayed,
+                            isSelected = isSelected,
+                            badgeText = badgeText,
+                            badgeIsPrimary = watchedOnYt || isResumeTarget || hasResumeProgress,
+                            onClick = { onPlayTrack(track) },
+                            leadingContent = {
+                                Checkbox(
+                                    checked = isSelected,
+                                    onCheckedChange = { onToggleSelectTrack(track.id) },
+                                )
+                                Text(
+                                    text = "#${entry.originalIndex.toString().padStart(2, '0')}",
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.width(28.dp),
+                                )
+                            },
+                            trailingContent = {
+                                Box {
+                                    IconButton(
+                                        onClick = { openTrackMenuId = track.id },
+                                        enabled = !busy,
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.MoreVert,
+                                            contentDescription = "Thao tác bài hát",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = openTrackMenuId == track.id,
+                                        onDismissRequest = { openTrackMenuId = null },
+                                    ) {
+                                        DropdownMenuItem(
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                )
+                                            },
+                                            text = { Text("Đánh dấu là đã nghe") },
+                                            enabled = !isPlayed && !busy,
+                                            onClick = {
+                                                openTrackMenuId = null
+                                                onMarkPlayed(track, true)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Default.Clear,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            },
+                                            text = { Text("Đánh dấu là chưa nghe") },
+                                            enabled = isPlayed && !busy,
+                                            onClick = {
+                                                openTrackMenuId = null
+                                                onMarkPlayed(track, false)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Default.DoneAll,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                )
+                                            },
+                                            text = {
+                                                Column {
+                                                    Text("Bắt đầu từ đây")
+                                                    Text(
+                                                        text = if (entry.originalIndex > 1) {
+                                                            "Đã nghe ${entry.originalIndex - 1} mục trước · Nghe tiếp từ #${entry.originalIndex}"
+                                                        } else {
+                                                            "Đặt toàn bộ playlist về chưa nghe từ #1"
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            },
+                                            enabled = !busy,
+                                            onClick = {
+                                                openTrackMenuId = null
+                                                onMarkAllPreviousWatched(track.playlistId, track)
+                                            },
+                                        )
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                                        DropdownMenuItem(
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Default.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                )
+                                            },
+                                            text = {
+                                                Text(
+                                                    "Xóa khỏi YouTube Music",
+                                                    color = MaterialTheme.colorScheme.error,
+                                                )
+                                            },
+                                            enabled = !busy,
+                                            onClick = {
+                                                openTrackMenuId = null
+                                                onRequestDeleteTrack(track)
+                                            },
+                                        )
+                                    }
+                                }
+                            },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                     }
                 }
             }

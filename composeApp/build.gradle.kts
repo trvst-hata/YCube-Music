@@ -90,6 +90,15 @@ kotlin {
             implementation("org.openjfx:javafx-web:$javafxVersion:$javafxPlatform")
             implementation("org.openjfx:javafx-swing:$javafxVersion:$javafxPlatform")
         }
+
+        @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
+        named("desktopTest").dependencies {
+            implementation(compose.uiTest)
+        }
+
+        named("androidUnitTest").dependencies {
+            implementation(libs.junit)
+        }
     }
 }
 
@@ -101,8 +110,8 @@ android {
         applicationId = "com.ytmkmp.player"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 22
-        versionName = "1.0.16"
+        versionCode = 23
+        versionName = "1.0.17"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
@@ -197,7 +206,7 @@ compose.desktop {
                 TargetFormat.Deb,
             )
             packageName = "YCubeMusic"
-            packageVersion = "1.0.16"
+            packageVersion = "1.0.17"
             description = "YCube Music — Standalone YouTube Music Smart Playlist & Player"
             vendor = "YCube"
 
@@ -221,4 +230,5 @@ compose.desktop {
 
 tasks.withType<Test>().configureEach {
     systemProperty("ytmkmp.test.disableAudioBackend", "true")
+    systemProperty("skiko.renderApi", "SOFTWARE")
 }

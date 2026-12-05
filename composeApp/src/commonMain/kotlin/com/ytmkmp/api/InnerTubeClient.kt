@@ -931,6 +931,7 @@ class InnerTubeClient(
                 header("X-Goog-AuthUser", session.authUser)
                 header(HttpHeaders.Origin, origin)
                 header("X-Origin", origin)
+                header(HttpHeaders.Referrer, "$origin/")
                 header(HttpHeaders.UserAgent, userAgent.ifBlank { DEFAULT_USER_AGENT })
             }
             response.status.value in 200..399

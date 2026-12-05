@@ -344,7 +344,8 @@ fun YtmKmpApp(
                             )
 
                             if (!isWide) {
-                                NavigationBar {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                                     AppTab.entries.forEach { tab ->
                                         val icon = when (tab) {
                                             AppTab.HOME -> Icons.Default.Home

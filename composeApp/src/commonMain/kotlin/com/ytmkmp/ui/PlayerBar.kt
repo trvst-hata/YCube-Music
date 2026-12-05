@@ -11,9 +11,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
@@ -31,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ytmkmp.player.PlaybackProgressState
@@ -67,12 +67,17 @@ fun MiniPlayerBar(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .padding(horizontal = 16.dp),
                 ) {
                     Text(
-                        text = "Chọn một bài hát để phát nhạc trực tiếp",
+                        text = "Chọn bài hát để phát",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     SleepTimerCompactBadge(
@@ -85,50 +90,41 @@ fun MiniPlayerBar(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .wrapContentHeight()
+                        .height(60.dp)
                         .clickable { onExpand() }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp),
                 ) {
                     RemoteThumbnail(
                         url = track.resolvedThumbnailUrl,
                         contentDescription = track.title,
-                        size = 42.dp,
+                        size = 44.dp,
+                        shape = RoundedCornerShape(8.dp),
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = track.title,
                             style = MaterialTheme.typography.titleSmall,
-                            maxLines = 2,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = track.artistName,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            MiniPlayerTimeLabel(progressFlow = progressFlow, fallbackDurationSec = track.durationSeconds)
-                        }
+                        MiniPlayerSubtitle(
+                            artistName = track.artistName,
+                            progressFlow = progressFlow,
+                            fallbackDurationSec = track.durationSeconds,
+                        )
                     }
 
                     Spacer(modifier = Modifier.width(4.dp))
-                    SleepTimerCompactBadge(
-                        sleepTimerFlow = sleepTimerFlow,
-                        onClick = onOpenSleepTimer,
-                    )
-
-                    Box(contentAlignment = Alignment.Center) {
-                        if (state.isBuffering) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        if (state.isBuffering || state.isLoadingStream) {
                             CircularProgressIndicator(
                                 strokeWidth = 2.dp,
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier.size(22.dp),
                             )
                         } else {
                             IconButton(onClick = onTogglePlayPause) {
@@ -140,11 +136,11 @@ fun MiniPlayerBar(
                             }
                         }
                     }
-                    IconButton(onClick = onNext) {
+                    IconButton(
+                        onClick = onNext,
+                        modifier = Modifier.size(40.dp),
+                    ) {
                         Icon(Icons.Default.SkipNext, contentDescription = "Bài tiếp")
-                    }
-                    IconButton(onClick = onExpand) {
-                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Mở trình phát")
                     }
                 }
             }
@@ -162,23 +158,39 @@ private fun MiniPlayerProgressBar(
     val ratio = (progress.positionSeconds.toFloat() / maxSec.toFloat()).coerceIn(0f, 1f)
     LinearProgressIndicator(
         progress = { ratio },
+        trackColor = MaterialTheme.colorScheme.outline,
         modifier = Modifier.fillMaxWidth().height(2.dp),
     )
 }
 
 @Composable
-private fun MiniPlayerTimeLabel(
+private fun MiniPlayerSubtitle(
+    artistName: String,
     progressFlow: StateFlow<PlaybackProgressState>,
     fallbackDurationSec: Int,
 ) {
     val progress by progressFlow.collectAsState()
     val maxSec = progress.durationSeconds.takeIf { it > 0 } ?: fallbackDurationSec.coerceAtLeast(1)
-    Text(
-        text = "${formatMmSs(progress.positionSeconds)}/${formatMmSs(maxSec)}",
-        style = MaterialTheme.typography.labelSmall,
-        fontFamily = FontFamily.Monospace,
-        color = MaterialTheme.colorScheme.primary,
-    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = artistName,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Text(
+            text = "• ${formatMmSs(progress.positionSeconds)}/${formatMmSs(maxSec)}",
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = FontFamily.Monospace,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+        )
+    }
 }
 
 fun formatMmSs(totalSeconds: Int): String {

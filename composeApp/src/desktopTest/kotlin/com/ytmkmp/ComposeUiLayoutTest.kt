@@ -1,0 +1,495 @@
+package com.ytmkmp
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.unit.dp
+import com.ytmkmp.api.PlaylistPrivacy
+import com.ytmkmp.api.RemoteTrack
+import com.ytmkmp.api.SearchResponse
+import com.ytmkmp.api.VideoChapter
+import com.ytmkmp.data.PlaylistStats
+import com.ytmkmp.db.PlaybackHistory
+import com.ytmkmp.db.PlaybackProgress
+import com.ytmkmp.db.PlaylistEntity
+import com.ytmkmp.db.PlaylistResumeState
+import com.ytmkmp.db.TrackEntity
+import com.ytmkmp.player.PlaybackProgressState
+import com.ytmkmp.player.PlatformAudioEngine
+import com.ytmkmp.player.PlayerUiState
+import com.ytmkmp.player.QueueTrack
+import com.ytmkmp.player.RepeatMode
+import com.ytmkmp.player.SleepTimerState
+import com.ytmkmp.ui.HistoryScreen
+import com.ytmkmp.ui.HomeScreen
+import com.ytmkmp.ui.LibraryScreen
+import com.ytmkmp.ui.MiniPlayerBar
+import com.ytmkmp.ui.NowPlayingScreen
+import com.ytmkmp.ui.SearchScreen
+import com.ytmkmp.ui.YtmAppTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalTestApi::class)
+class ComposeUiLayoutTest {
+
+    private fun sampleStats(id: String = "PL_UI_1"): PlaylistStats = PlaylistStats(
+        playlist = PlaylistEntity(
+            id = id,
+            title = "Daily Mix Podcast",
+            currentCycle = 1L,
+            completedCycles = 0L,
+            cycleStartedAt = 1_000L,
+            lastTrackId = "vid_2",
+            lastTimestamp = "01:25",
+            lastSyncedAt = 1_000L,
+            isEditable = 0L,
+        ),
+        totalTracks = 3,
+        playedTracks = 1,
+        resumeState = PlaylistResumeState(
+            playlistId = id,
+            videoId = "vid_2",
+            trackIndex = 1L,
+            positionMs = 85_000L,
+            durationMs = 300_000L,
+            currentCycle = 1L,
+            completedCycles = 0L,
+            cycleStartedAt = 1_000L,
+            updatedAt = 5_000L,
+        ),
+        resumeTrackTitle = "Episode 2 - Unwatched Focus",
+    )
+
+    private fun sampleTracks(pid: String = "PL_UI_1"): List<TrackEntity> = listOf(
+        TrackEntity(
+            id = 1L,
+            playlistId = pid,
+            videoId = "vid_1",
+            setVideoId = "s1",
+            title = "Episode 1 - Already Listened",
+            artistName = "Host Alpha",
+            duration = "10:00",
+            durationSeconds = 600L,
+            position = 0L,
+            isPlayedInCycle = 1L,
+            playCount = 1L,
+            lastPlayedAt = 2_000L,
+        ),
+        TrackEntity(
+            id = 2L,
+            playlistId = pid,
+            videoId = "vid_2",
+            setVideoId = "s2",
+            title = "Episode 2 - Unwatched Focus",
+            artistName = "Host Beta",
+            duration = "05:00",
+            durationSeconds = 300L,
+            position = 1L,
+            isPlayedInCycle = 0L,
+            playCount = 0L,
+            lastPlayedAt = 0L,
+        ),
+        TrackEntity(
+            id = 3L,
+            playlistId = pid,
+            videoId = "vid_3",
+            setVideoId = "s3",
+            title = "Episode 3 - Deep Dive Architecture",
+            artistName = "Host Gamma",
+            duration = "08:30",
+            durationSeconds = 510L,
+            position = 2L,
+            isPlayedInCycle = 0L,
+            playCount = 0L,
+            lastPlayedAt = 0L,
+        ),
+    )
+
+    private fun sampleProgressMap(): Map<String, PlaybackProgress> = mapOf(
+        "vid_1" to PlaybackProgress(
+            videoId = "vid_1",
+            positionMs = 120_000L,
+            durationMs = 600_000L,
+            updatedAt = 2_000L,
+            isWatchedOnYouTube = 1L,
+            youtubePercentWatched = 100L,
+        ),
+        "vid_2" to PlaybackProgress(
+            videoId = "vid_2",
+            positionMs = 15_000L,
+            durationMs = 300_000L,
+            updatedAt = 5_000L,
+            isWatchedOnYouTube = 0L,
+            youtubePercentWatched = 0L,
+        ),
+    )
+
+    @Test
+    fun homeScreenRendersCleanlyOnPortraitAndLandscapeWithoutHorizontalOverflow() = runComposeUiTest {
+        // Arrange
+        val stats = listOf(sampleStats())
+        val recs = listOf(
+            RemoteTrack("rec_1", "sr1", "Ambient Synthwave Session", "Synth Channel", "42:10", 2530),
+        )
+        val history = listOf(
+            PlaybackHistory(
+                videoId = "h_1",
+                title = "Late Night Jazz Mix",
+                artist = "Jazz Club",
+                thumbnailUrl = null,
+                durationMs = 600_000L,
+                positionMs = 45_000L,
+                maxPositionMs = 45_000L,
+                playCount = 1L,
+                lastPlayedAt = 10_000L,
+                isWatchedOnYouTube = 0L,
+                youtubePercentWatched = 0L,
+            ),
+        )
+        var viewportWidthDp by mutableStateOf(360)
+
+        setContent {
+            YtmAppTheme {
+                Box(
+                    modifier = Modifier
+                        .width(viewportWidthDp.dp)
+                        .height(800.dp)
+                        .testTag("viewport"),
+                ) {
+                    HomeScreen(
+                        authenticated = true,
+                        loadingHome = false,
+                        playlists = stats,
+                        recommendations = recs,
+                        recentHistory = history,
+                        onResumePlaylist = {},
+                        onPlayRemoteTrack = {},
+                        onEnqueueRemoteTrack = {},
+                        onPlayHistoryItem = {},
+                        onRefreshRecommendations = {},
+                        onOpenCreatePlaylist = {},
+                        onOpenAuth = {},
+                    )
+                }
+            }
+        }
+
+        // Act & Assert: Portrait 360x800dp
+        onNodeWithText("Trang chủ").assertIsDisplayed()
+        onNodeWithText("Nghe tiếp").assertIsDisplayed()
+        onNodeWithText("Ambient Synthwave Session").assertIsDisplayed()
+        val portraitBounds = onNodeWithTag("viewport").getUnclippedBoundsInRoot()
+        assertTrue(portraitBounds.right - portraitBounds.left <= 360.dp)
+
+        // Act & Assert: Landscape 1280x800dp
+        viewportWidthDp = 1280
+        waitForIdle()
+        onNodeWithText("Late Night Jazz Mix").assertIsDisplayed()
+        val landscapeBounds = onNodeWithTag("viewport").getUnclippedBoundsInRoot()
+        assertTrue(landscapeBounds.right - landscapeBounds.left <= 1280.dp)
+    }
+
+    @Test
+    fun searchScreenRendersCleanlyAndFilterChipsOperateWithoutOverflow() = runComposeUiTest {
+        // Arrange
+        val response = SearchResponse(
+            tracks = listOf(
+                RemoteTrack("vid_1", "s1", "Episode 1 - Already Listened", "Host Alpha", "10:00", 600),
+                RemoteTrack("vid_4", "s4", "Fresh Unwatched Tech Talk", "Tech Channel", "12:00", 720),
+            ),
+        )
+        val progress = sampleProgressMap()
+
+        setContent {
+            YtmAppTheme {
+                Box(modifier = Modifier.width(360.dp).height(800.dp).testTag("search_viewport")) {
+                    SearchScreen(
+                        response = response,
+                        browseDetailTitle = null,
+                        browseDetailTracks = emptyList(),
+                        playlists = listOf(sampleStats()),
+                        trackProgressMap = progress,
+                        selectedTracks = emptyMap(),
+                        recentQueries = emptyList(),
+                        suggestions = emptyList(),
+                        searching = false,
+                        loadingMore = false,
+                        authenticated = true,
+                        onQueryChange = {},
+                        onSearch = { _, _ -> },
+                        onLoadMore = {},
+                        onDeleteRecentQuery = {},
+                        onOpenBrowseItem = {},
+                        onCloseBrowseDetail = {},
+                        onToggleSelectTrack = {},
+                        onRemoveSelectedTrack = {},
+                        onClearSelectedTracks = {},
+                        onOpenCreatePlaylistWithSelected = {},
+                        onAddToPlaylist = { _, _ -> },
+                        onEnqueueTrack = {},
+                        onPlayRemoteTrack = {},
+                        onClonePlaylist = { _, _ -> },
+                    )
+                }
+            }
+        }
+
+        // Assert initial render
+        onNodeWithText("Episode 1 - Already Listened").assertIsDisplayed()
+        onNodeWithText("Fresh Unwatched Tech Talk").assertIsDisplayed()
+
+        // Act: Scroll horizontal LazyRow to "Ẩn đã xem >30s" chip and click -> Episode 1 hides while Fresh Unwatched remains
+        onNodeWithTag("search_filter_row").performScrollToNode(hasText("Ẩn đã xem >30s"))
+        onNodeWithText("Ẩn đã xem >30s").performClick()
+        waitForIdle()
+        onNodeWithText("Episode 1 - Already Listened").assertDoesNotExist()
+        onNodeWithText("Fresh Unwatched Tech Talk").assertIsDisplayed()
+        val bounds = onNodeWithTag("search_viewport").getUnclippedBoundsInRoot()
+        assertTrue(bounds.right - bounds.left <= 360.dp)
+    }
+
+    @Test
+    fun libraryScreenRendersSingleRowToolbarWatchedAtBottomAndThreeDotMenuActions() = runComposeUiTest {
+        // Arrange
+        val tracks = sampleTracks()
+        var markedPair: Pair<Long, Boolean>? = null
+        var startFromHereTrackId: Long? = null
+
+        setContent {
+            YtmAppTheme {
+                Box(modifier = Modifier.width(360.dp).height(800.dp).testTag("lib_viewport")) {
+                    LibraryScreen(
+                        isWideScreen = false,
+                        authenticated = true,
+                        playlists = listOf(sampleStats()),
+                        activePlaylistId = "PL_UI_1",
+                        tracks = tracks,
+                        trackProgressMap = sampleProgressMap(),
+                        selectedTrackIds = emptySet(),
+                        busy = false,
+                        onSelectPlaylist = {},
+                        onToggleSelectTrack = {},
+                        onToggleSelectAll = {},
+                        onClearSelection = {},
+                        onSyncLibrary = {},
+                        onSmartShuffle = {},
+                        onResumePlaylist = {},
+                        onAdvanceCycle = {},
+                        onPlayTrack = {},
+                        onMarkPlayed = { track, played -> markedPair = track.id to played },
+                        onMarkAllPreviousWatched = { _, target -> startFromHereTrackId = target.id },
+                        onPushToPlaylist = {},
+                        onOpenCreatePlaylist = {},
+                        onSearchPlaylists = { emptyList() },
+                        onImportPlaylistUrl = { _, _, _, _: PlaylistPrivacy -> },
+                        onDeleteTracksExplicit = { _, _ -> },
+                        onDeletePlaylistExplicit = {},
+                    )
+                }
+            }
+        }
+
+        // Assert: Unwatched track #02 appears visually ABOVE watched track #01 (which moved to bottom)
+        val ep2Bounds = onNodeWithText("Episode 2 - Unwatched Focus").getUnclippedBoundsInRoot()
+        val ep1Bounds = onNodeWithText("Episode 1 - Already Listened").getUnclippedBoundsInRoot()
+        assertTrue(ep2Bounds.top < ep1Bounds.top, "Unwatched Episode 2 must sit above watched Episode 1")
+
+        // Act 1: Open 3-dot menu on first displayed track (Episode 2) and click "Đánh dấu là đã nghe"
+        onAllNodesWithContentDescription("Thao tác bài hát")[0].performClick()
+        waitForIdle()
+        onNodeWithText("Đánh dấu là đã nghe").assertIsDisplayed()
+        onNodeWithText("Đánh dấu là chưa nghe").assertIsDisplayed()
+        onNodeWithText("Bắt đầu từ đây").assertIsDisplayed()
+        onNodeWithText("Đánh dấu là đã nghe").performClick()
+        waitForIdle()
+        assertEquals(2L to true, markedPair)
+
+        // Act 2: Re-open 3-dot menu on Episode 3 (index 1 in sorted list) and click "Bắt đầu từ đây"
+        onAllNodesWithContentDescription("Thao tác bài hát")[1].performClick()
+        waitForIdle()
+        onNodeWithText("Bắt đầu từ đây").performClick()
+        waitForIdle()
+        assertEquals(3L, startFromHereTrackId)
+
+        val viewportBounds = onNodeWithTag("lib_viewport").getUnclippedBoundsInRoot()
+        assertTrue(viewportBounds.right - viewportBounds.left <= 360.dp)
+    }
+
+    @Test
+    fun historyScreenRendersSingleRowChipsAndFiltersCorrectlyWithoutOverflow() = runComposeUiTest {
+        // Arrange
+        val history = listOf(
+            PlaybackHistory(
+                videoId = "h_local",
+                title = "Unwatched Intro Clip",
+                artist = "Creator A",
+                thumbnailUrl = null,
+                durationMs = 300_000L,
+                positionMs = 12_000L,
+                maxPositionMs = 12_000L,
+                playCount = 1L,
+                lastPlayedAt = 10_000L,
+                isWatchedOnYouTube = 0L,
+                youtubePercentWatched = 0L,
+            ),
+            PlaybackHistory(
+                videoId = "h_yt",
+                title = "Watched On YouTube Talk",
+                artist = "Creator B",
+                thumbnailUrl = null,
+                durationMs = 300_000L,
+                positionMs = 90_000L,
+                maxPositionMs = 90_000L,
+                playCount = 1L,
+                lastPlayedAt = 11_000L,
+                isWatchedOnYouTube = 1L,
+                youtubePercentWatched = 85L,
+            ),
+        )
+
+        setContent {
+            YtmAppTheme {
+                Box(modifier = Modifier.width(1280.dp).height(800.dp).testTag("hist_viewport")) {
+                    HistoryScreen(
+                        historyItems = history,
+                        authenticated = true,
+                        syncingYouTubeHistory = false,
+                        onSyncYouTubeHistory = {},
+                        onPlayHistoryItem = { _, _ -> },
+                        onDeleteHistoryItem = {},
+                        onClearAllHistory = {},
+                    )
+                }
+            }
+        }
+
+        // Assert initial
+        onNodeWithText("Unwatched Intro Clip").assertIsDisplayed()
+        onNodeWithText("Watched On YouTube Talk").assertIsDisplayed()
+
+        // Act: Switch to YouTube tab -> only h_yt remains
+        onNodeWithText("YouTube (1)").performClick()
+        waitForIdle()
+        onNodeWithText("Unwatched Intro Clip").assertDoesNotExist()
+        onNodeWithText("Watched On YouTube Talk").assertIsDisplayed()
+        val bounds = onNodeWithTag("hist_viewport").getUnclippedBoundsInRoot()
+        assertTrue(bounds.right - bounds.left <= 1280.dp)
+    }
+
+    @Test
+    fun nowPlayingAndMiniPlayerRenderPillToggleChaptersAndQueueCleanly() = runComposeUiTest {
+        // Arrange
+        val queue = listOf(
+            QueueTrack(
+                queueKey = "PL_UI_1_2_vid_2_0",
+                localTrackId = 2L,
+                playlistId = "PL_UI_1",
+                videoId = "vid_2_longid",
+                setVideoId = "s2",
+                title = "Deep Focus Architecture Podcast",
+                artistName = "YCube Channel",
+                duration = "10:00",
+                durationSeconds = 600,
+                thumbnailUrl = null,
+            ),
+        )
+        val chapters = listOf(
+            VideoChapter("Introduction", 0L),
+            VideoChapter("Parallel Racing Design", 125_000L),
+        )
+        val playerState = PlayerUiState(
+            queue = queue,
+            currentIndex = 0,
+            isPlaying = true,
+            streamResolved = true,
+            videoMode = false,
+            repeatMode = RepeatMode.OFF,
+            chapters = chapters,
+        )
+        val progressFlow = MutableStateFlow(
+            PlaybackProgressState(positionMs = 45_000L, positionSeconds = 45, durationMs = 600_000L, durationSeconds = 600),
+        )
+        val sleepFlow = MutableStateFlow(SleepTimerState())
+        val engine = PlatformAudioEngine()
+        var videoToggled = false
+        var seekMsTarget = -1L
+
+        setContent {
+            YtmAppTheme {
+                Column(modifier = Modifier.width(360.dp).height(860.dp)) {
+                    MiniPlayerBar(
+                        state = playerState,
+                        progressFlow = progressFlow,
+                        sleepTimerFlow = sleepFlow,
+                        onExpand = {},
+                        onTogglePlayPause = {},
+                        onNext = {},
+                        onOpenSleepTimer = {},
+                    )
+                    NowPlayingScreen(
+                        isWideScreen = false,
+                        audioEngine = engine,
+                        state = playerState,
+                        progressFlow = progressFlow,
+                        sleepTimerFlow = sleepFlow,
+                        onCollapse = {},
+                        onTogglePlayPause = {},
+                        onPrevious = {},
+                        onNext = {},
+                        onSeekSeconds = {},
+                        onSeekMs = { seekMsTarget = it },
+                        onSeekByMs = {},
+                        onVolumeChange = {},
+                        onPreGainChange = {},
+                        onPlaybackSpeedChange = {},
+                        onAdvanceCycle = {},
+                        onToggleSmartShuffle = {},
+                        onCycleRepeat = {},
+                        onToggleVideoMode = { videoToggled = true },
+                        onToggleLike = {},
+                        onSaveResumePoint = { _, _ -> },
+                        onOpenSleepTimer = {},
+                        onExtendSleepTimerFiveMin = {},
+                        onCancelSleepTimer = {},
+                        onSelectQueueIndex = {},
+                        onMoveQueueItem = { _, _ -> },
+                        onRemoveQueueItem = {},
+                        onLoadLyrics = {},
+                    )
+                }
+            }
+        }
+
+        // Assert pill toggle & click "Video"
+        onNodeWithText("Bài hát").assertIsDisplayed()
+        onNodeWithText("Video").performClick()
+        waitForIdle()
+        assertTrue(videoToggled)
+
+        // Act: Switch to Chapters tab and tap "Parallel Racing Design" -> seeks to 125_000L
+        onNodeWithText("Chapters (2)").performClick()
+        waitForIdle()
+        onNodeWithText("Parallel Racing Design").performClick()
+        waitForIdle()
+        assertEquals(125_000L, seekMsTarget)
+    }
+}
