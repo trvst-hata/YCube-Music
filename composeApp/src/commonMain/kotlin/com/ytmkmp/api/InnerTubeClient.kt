@@ -937,24 +937,19 @@ class InnerTubeClient(
         }.getOrDefault(false)
     }
 
-    /**
-     * Fetches the authenticated user's full watch history via `youtubei/v1/browse`,
-     * recursively traversing continuation tokens across both WEB (`FEhistory`)
-     * and WEB_REMIX (`FEmusic_history`).
-     */
-    suspend fun fetchYouTubeWatchHistory(
+    private suspend fun postHistoryBrowsePage(
         session: AuthSession,
-        maxPages: Int = 100,
-    ): List<YouTubeHistoryItem> = fetchYouTubeWatchHistoryWithFetcher(
-        session = session,
-        maxPages = maxPages,
-    ) { browseId, baseApi, continuation, context ->
+        browseId: String,
+        baseApi: String,
+        continuation: ContinuationRef?,
+        context: JsonObject,
+    ): JsonObject {
         val body = if (continuation == null) {
             buildJsonObject { put("browseId", browseId) }
         } else {
             buildJsonObject {}
         }
-        postEndpointOptionalAuth(
+        return postEndpointOptionalAuth(
             session = session,
             endpoint = "browse",
             body = body,
@@ -966,9 +961,40 @@ class InnerTubeClient(
         )
     }
 
+    /**
+     * Fetches the authenticated user's full watch history via `youtubei/v1/browse`,
+     * recursively traversing continuation tokens across both WEB (`FEhistory`)
+     * and WEB_REMIX (`FEmusic_history`).
+     */
+    suspend fun fetchYouTubeWatchHistory(
+        session: AuthSession,
+        maxPages: Int = 100,
+    ): List<YouTubeHistoryItem> = fetchYouTubeWatchHistoryWithFetcher(
+        session = session,
+        maxPages = maxPages,
+        includeWebHistory = true,
+    ) { browseId, baseApi, continuation, context ->
+        postHistoryBrowsePage(session, browseId, baseApi, continuation, context)
+    }
+
+    /**
+     * Fetches the user's YouTube Music listening history (`FEmusic_history`).
+     */
+    suspend fun fetchYouTubeMusicHistory(
+        session: AuthSession,
+        maxPages: Int = 5,
+    ): List<YouTubeHistoryItem> = fetchYouTubeWatchHistoryWithFetcher(
+        session = session,
+        maxPages = maxPages,
+        includeWebHistory = false,
+    ) { browseId, baseApi, continuation, context ->
+        postHistoryBrowsePage(session, browseId, baseApi, continuation, context)
+    }
+
     internal suspend fun fetchYouTubeWatchHistoryWithFetcher(
         session: AuthSession,
         maxPages: Int = 100,
+        includeWebHistory: Boolean = true,
         pageFetcher: suspend (
             browseId: String,
             baseApi: String,
@@ -1033,15 +1059,17 @@ class InnerTubeClient(
         }
 
         var primaryError: Throwable? = null
-        val wwwCount = runCatching {
-            collectFromEndpoint("FEhistory", WWW_BASE_API) { InnerTubeJson.buildWebContext() }
-        }.onFailure { primaryError = it }.getOrDefault(0)
+        if (includeWebHistory) {
+            val wwwCount = runCatching {
+                collectFromEndpoint("FEhistory", WWW_BASE_API) { InnerTubeJson.buildWebContext() }
+            }.onFailure { primaryError = it }.getOrDefault(0)
 
-        if (wwwCount == 0) {
-            runCatching {
-                collectFromEndpoint("FEhistory", BASE_API) { InnerTubeJson.buildContext() }
-            }.onFailure { err ->
-                if (primaryError == null) primaryError = err
+            if (wwwCount == 0) {
+                runCatching {
+                    collectFromEndpoint("FEhistory", BASE_API) { InnerTubeJson.buildContext() }
+                }.onFailure { err ->
+                    if (primaryError == null) primaryError = err
+                }
             }
         }
 

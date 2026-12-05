@@ -40,6 +40,9 @@ class HiddenRecapTrackerController(
     var pageLoaded: Boolean = false
         private set
 
+    var usingWwwFallback: Boolean = false
+        private set
+
     private var lastSyncClockMs: Long = 0L
 
     val hasAuthCookie: Boolean
@@ -68,6 +71,7 @@ class HiddenRecapTrackerController(
         if (activeVideoId != videoId || currentUrl == ABOUT_BLANK) {
             bridge.syncCookies(session)
             activeVideoId = videoId
+            usingWwwFallback = false
             currentUrl = "$WATCH_URL_PREFIX$videoId"
             isPlaying = true
             lastSyncedPositionMs = safePosMs
@@ -139,12 +143,25 @@ class HiddenRecapTrackerController(
         }
     }
 
+    fun triggerWwwFallback(): Boolean {
+        val session = activeSession?.takeIf { it.hasRequiredCookies } ?: return false
+        val vid = activeVideoId ?: return false
+        if (usingWwwFallback) return false
+        usingWwwFallback = true
+        pageLoaded = false
+        currentUrl = "$WWW_WATCH_URL_PREFIX$vid"
+        bridge.syncCookies(session)
+        bridge.loadUrl(currentUrl)
+        return true
+    }
+
     fun release() {
         onStoppedOrCleared()
     }
 
     fun onStoppedOrCleared() {
         activeVideoId = null
+        usingWwwFallback = false
         isPlaying = false
         pageLoaded = false
         lastSyncedPositionMs = 0L
@@ -158,6 +175,7 @@ class HiddenRecapTrackerController(
     companion object {
         const val ABOUT_BLANK = "about:blank"
         const val WATCH_URL_PREFIX = "https://music.youtube.com/watch?v="
+        const val WWW_WATCH_URL_PREFIX = "https://www.youtube.com/watch?v="
         const val PERIODIC_SYNC_INTERVAL_MS = 10_000L
         const val SEEK_DRIFT_TOLERANCE_SEC = 2.5
         const val BROWSER_USER_AGENT =
@@ -168,12 +186,38 @@ class HiddenRecapTrackerController(
             shouldPlay: Boolean,
         ): String {
             val targetSec = (initialPositionMs.coerceAtLeast(0L) / 1000.0)
-            val playExpr = if (shouldPlay) "v.play && v.play().catch(function(){});" else "v.pause && v.pause();"
+            val playExpr = if (shouldPlay) {
+                """
+                if (player && typeof player.playVideo === 'function') player.playVideo();
+                if (v.paused) {
+                  v.play && v.play().catch(function(){});
+                  var lgPlay = document.querySelector('.ytp-large-play-button');
+                  if (lgPlay && typeof lgPlay.click === 'function') lgPlay.click();
+                  var ytmPlay = document.querySelector('ytmusic-player-bar #play-pause-button');
+                  if (ytmPlay && typeof ytmPlay.click === 'function') {
+                    var lbl = (ytmPlay.getAttribute('aria-label') || ytmPlay.getAttribute('title') || '').toLowerCase();
+                    if (lbl.indexOf('pause') === -1 && lbl.indexOf('tạm dừng') === -1) ytmPlay.click();
+                  }
+                }
+                """.trimIndent()
+            } else {
+                """
+                if (player && typeof player.pauseVideo === 'function') player.pauseVideo();
+                v.pause && v.pause();
+                """.trimIndent()
+            }
             return """
                 (function() {
                   function applyGuard() {
                     try {
-                      var skipSelectors = ['.ytp-ad-skip-button', '.ytp-skip-ad-button', '.ytp-ad-skip-button-modern', 'tp-yt-paper-dialog button[aria-label]'];
+                      var skipSelectors = [
+                        '.ytp-ad-skip-button',
+                        '.ytp-skip-ad-button',
+                        '.ytp-ad-skip-button-modern',
+                        'ytmusic-you-there-renderer button',
+                        'yt-confirm-dialog-renderer #confirm-button',
+                        'tp-yt-paper-dialog button[aria-label]'
+                      ];
                       for (var s = 0; s < skipSelectors.length; s++) {
                         var btn = document.querySelector(skipSelectors[s]);
                         if (btn && typeof btn.click === 'function') { btn.click(); }
@@ -196,6 +240,7 @@ class HiddenRecapTrackerController(
                   }
                   applyGuard();
                   try {
+                    var player = document.getElementById('movie_player');
                     var mainVid = document.querySelector('video');
                     if (mainVid) {
                       if ($targetSec > $SEEK_DRIFT_TOLERANCE_SEC && Math.abs((mainVid.currentTime || 0) - $targetSec) > $SEEK_DRIFT_TOLERANCE_SEC) {
@@ -203,6 +248,8 @@ class HiddenRecapTrackerController(
                       }
                       var v = mainVid;
                       $playExpr
+                    } else if (${if (shouldPlay) "true" else "false"}) {
+                      if (player && typeof player.playVideo === 'function') player.playVideo();
                     }
                   } catch (e) {}
                   if (!window.__ycubeMuteGuard) {
@@ -223,7 +270,17 @@ class HiddenRecapTrackerController(
             } else {
                 "if (Math.abs((v.currentTime || 0) - $targetSec) > $SEEK_DRIFT_TOLERANCE_SEC) { v.currentTime = $targetSec; }"
             }
-            val playExpr = if (shouldPlay) "v.play && v.play().catch(function(){});" else "v.pause && v.pause();"
+            val playExpr = if (shouldPlay) {
+                """
+                if (player && typeof player.playVideo === 'function' && v.paused) player.playVideo();
+                if (v.paused) { v.play && v.play().catch(function(){}); }
+                """.trimIndent()
+            } else {
+                """
+                if (player && typeof player.pauseVideo === 'function') player.pauseVideo();
+                v.pause && v.pause();
+                """.trimIndent()
+            }
             return """
                 (function() {
                   try {
@@ -240,6 +297,28 @@ class HiddenRecapTrackerController(
                 })();
             """.trimIndent()
         }
+
+        fun buildPlaybackProbeScript(): String = """
+            (function() {
+              try {
+                var v = document.querySelector('video');
+                var p = document.getElementById('movie_player');
+                var state = (p && typeof p.getPlayerState === 'function') ? p.getPlayerState() : -99;
+                return JSON.stringify({
+                  hasVideo: !!v,
+                  paused: v ? !!v.paused : true,
+                  muted: v ? !!v.muted : false,
+                  currentTime: v ? Number((v.currentTime || 0).toFixed(2)) : -1,
+                  duration: v ? Number((v.duration || 0).toFixed(2)) : -1,
+                  readyState: v ? (v.readyState || 0) : 0,
+                  playerState: state,
+                  href: (location && location.href) ? location.href : ''
+                });
+              } catch (e) {
+                return JSON.stringify({ error: String(e) });
+              }
+            })();
+        """.trimIndent()
     }
 }
 

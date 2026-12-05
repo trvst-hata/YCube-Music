@@ -155,4 +155,30 @@ class HiddenRecapTrackerTest {
         assertTrue(bridge.loadedUrls.isEmpty())
         assertTrue(bridge.evaluatedScripts.isEmpty())
     }
+
+    @Test
+    fun wwwFallbackSwitchesToYoutubeWatchUrlOnlyOnceAndResetsOnNewTrack() {
+        val bridge = FakeWebBridge()
+        val tracker = HiddenRecapTrackerController(bridge)
+        tracker.updateSession(validAuthSession())
+
+        tracker.onTrackPlaying("vid_fb_001", positionMs = 0L, isDemoTrack = false, nowMs = 1_000L)
+        tracker.onPageFinished("https://music.youtube.com/watch?v=vid_fb_001")
+        assertFalse(tracker.usingWwwFallback)
+        assertEquals("https://music.youtube.com/watch?v=vid_fb_001", tracker.currentUrl)
+
+        val switched = tracker.triggerWwwFallback()
+        assertTrue(switched)
+        assertTrue(tracker.usingWwwFallback)
+        assertFalse(tracker.pageLoaded)
+        assertEquals("https://www.youtube.com/watch?v=vid_fb_001", tracker.currentUrl)
+        assertEquals("https://www.youtube.com/watch?v=vid_fb_001", bridge.loadedUrls.last())
+
+        val secondAttempt = tracker.triggerWwwFallback()
+        assertFalse(secondAttempt)
+
+        tracker.onTrackPlaying("vid_fb_002", positionMs = 0L, isDemoTrack = false, nowMs = 20_000L)
+        assertFalse(tracker.usingWwwFallback)
+        assertEquals("https://music.youtube.com/watch?v=vid_fb_002", tracker.currentUrl)
+    }
 }

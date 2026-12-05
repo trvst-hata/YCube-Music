@@ -101,9 +101,13 @@ fun YtmKmpApp(
     audioEngine: PlatformAudioEngine,
     onPlayerStateChanged: ((PlayerUiState) -> Unit)? = null,
     onControllerReady: ((PlaybackController) -> Unit)? = null,
+    sessionReloadSignal: Int = 0,
     openAuthSignal: Int = 0,
     autoPlayVideoId: String? = null,
+    playSignal: Int = 0,
+    stopSignal: Int = 0,
     verifyHistoryVideoId: String? = null,
+    verifyHistorySignal: Int = 0,
 ) {
     val db = remember { createDatabase(driverFactory) }
     val repository = remember { PlaylistRepository(db) }
@@ -321,13 +325,19 @@ fun YtmKmpApp(
         tracks = if (activePlaylistId != null) repository.getTracks(activePlaylistId!!) else emptyList()
     }
 
+    LaunchedEffect(sessionReloadSignal) {
+        if (sessionReloadSignal > 0) {
+            session = authStorage.loadSession()
+        }
+    }
+
     LaunchedEffect(openAuthSignal) {
         if (openAuthSignal > 0 && session == null) {
             showAuthDialog = true
         }
     }
 
-    LaunchedEffect(autoPlayVideoId) {
+    LaunchedEffect(autoPlayVideoId, playSignal) {
         val vid = autoPlayVideoId?.trim()?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
         delay(800L)
         val rt = RemoteTrack(
@@ -340,16 +350,35 @@ fun YtmKmpApp(
         controller.playSingleTrack(rt.toQueueTrack())
     }
 
-    LaunchedEffect(verifyHistoryVideoId, session) {
+    LaunchedEffect(stopSignal) {
+        if (stopSignal > 0) {
+            while (controller.state.value.queue.isNotEmpty()) {
+                controller.removeQueueItem(0)
+            }
+        }
+    }
+
+    LaunchedEffect(verifyHistoryVideoId, verifyHistorySignal, session) {
         val targetVid = verifyHistoryVideoId?.trim()?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
         val activeSession = session ?: return@LaunchedEffect
         val verifyClient = InnerTubeClient(createPlatformHttpClient())
         runCatching {
-            verifyClient.fetchYouTubeWatchHistory(activeSession, maxPages = 1)
-        }.onSuccess { items ->
-            val match = items.firstOrNull { it.videoId == targetVid }
+            val musicItems = runCatching {
+                verifyClient.fetchYouTubeMusicHistory(activeSession, maxPages = 1)
+            }.getOrDefault(emptyList())
+            val allItems = verifyClient.fetchYouTubeWatchHistory(activeSession, maxPages = 1)
+            musicItems to allItems
+        }.onSuccess { (musicItems, items) ->
+            val musicIndex = musicItems.indexOfFirst { it.videoId == targetVid }
+            val musicRank = if (musicIndex >= 0) musicIndex + 1 else -1
+            val index = items.indexOfFirst { it.videoId == targetVid }
+            val rank = if (index >= 0) index + 1 else -1
+            val matched = musicRank > 0 || rank > 0
+            val musicTopSummary = musicItems.take(5).joinToString(" | ") { "${it.videoId}:${it.title}(${it.percentDurationWatched}%)" }
             val topSummary = items.take(5).joinToString(" | ") { "${it.videoId}:${it.title}(${it.percentDurationWatched}%)" }
-            println("RECAP_VERIFY target=$targetVid matched=${match != null} total=${items.size} top=[$topSummary]")
+            println(
+                "RECAP_VERIFY target=$targetVid matched=$matched musicRank=$musicRank rank=$rank inTop3=${musicRank in 1..3 || rank in 1..3} musicTotal=${musicItems.size} total=${items.size} musicTop=[$musicTopSummary] top=[$topSummary]",
+            )
         }.onFailure { err ->
             println("RECAP_VERIFY_ERROR target=$targetVid error=${err.message}")
         }

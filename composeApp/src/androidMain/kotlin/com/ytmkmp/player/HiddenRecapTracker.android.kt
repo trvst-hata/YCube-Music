@@ -3,7 +3,9 @@ package com.ytmkmp.player
 import android.annotation.SuppressLint
 import android.util.Log
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.size
@@ -44,9 +46,14 @@ actual fun HiddenRecapTrackerHost(
                     cm.setAcceptCookie(true)
                     webViewRef?.let { cm.setAcceptThirdPartyCookies(it, true) }
                     for ((k, v) in session.cookies) {
-                        val safeVal = v.replace(";", "")
-                        cm.setCookie("https://music.youtube.com", "$k=$safeVal; Path=/; Secure")
-                        cm.setCookie("https://www.youtube.com", "$k=$safeVal; Path=/; Secure")
+                        val key = k.trim()
+                        if (key.isEmpty() || key.startsWith("__Host-", ignoreCase = true)) continue
+                        val safeVal = v.replace(";", "").trim()
+                        if (safeVal.isEmpty()) continue
+                        cm.setCookie(
+                            "https://youtube.com",
+                            "$key=$safeVal; Domain=.youtube.com; Path=/; Secure",
+                        )
                     }
                     cm.flush()
                 }
@@ -118,6 +125,46 @@ actual fun HiddenRecapTrackerHost(
         }
     }
 
+    LaunchedEffect(playerState.currentTrack?.videoId, playerState.isPlaying, session, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        val track = playerState.currentTrack ?: return@LaunchedEffect
+        if (!playerState.isPlaying || session == null || !session.hasRequiredCookies || track.isDemoTrack) {
+            return@LaunchedEffect
+        }
+        var probeCount = 0
+        while (true) {
+            delay(5_000L)
+            probeCount++
+            wv.post {
+                wv.evaluateJavascript(HiddenRecapTrackerController.buildPlaybackProbeScript()) { raw ->
+                    if (raw.isNullOrBlank() || raw == "null") return@evaluateJavascript
+                    val jsonStr = runCatching {
+                        if (raw.startsWith("\"") && raw.endsWith("\"") && raw.length >= 2) {
+                            org.json.JSONTokener(raw).nextValue() as? String ?: raw
+                        } else {
+                            raw
+                        }
+                    }.getOrDefault(raw)
+                    Log.d(RECAP_LOG_TAG, "VIDEO_STATE probe=$probeCount $jsonStr")
+                    val obj = runCatching { org.json.JSONObject(jsonStr) }.getOrNull() ?: return@evaluateJavascript
+                    val hasVideo = obj.optBoolean("hasVideo", false)
+                    val paused = obj.optBoolean("paused", true)
+                    val currentTime = obj.optDouble("currentTime", -1.0)
+                    if (
+                        probeCount >= 2 &&
+                        controller.pageLoaded &&
+                        controller.isPlaying &&
+                        !controller.usingWwwFallback &&
+                        (!hasVideo || (paused && currentTime <= 0.5) || currentTime < 0.0)
+                    ) {
+                        Log.w(RECAP_LOG_TAG, "Playback stalled on music.youtube.com, switching to www fallback")
+                        controller.triggerWwwFallback()
+                    }
+                }
+            }
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             controller.release()
@@ -150,14 +197,36 @@ actual fun HiddenRecapTrackerHost(
                     settings.domStorageEnabled = true
                     settings.mediaPlaybackRequiresUserGesture = false
                     settings.userAgentString = HiddenRecapTrackerController.BROWSER_USER_AGENT
-                    settings.loadsImagesAutomatically = false
-                    settings.blockNetworkImage = true
+                    settings.loadsImagesAutomatically = true
+                    settings.blockNetworkImage = false
+                    webChromeClient = WebChromeClient()
 
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(
                             view: WebView?,
                             request: WebResourceRequest?,
                         ): Boolean = false
+
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                        ): WebResourceResponse? {
+                            val reqUrl = request?.url?.toString()
+                            if (reqUrl != null) {
+                                if (request.isForMainFrame) {
+                                    Log.d(RECAP_LOG_TAG, "NAV url=${reqUrl.take(180)}")
+                                }
+                                if (
+                                    reqUrl.contains("/api/stats/playback") ||
+                                    reqUrl.contains("/api/stats/watchtime") ||
+                                    reqUrl.contains("youtubei/v1/player") ||
+                                    reqUrl.contains("youtubei/v1/next")
+                                ) {
+                                    Log.d(RECAP_LOG_TAG, "STATS_PING url=${reqUrl.take(180)}")
+                                }
+                            }
+                            return null
+                        }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             Log.d(RECAP_LOG_TAG, "onPageFinished url=$url")

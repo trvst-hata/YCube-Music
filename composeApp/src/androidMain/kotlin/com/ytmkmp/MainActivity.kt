@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.ytmkmp.auth.AuthStorage
+import com.ytmkmp.auth.parseCookieInput
 import com.ytmkmp.data.DatabaseDriverFactory
 import com.ytmkmp.player.PlatformAudioEngine
 import com.ytmkmp.player.PlaybackController
@@ -24,20 +25,55 @@ import com.ytmkmp.player.PlaybackService
 class MainActivity : ComponentActivity() {
     private var controllerRef: PlaybackController? = null
     private var audioEngineRef: PlatformAudioEngine? = null
+    private var authStorageRef: AuthStorage? = null
+    private var sessionReloadSignal by mutableIntStateOf(0)
     private var openAuthSignal by mutableIntStateOf(0)
     private var autoPlayVideoId by mutableStateOf<String?>(null)
+    private var playSignal by mutableIntStateOf(0)
+    private var stopSignal by mutableIntStateOf(0)
     private var verifyHistoryVideoId by mutableStateOf<String?>(null)
+    private var verifyHistorySignal by mutableIntStateOf(0)
 
     private fun handleControlExtras(intent: Intent?) {
         if (intent == null) return
+        val isDebuggable =
+            (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (isDebuggable) {
+            intent.getStringExtra("com.ytmkmp.IMPORT_COOKIE_FILE")?.trim()?.takeIf { it.isNotEmpty() }?.let { fileName ->
+                val safeName = java.io.File(fileName).name
+                val file = java.io.File(filesDir, safeName)
+                if (file.exists()) {
+                    val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+                    file.delete()
+                    val parsed = raw?.let { parseCookieInput(it) }
+                    if (parsed != null && parsed.hasRequiredCookies) {
+                        val cm = android.webkit.CookieManager.getInstance()
+                        cm.removeAllCookies(null)
+                        cm.flush()
+                        authStorageRef?.saveSession(parsed)
+                        sessionReloadSignal++
+                        Log.i("RecapVerify", "IMPORT_COOKIE_FILE ok count=${parsed.cookies.size} hasReq=${parsed.hasRequiredCookies}")
+                    } else {
+                        Log.w("RecapVerify", "IMPORT_COOKIE_FILE failed parsed=${parsed != null}")
+                    }
+                } else {
+                    Log.w("RecapVerify", "IMPORT_COOKIE_FILE missing file=$safeName")
+                }
+            }
+        }
         if (intent.getBooleanExtra("com.ytmkmp.OPEN_AUTH", false)) {
             openAuthSignal++
         }
         intent.getStringExtra("com.ytmkmp.TEST_PLAY_VIDEO_ID")?.takeIf { it.isNotBlank() }?.let { vid ->
             autoPlayVideoId = vid
+            playSignal++
+        }
+        if (isDebuggable && intent.getBooleanExtra("com.ytmkmp.TEST_STOP", false)) {
+            stopSignal++
         }
         intent.getStringExtra("com.ytmkmp.VERIFY_HISTORY_VIDEO_ID")?.takeIf { it.isNotBlank() }?.let { vid ->
             verifyHistoryVideoId = vid
+            verifyHistorySignal++
         }
     }
 
@@ -54,6 +90,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val authStorage = AuthStorage(applicationContext)
+        authStorageRef = authStorage
         Log.i("RecapVerify", "SESSION_CHECK hasAuth=${authStorage.loadSession()?.hasRequiredCookies == true}")
         handleControlExtras(intent)
 
@@ -79,9 +116,13 @@ class MainActivity : ComponentActivity() {
                         controller.updatePositionFromExternalSeek(targetMs)
                     }
                 },
+                sessionReloadSignal = sessionReloadSignal,
                 openAuthSignal = openAuthSignal,
                 autoPlayVideoId = autoPlayVideoId,
+                playSignal = playSignal,
+                stopSignal = stopSignal,
                 verifyHistoryVideoId = verifyHistoryVideoId,
+                verifyHistorySignal = verifyHistorySignal,
             )
         }
     }
