@@ -973,6 +973,22 @@ class InnerTubeClient(
         session = session,
         maxPages = maxPages,
         includeWebHistory = true,
+        includeMusicHistory = true,
+    ) { browseId, baseApi, continuation, context ->
+        postHistoryBrowsePage(session, browseId, baseApi, continuation, context)
+    }
+
+    /**
+     * Fetches only YouTube Web watch history (`FEhistory`) so callers can parallelize with [fetchYouTubeMusicHistory].
+     */
+    suspend fun fetchYouTubeWebHistoryOnly(
+        session: AuthSession,
+        maxPages: Int = 100,
+    ): List<YouTubeHistoryItem> = fetchYouTubeWatchHistoryWithFetcher(
+        session = session,
+        maxPages = maxPages,
+        includeWebHistory = true,
+        includeMusicHistory = false,
     ) { browseId, baseApi, continuation, context ->
         postHistoryBrowsePage(session, browseId, baseApi, continuation, context)
     }
@@ -987,6 +1003,7 @@ class InnerTubeClient(
         session = session,
         maxPages = maxPages,
         includeWebHistory = false,
+        includeMusicHistory = true,
     ) { browseId, baseApi, continuation, context ->
         postHistoryBrowsePage(session, browseId, baseApi, continuation, context)
     }
@@ -995,6 +1012,7 @@ class InnerTubeClient(
         session: AuthSession,
         maxPages: Int = 100,
         includeWebHistory: Boolean = true,
+        includeMusicHistory: Boolean = true,
         pageFetcher: suspend (
             browseId: String,
             baseApi: String,
@@ -1073,10 +1091,12 @@ class InnerTubeClient(
             }
         }
 
-        runCatching {
-            collectFromEndpoint("FEmusic_history", BASE_API) { InnerTubeJson.buildContext() }
-        }.onFailure { err ->
-            if (primaryError == null) primaryError = err
+        if (includeMusicHistory) {
+            runCatching {
+                collectFromEndpoint("FEmusic_history", BASE_API) { InnerTubeJson.buildContext() }
+            }.onFailure { err ->
+                if (primaryError == null) primaryError = err
+            }
         }
 
         if (merged.isEmpty() && primaryError != null) {

@@ -25,6 +25,8 @@ import com.ytmkmp.player.computeSmartResumePosition
 import com.ytmkmp.player.isConsideredWatched
 import com.ytmkmp.player.isTrackPlayedInCurrentCycle
 import com.ytmkmp.player.toQueueTrack
+import com.ytmkmp.auth.mergeSessionWithLiveCookies
+import com.ytmkmp.data.interleaveHistoryStreams
 import com.ytmkmp.ui.HistoryFilterTab
 import com.ytmkmp.ui.filterPlaybackHistory
 import com.ytmkmp.ui.filterUnifiedHistory
@@ -1686,5 +1688,36 @@ class PlaylistRepositoryTest {
             "https://i.ytimg.com/vi/yt_no_thumb_1/hqdefault.jpg",
             unified.first { it.videoId == "yt_no_thumb_1" }.thumbnailUrl,
         )
+    }
+
+    @Test
+    fun liveCookieMergeAndInterleavedHistoryStreamsPreserveFreshItemsFromBothEndpoints() {
+        val persisted = AuthSession(
+            cookies = mapOf(
+                "SAPISID" to "old_sap",
+                "SID" to "old_sid",
+                "__Secure-1PSIDTS" to "stale_ts",
+            ),
+            updatedAtMillis = 1_000L,
+        )
+        val mergedSession = mergeSessionWithLiveCookies(
+            persisted,
+            mapOf("__Secure-1PSIDTS" to "fresh_ts", "SAPISID" to "fresh_sap"),
+        )
+        assertEquals("fresh_sap", mergedSession.cookies["SAPISID"])
+        assertEquals("fresh_ts", mergedSession.cookies["__Secure-1PSIDTS"])
+        assertEquals("old_sid", mergedSession.cookies["SID"])
+
+        val musicItems = listOf(
+            YouTubeHistoryItem("m1", "Music 1", "A", "3:00", 180, 180_000L, percentDurationWatched = 20),
+            YouTubeHistoryItem("shared", "Shared", "A", "3:00", 180, 180_000L, percentDurationWatched = 30),
+        )
+        val webItems = listOf(
+            YouTubeHistoryItem("w1", "Web 1", "B", "25:00", 1500, 1_500_000L, percentDurationWatched = 10),
+            YouTubeHistoryItem("shared", "Shared", "A", "3:00", 180, 180_000L, percentDurationWatched = 90),
+        )
+        val combined = interleaveHistoryStreams(musicItems, webItems)
+        assertEquals(listOf("m1", "w1", "shared"), combined.map { it.videoId })
+        assertEquals(90, combined.first { it.videoId == "shared" }.percentDurationWatched)
     }
 }

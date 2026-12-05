@@ -157,6 +157,17 @@ fun YtmKmpApp(
     var playbackLogs by remember { mutableStateOf<List<PlaybackLog>>(emptyList()) }
     var audioCacheBytes by remember { mutableStateOf(0L) }
     var imageCacheCount by remember { mutableStateOf(0) }
+    var delayedHistoryRefreshJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val delayedSyncTrigger = remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun scheduleDelayedHistoryRefresh() {
+        if (session == null) return
+        delayedHistoryRefreshJob?.cancel()
+        delayedHistoryRefreshJob = scope.launch {
+            delay(4_000L)
+            delayedSyncTrigger.value?.invoke()
+        }
+    }
 
     suspend fun refreshLocalState(preferredPlaylistId: String? = activePlaylistId) {
         val list = repository.getAllPlaylistsWithStats()
@@ -201,6 +212,7 @@ fun YtmKmpApp(
                     tracks = repository.getTracks(pid)
                 }
             },
+            onTrackPlaybackStabilized = { scheduleDelayedHistoryRefresh() },
         )
     }
 
@@ -291,6 +303,8 @@ fun YtmKmpApp(
             }
         }
     }
+
+    delayedSyncTrigger.value = { syncYouTubeHistory(notifyUser = false, force = true) }
 
     // Initial DB load, demo seed, & Cold Start session restore (paused state)
     LaunchedEffect(Unit) {
@@ -396,6 +410,7 @@ fun YtmKmpApp(
                 modifier = Modifier
                     .fillMaxSize()
                     .zIndex(-1f),
+                onBrowserPlaybackConfirmed = { scheduleDelayedHistoryRefresh() },
             )
             BoxWithConstraints(
                 modifier = Modifier
@@ -1036,6 +1051,7 @@ fun YtmKmpApp(
                                     onStartSleepAfterCurrentTrack = { controller.startSleepAfterCurrentTrack() },
                                     onCancelSleepTimer = { controller.cancelSleepTimer() },
                                     onOpenSleepTimerDialog = { showSleepTimerDialog = true },
+                                    onDesktopRemoteFeedback = ::showMessage,
                                 )
                             }
                         }

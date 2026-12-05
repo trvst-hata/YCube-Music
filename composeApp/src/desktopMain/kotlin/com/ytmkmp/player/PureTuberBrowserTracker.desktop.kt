@@ -14,6 +14,7 @@ actual fun PureTuberBrowserTrackerHost(
     playerState: PlayerUiState,
     progressFlow: StateFlow<PlaybackProgressState>,
     modifier: Modifier,
+    onBrowserPlaybackConfirmed: ((String) -> Unit)?,
 ) {
     // No-op on Desktop
 }

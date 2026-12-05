@@ -88,6 +88,7 @@ class PlaybackController(
     private val onProgressPersisted: (suspend () -> Unit)? = null,
     private val clockMsProvider: () -> Long = { currentUnixMillis() },
     private val streamResolverOverride: (suspend (AuthSession?, String, Boolean) -> PlaybackInfo)? = null,
+    private val onTrackPlaybackStabilized: ((QueueTrack) -> Unit)? = null,
 ) {
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
@@ -133,6 +134,7 @@ class PlaybackController(
     private var activeTrackingUserAgent: String? = null
     private var playbackStartReported: Boolean = false
     private var lastReportedWatchtimeSec: Int = 0
+    private var optimisticHistoryPushedVideoId: String? = null
     private var activePlayStartedClockMs: Long = 0L
 
     private val streamCache = LinkedHashMap<String, CachedStreamEntry>(64, 0.75f, true)
@@ -234,6 +236,7 @@ class PlaybackController(
                     }
                     if (_state.value.isPlaying) {
                         maybeReportYouTubeTracking(posMs)
+                        maybePushOptimisticRealtimeHistory(posMs)
                     }
                 }
             }
@@ -2103,6 +2106,7 @@ class PlaybackController(
         val livePos = if (snapshot.streamResolved) engine.getCurrentPositionMs() else _progress.value.positionMs
         if (livePos <= 0L) return
         maybeReportYouTubeTracking(livePos)
+        maybePushOptimisticRealtimeHistory(livePos)
         flushSnapshotSync(overridePositionMs = livePos)
         runCatching { onProgressPersisted?.invoke() }
     }
@@ -2122,6 +2126,24 @@ class PlaybackController(
         playbackStartReported = false
         lastReportedWatchtimeSec = (initialPositionMs / 1000L).toInt().coerceAtLeast(0)
         activePlayStartedClockMs = clockMsProvider()
+        optimisticHistoryPushedVideoId = null
+    }
+
+    internal fun maybePushOptimisticRealtimeHistory(positionMs: Long) {
+        val cur = _state.value
+        if (!cur.isPlaying) return
+        val track = cur.currentTrack ?: return
+        if (track.isDemoTrack || positionMs < TRACKING_START_THRESHOLD_MS) return
+        if (optimisticHistoryPushedVideoId == track.videoId) return
+        optimisticHistoryPushedVideoId = track.videoId
+
+        scope.launch {
+            val durMs = _progress.value.durationMs.takeIf { it > 0L }
+                ?: (track.durationSeconds.coerceAtLeast(0) * 1000L)
+            runCatching { repository.recordPlaybackHistoryPlay(track, positionMs, durMs) }
+            runCatching { onProgressPersisted?.invoke() }
+            runCatching { onTrackPlaybackStabilized?.invoke(track) }
+        }
     }
 
     internal fun maybeReportYouTubeTracking(positionMs: Long) {

@@ -159,4 +159,19 @@ class PureTuberBrowserTrackerTest {
         assertNull(controller.activeVideoId)
         assertFalse(controller.hasAuthCookie)
     }
+
+    @Test
+    fun longVideosRouteDirectlyToMobileYoutubeWhileSongsStartOnMusicYoutube() {
+        val bridge = FakeBrowserBridge()
+        val controller = PureTuberBrowserController(bridge)
+        controller.updateSession(validAuthSession())
+
+        controller.onTrackPlaying("song_short_1", positionMs = 0L, isDemoTrack = false, nowMs = 1_000L, durationSeconds = 210)
+        assertEquals("https://music.youtube.com/watch?v=song_short_1", controller.currentUrl)
+        assertFalse(controller.usingMobileFallback)
+
+        controller.onTrackPlaying("podcast_long_1", positionMs = 0L, isDemoTrack = false, nowMs = 2_000L, durationSeconds = 1800)
+        assertEquals("https://m.youtube.com/watch?v=podcast_long_1", controller.currentUrl)
+        assertTrue(controller.usingMobileFallback)
+    }
 }

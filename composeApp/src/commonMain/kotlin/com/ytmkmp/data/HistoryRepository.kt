@@ -4,12 +4,49 @@ import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.api.YouTubeHistoryItem
 import com.ytmkmp.auth.AuthSession
 import com.ytmkmp.auth.currentUnixMillis
+import com.ytmkmp.auth.mergeSessionWithLiveCookies
+import com.ytmkmp.auth.readLivePlatformYouTubeCookies
 import com.ytmkmp.db.PlaybackHistory
 import com.ytmkmp.db.PlaybackProgress
 import com.ytmkmp.db.YtmDatabase
 import com.ytmkmp.player.QueueTrack
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+
+/**
+ * Interleaves items from YouTube Music (`FEmusic_history`) and YouTube Web (`FEhistory`)
+ * without duplicates, preserving higher completion stats so latest plays from either surface at the top.
+ */
+fun interleaveHistoryStreams(
+    musicItems: List<YouTubeHistoryItem>,
+    webItems: List<YouTubeHistoryItem>,
+): List<YouTubeHistoryItem> {
+    if (musicItems.isEmpty() && webItems.isEmpty()) return emptyList()
+    val combined = linkedMapOf<String, YouTubeHistoryItem>()
+    fun record(item: YouTubeHistoryItem) {
+        val prev = combined[item.videoId]
+        if (prev == null) {
+            combined[item.videoId] = item
+        } else {
+            val effectiveDurMs = maxOf(prev.durationMs, item.durationMs)
+            val effectivePct = maxOf(prev.percentDurationWatched, item.percentDurationWatched)
+            val effectivePosMs = maxOf(prev.watchedPositionMs, item.watchedPositionMs)
+            combined[item.videoId] = prev.copy(
+                durationMs = effectiveDurMs,
+                percentDurationWatched = effectivePct,
+                watchedPositionMs = effectivePosMs,
+            )
+        }
+    }
+    val maxLen = maxOf(musicItems.size, webItems.size)
+    for (i in 0 until maxLen) {
+        if (i < musicItems.size) record(musicItems[i])
+        if (i < webItems.size) record(webItems[i])
+    }
+    return combined.values.toList()
+}
 
 private fun isDemoHistoryVideoId(videoId: String): Boolean =
     videoId.length in 2..3 && videoId.startsWith("d") && videoId.drop(1).all { it.isDigit() }
@@ -106,27 +143,31 @@ class HistoryRepository(
         maxPages: Int = 100,
         syncNowMs: Long = currentUnixMillis(),
     ): Int {
-        val musicItems = runCatching {
-            client.fetchYouTubeMusicHistory(session = session, maxPages = 2)
-        }.getOrDefault(emptyList())
-        val watchItems = client.fetchYouTubeWatchHistory(session = session, maxPages = maxPages)
-        val combined = linkedMapOf<String, YouTubeHistoryItem>()
-        for (item in musicItems + watchItems) {
-            val prev = combined[item.videoId]
-            if (prev == null) {
-                combined[item.videoId] = item
-            } else {
-                val effectiveDurMs = maxOf(prev.durationMs, item.durationMs)
-                val effectivePct = maxOf(prev.percentDurationWatched, item.percentDurationWatched)
-                val effectivePosMs = maxOf(prev.watchedPositionMs, item.watchedPositionMs)
-                combined[item.videoId] = prev.copy(
-                    durationMs = effectiveDurMs,
-                    percentDurationWatched = effectivePct,
-                    watchedPositionMs = effectivePosMs,
-                )
+        val effectiveSession = mergeSessionWithLiveCookies(session, readLivePlatformYouTubeCookies())
+        var musicError: Throwable? = null
+        var webError: Throwable? = null
+        val (musicItems, webItems) = coroutineScope {
+            val musicDef = async {
+                runCatching { client.fetchYouTubeMusicHistory(session = effectiveSession, maxPages = 2) }
+                    .onFailure { musicError = it }
+                    .getOrDefault(emptyList())
             }
+            val webDef = async {
+                runCatching { client.fetchYouTubeWebHistoryOnly(session = effectiveSession, maxPages = maxPages) }
+                    .onFailure { webError = it }
+                    .getOrDefault(emptyList())
+            }
+            musicDef.await() to webDef.await()
         }
-        return mergeYouTubeHistoryItems(items = combined.values.toList(), syncNowMs = syncNowMs)
+        val interleaved = interleaveHistoryStreams(musicItems = musicItems, webItems = webItems)
+        val finalItems = if (interleaved.isNotEmpty()) {
+            interleaved
+        } else {
+            val fallbackError = webError ?: musicError
+            runCatching { client.fetchYouTubeWatchHistory(session = effectiveSession, maxPages = maxPages) }
+                .getOrElse { err -> throw (fallbackError ?: err) }
+        }
+        return mergeYouTubeHistoryItems(items = finalItems, syncNowMs = syncNowMs)
     }
 
     suspend fun mergeYouTubeHistoryItems(
@@ -182,13 +223,21 @@ class HistoryRepository(
                         (remotePosMs <= 0L && existingHist.positionMs > 5_000L)
                     )
 
+                val resolvedLastPlayed = if (
+                    existingHist != null && existingHist.lastPlayedAt > (syncNowMs - 120_000L)
+                ) {
+                    maxOf(existingHist.lastPlayedAt, remoteWatchedAt)
+                } else {
+                    remoteWatchedAt
+                }
+
                 if (keepLocalHist) {
                     q.markHistoryWatchedOnYouTube(
                         title = item.title,
                         artist = item.artistName,
                         thumbnailUrl = item.thumbnailUrl,
                         durationMs = effectiveDurMs,
-                        lastPlayedAt = remoteWatchedAt,
+                        lastPlayedAt = resolvedLastPlayed,
                         percentWatched = pctLong,
                         videoId = item.videoId,
                     )
@@ -200,7 +249,7 @@ class HistoryRepository(
                         thumbnailUrl = item.thumbnailUrl,
                         durationMs = effectiveDurMs,
                         positionMs = resolvedProgPos,
-                        lastPlayedAt = remoteWatchedAt,
+                        lastPlayedAt = resolvedLastPlayed,
                         youtubePercentWatched = pctLong,
                     )
                 }

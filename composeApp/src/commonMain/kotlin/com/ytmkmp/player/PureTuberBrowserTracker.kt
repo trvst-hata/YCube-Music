@@ -63,6 +63,7 @@ class PureTuberBrowserController(
         positionMs: Long,
         isDemoTrack: Boolean = false,
         nowMs: Long = 0L,
+        durationSeconds: Int = 0,
     ): Boolean {
         val session = activeSession?.takeIf { it.hasRequiredCookies } ?: return false
         if (videoId.isBlank() || isDemoTrack) return false
@@ -71,8 +72,13 @@ class PureTuberBrowserController(
         if (activeVideoId != videoId || currentUrl == ABOUT_BLANK) {
             bridge.syncCookies(session)
             activeVideoId = videoId
-            usingMobileFallback = false
-            currentUrl = "$MUSIC_WATCH_URL_PREFIX$videoId"
+            val preferMobileYouTube = durationSeconds >= LONG_VIDEO_THRESHOLD_SECONDS
+            usingMobileFallback = preferMobileYouTube
+            currentUrl = if (preferMobileYouTube) {
+                "$MOBILE_FALLBACK_WATCH_URL_PREFIX$videoId"
+            } else {
+                "$MUSIC_WATCH_URL_PREFIX$videoId"
+            }
             isPlaying = true
             lastSyncedPositionMs = safePosMs
             lastSyncClockMs = nowMs
@@ -176,6 +182,7 @@ class PureTuberBrowserController(
         const val ABOUT_BLANK = "about:blank"
         const val MUSIC_WATCH_URL_PREFIX = "https://music.youtube.com/watch?v="
         const val MOBILE_FALLBACK_WATCH_URL_PREFIX = "https://m.youtube.com/watch?v="
+        const val LONG_VIDEO_THRESHOLD_SECONDS = 600
         const val MOBILE_CHROME_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         const val DRIFT_TOLERANCE_SEC = 3.0
@@ -384,4 +391,5 @@ expect fun PureTuberBrowserTrackerHost(
     playerState: PlayerUiState,
     progressFlow: StateFlow<PlaybackProgressState>,
     modifier: Modifier = Modifier,
+    onBrowserPlaybackConfirmed: ((String) -> Unit)? = null,
 )

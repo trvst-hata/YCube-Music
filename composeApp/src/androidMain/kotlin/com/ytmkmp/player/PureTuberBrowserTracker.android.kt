@@ -24,6 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.ytmkmp.auth.AuthSession
 import com.ytmkmp.auth.currentUnixMillis
+import com.ytmkmp.auth.mergeSessionWithLiveCookies
+import com.ytmkmp.auth.readLivePlatformYouTubeCookies
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
@@ -50,6 +52,7 @@ actual fun PureTuberBrowserTrackerHost(
     playerState: PlayerUiState,
     progressFlow: StateFlow<PlaybackProgressState>,
     modifier: Modifier,
+    onBrowserPlaybackConfirmed: ((String) -> Unit)?,
 ) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
@@ -60,7 +63,8 @@ actual fun PureTuberBrowserTrackerHost(
                     val cm = CookieManager.getInstance()
                     cm.setAcceptCookie(true)
                     webViewRef?.let { cm.setAcceptThirdPartyCookies(it, true) }
-                    for ((k, v) in session.cookies) {
+                    val freshSession = mergeSessionWithLiveCookies(session, readLivePlatformYouTubeCookies())
+                    for ((k, v) in freshSession.cookies) {
                         val key = k.trim()
                         if (key.isEmpty() || key.startsWith("__Host-", ignoreCase = true)) continue
                         val safeVal = v.replace(";", "").trim()
@@ -109,6 +113,7 @@ actual fun PureTuberBrowserTrackerHost(
                 positionMs = posMs,
                 isDemoTrack = track.isDemoTrack,
                 nowMs = currentUnixMillis(),
+                durationSeconds = track.durationSeconds,
             )
         } else {
             controller.onPaused(posMs)
@@ -147,6 +152,7 @@ actual fun PureTuberBrowserTrackerHost(
             return@LaunchedEffect
         }
         var probeCount = 0
+        var confirmedVideoId: String? = null
         while (true) {
             delay(5_000L)
             probeCount++
@@ -166,6 +172,10 @@ actual fun PureTuberBrowserTrackerHost(
                     val paused = obj.optBoolean("paused", true)
                     val unavailable = obj.optBoolean("unavailable", false)
                     val currentTime = obj.optDouble("currentTime", -1.0)
+                    if (hasVideo && !paused && currentTime >= 3.0 && confirmedVideoId != track.videoId) {
+                        confirmedVideoId = track.videoId
+                        onBrowserPlaybackConfirmed?.invoke(track.videoId)
+                    }
                     val shouldFallback = controller.pageLoaded &&
                         controller.isPlaying &&
                         !controller.usingMobileFallback &&

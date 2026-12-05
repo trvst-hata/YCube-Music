@@ -545,7 +545,7 @@ class ComposeUiLayoutTest {
     }
 
     @Test
-    fun settingsScreenCleanAccountCardInvertedArtistRepeatToggleAndAutoSave() = runComposeUiTest {
+    fun settingsScreenTwoTierFlatListNavigationAndInvertedArtistRepeatToggle() = runComposeUiTest {
         var currentSession by mutableStateOf<AuthSession?>(
             AuthSession(cookies = mapOf("SAPISID" to "sap", "SID" to "sid"), updatedAtMillis = 1_000L),
         )
@@ -564,10 +564,10 @@ class ComposeUiLayoutTest {
                         session = currentSession,
                         config = config,
                         playbackLogs = emptyList(),
-                        audioCacheBytes = 0L,
-                        imageCacheCount = 0,
+                        audioCacheBytes = 2048L,
+                        imageCacheCount = 7,
                         sleepTimerFlow = sleepFlow,
-                        hasCurrentTrack = false,
+                        hasCurrentTrack = true,
                         onOpenAuth = {},
                         onLogout = { currentSession = null },
                         onSaveRules = {
@@ -580,22 +580,42 @@ class ComposeUiLayoutTest {
                         onStartSleepAfterCurrentTrack = {},
                         onCancelSleepTimer = {},
                         onOpenSleepTimerDialog = {},
+                        showDesktopRemoteControl = true,
                     )
                 }
             }
         }
 
-        // Account card shows only "Đăng xuất" when logged in; no status/cookie text
-        onNodeWithText("Tài khoản Google / YouTube Music").assertIsDisplayed()
-        onNodeWithText("Đăng xuất").assertIsDisplayed()
-        onNodeWithText("Chưa đăng nhập").assertDoesNotExist()
+        // Tier 1: Flat categories visible without card titles or inline toggles
+        onNodeWithText("Cài đặt").assertIsDisplayed()
+        onNodeWithText("Tài khoản").assertIsDisplayed()
         onNodeWithText("Trộn bài không lặp").assertIsDisplayed()
         onNodeWithText("Hẹn giờ ngủ").assertIsDisplayed()
-        onNodeWithText("Lặp nghệ sĩ liên tiếp").assertIsDisplayed()
+        onNodeWithText("Bộ nhớ đệm").assertIsDisplayed()
+        onNodeWithText("Điều khiển trên trình duyệt").assertIsDisplayed()
+        onNodeWithText("Lặp nghệ sĩ liên tiếp").assertDoesNotExist()
         onNodeWithText("Lưu cấu hình trộn").assertDoesNotExist()
-        onNodeWithText("Lịch sử phát gần đây (0)").assertDoesNotExist()
 
-        // Toggle 3rd switch ("Lặp nghệ sĩ liên tiếp") -> unchecked (avoidSameArtistAdjacent=true) becomes checked (avoidSameArtistAdjacent=false)
+        // Navigate into Account -> single "Đăng xuất" action (no connected/cookie line) -> logout -> "Đăng nhập" -> Back
+        onNodeWithText("Tài khoản").performClick()
+        waitForIdle()
+        onNodeWithText("Đăng xuất").assertIsDisplayed()
+        onNodeWithText("Đã kết nối").assertDoesNotExist()
+        onNodeWithText("Đăng xuất").performClick()
+        waitForIdle()
+        onNodeWithText("Đăng nhập").assertIsDisplayed()
+        onNodeWithText("Đăng xuất").assertDoesNotExist()
+        onNodeWithContentDescription("Quay lại cài đặt").performClick()
+        waitForIdle()
+
+        // Navigate into Shuffle -> toggle inverted "Lặp nghệ sĩ liên tiếp" -> auto-saves avoidSameArtistAdjacent = false
+        onNodeWithText("Trộn bài không lặp").performClick()
+        waitForIdle()
+        onNodeWithText("Chia chu kỳ phát").assertIsDisplayed()
+        onNodeWithText("Ưu tiên bài ít lượt nghe").assertIsDisplayed()
+        onNodeWithText("Lặp nghệ sĩ liên tiếp").assertIsDisplayed()
+        onNodeWithText("Chặn lặp lại bài vừa nghe gần đây").assertIsDisplayed()
+        onNodeWithText("5 bài").assertIsDisplayed()
         val switches = onAllNodes(isToggleable())
         switches[2].assertIsOff()
         switches[2].performClick()
@@ -604,10 +624,8 @@ class ComposeUiLayoutTest {
         assertFalse(savedConfig!!.avoidSameArtistAdjacent)
         switches[2].assertIsOn()
 
-        // Logout -> switches to single "Đăng nhập" button
-        onNodeWithText("Đăng xuất").performClick()
+        onNodeWithContentDescription("Quay lại cài đặt").performClick()
         waitForIdle()
-        onNodeWithText("Đăng nhập").assertIsDisplayed()
-        onNodeWithText("Đăng xuất").assertDoesNotExist()
+        onNodeWithText("Điều khiển trên trình duyệt").assertIsDisplayed()
     }
 }
