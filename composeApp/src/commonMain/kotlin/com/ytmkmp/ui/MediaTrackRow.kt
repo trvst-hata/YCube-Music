@@ -41,6 +41,7 @@ fun MediaTrackRow(
     subtitle: String,
     thumbnailUrl: String?,
     onClick: () -> Unit,
+    fallbackThumbnailUrl: String? = null,
     progressRatio: Float = 0f,
     isWatched: Boolean = false,
     isSelected: Boolean = false,
@@ -85,6 +86,7 @@ fun MediaTrackRow(
                 contentDescription = title,
                 size = 52.dp,
                 shape = thumbShape,
+                fallbackUrl = fallbackThumbnailUrl,
             )
             if (clampedProgress > 0f) {
                 LinearProgressIndicator(

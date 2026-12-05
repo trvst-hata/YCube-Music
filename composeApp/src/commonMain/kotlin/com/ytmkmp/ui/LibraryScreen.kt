@@ -243,7 +243,7 @@ fun LibraryScreen(
                         IconButton(onClick = onSyncLibrary, enabled = !busy) {
                             Icon(
                                 Icons.Default.CloudSync,
-                                contentDescription = "Sync 1 chạm (Chỉ đọc)",
+                                contentDescription = "Đồng bộ thư viện",
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                         }
@@ -1138,9 +1138,9 @@ private fun TwoStepDeleteConfirmDialog(
         title = {
             Text(
                 if (step == 1) {
-                    "Cảnh báo Xóa Có Chủ Đích (Lớp 1/2)"
+                    "Cảnh báo xóa playlist"
                 } else {
-                    "Xác nhận xóa vĩnh viễn (Lớp 2/2)"
+                    "Xác nhận xóa vĩnh viễn"
                 },
             )
         },
@@ -1320,7 +1320,7 @@ private fun ImportPlaylistUrlDialog(
                     OutlinedTextField(
                         value = customTitle,
                         onValueChange = { customTitle = it },
-                        label = { Text("Tên Playlist (tùy chọn)") },
+                        label = { Text("Tên playlist") },
                         placeholder = { Text("Để trống để giữ nguyên tên gốc") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -1332,7 +1332,7 @@ private fun ImportPlaylistUrlDialog(
                         FilterChip(
                             selected = !saveToAccount,
                             onClick = { saveToAccount = false },
-                            label = { Text("Lưu về máy (SQLite)") },
+                            label = { Text("Lưu trên máy") },
                         )
                         FilterChip(
                             selected = saveToAccount,

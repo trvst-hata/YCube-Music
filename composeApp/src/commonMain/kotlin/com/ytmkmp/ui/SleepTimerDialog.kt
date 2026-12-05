@@ -292,7 +292,7 @@ fun SleepTimerDialog(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
                 Text(
-                    text = "Thời gian tùy chỉnh (phút)",
+                    text = "Số phút tùy chỉnh",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

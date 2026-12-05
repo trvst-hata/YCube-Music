@@ -24,7 +24,7 @@ jobs:
       - name: Package single-file Linux AppImage
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.23"; fi
+          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.24"; fi
           APP_DIR="composeApp/build/AppDir"
           rm -rf "$APP_DIR"
           mkdir -p "$APP_DIR/usr"
@@ -92,13 +92,20 @@ jobs:
         run: |
           chmod +x gradlew && ./gradlew :composeApp:testDebugUnitTest :composeApp:assembleRelease --stacktrace
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.23"; fi
+          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.24"; fi
+          APK_COUNT=$(ls -1 composeApp/build/outputs/apk/release/*.apk | wc -l)
+          if [ "$APK_COUNT" -ne 1 ]; then
+            echo "ERROR: Expected exactly 1 Universal APK, found $APK_COUNT:"
+            ls -lh composeApp/build/outputs/apk/release/
+            exit 1
+          fi
           APK_SRC=$(ls composeApp/build/outputs/apk/release/*.apk | head -n 1)
           APK_OUT="composeApp/build/outputs/apk/release/YCubeMusic-${VERSION}.apk"
           if [ "$APK_SRC" != "$APK_OUT" ]; then
             mv "$APK_SRC" "$APK_OUT"
           fi
           ls -lh "$APK_OUT"
+          unzip -l "$APK_OUT" | grep -E "classes.*\.dex|resources\.arsc|lib/(arm64-v8a|armeabi-v7a|x86|x86_64)/"
           CERT_INFO=$(keytool -printcert -jarfile "$APK_OUT")
           echo "$CERT_INFO"
           if echo "$CERT_INFO" | grep -q "CN=Android Debug"; then
@@ -131,7 +138,7 @@ jobs:
         shell: bash
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.23"; fi
+          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.24"; fi
           EXE_SRC=$(ls composeApp/build/compose/binaries/main/exe/*.exe | head -n 1)
           MSI_SRC=$(ls composeApp/build/compose/binaries/main/msi/*.msi | head -n 1)
           if [ "$EXE_SRC" != "composeApp/build/compose/binaries/main/exe/YCubeMusic-${VERSION}.exe" ]; then

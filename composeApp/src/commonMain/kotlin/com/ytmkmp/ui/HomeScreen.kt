@@ -231,6 +231,7 @@ fun HomeScreen(
                         title = track.title,
                         subtitle = subtitle,
                         thumbnailUrl = track.thumbnailUrl,
+                        fallbackThumbnailUrl = "https://i.ytimg.com/vi/${track.videoId}/hqdefault.jpg",
                         onClick = { onPlayRemoteTrack(track) },
                         trailingContent = {
                             Box {
@@ -299,10 +300,12 @@ fun HomeScreen(
                         item.isWatchedOnYouTube != 0L -> "YT"
                         else -> null
                     }
+                    val fallbackThumb = "https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg"
                     MediaTrackRow(
                         title = item.title,
                         subtitle = "${item.artist} • $durLabel",
-                        thumbnailUrl = item.thumbnailUrl,
+                        thumbnailUrl = item.thumbnailUrl?.takeIf { it.isNotBlank() } ?: fallbackThumb,
+                        fallbackThumbnailUrl = fallbackThumb,
                         progressRatio = ratio,
                         isWatched = watched,
                         badgeText = badge,

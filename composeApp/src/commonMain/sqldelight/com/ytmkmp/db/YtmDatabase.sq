@@ -354,11 +354,20 @@ ON CONFLICT(videoId) DO UPDATE SET
 selectAllPlaybackHistory:
 SELECT * FROM PlaybackHistory ORDER BY lastPlayedAt DESC LIMIT ?;
 
+selectYouTubePlaybackHistory:
+SELECT * FROM PlaybackHistory WHERE isWatchedOnYouTube = 1 ORDER BY lastPlayedAt DESC LIMIT ?;
+
 deletePlaybackHistoryItem:
 DELETE FROM PlaybackHistory WHERE videoId = ?;
 
 clearPlaybackHistory:
 DELETE FROM PlaybackHistory;
+
+deleteNonYouTubePlaybackHistory:
+DELETE FROM PlaybackHistory WHERE isWatchedOnYouTube = 0;
+
+deleteYouTubePlaybackHistory:
+DELETE FROM PlaybackHistory WHERE isWatchedOnYouTube = 1;
 
 deleteUnwatchedLocalPlaybackHistory:
 DELETE FROM PlaybackHistory

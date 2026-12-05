@@ -759,12 +759,12 @@ class PlayerLogicAaaTest {
         }
         val gradleKts = File(projectRoot, "composeApp/build.gradle.kts").readText()
 
-        // Act & Assert: Universal APK configuration without resource stripping or split ABI shrinking
+        // Act & Assert: Single Universal APK config with R8, all ABIs (no abiFilters), legacy jniLibs packaging & fixed keystore
         assertTrue(gradleKts.contains("isShrinkResources = false"))
-        assertTrue(gradleKts.contains("\"armeabi-v7a\""))
-        assertTrue(gradleKts.contains("\"arm64-v8a\""))
-        assertTrue(gradleKts.contains("\"x86_64\""))
-        assertFalse(gradleKts.contains("splits {"))
+        assertTrue(gradleKts.contains("isMinifyEnabled = true"))
+        assertTrue(gradleKts.contains("useLegacyPackaging = true"))
+        assertFalse(gradleKts.contains("abiFilters"))
+        assertTrue(gradleKts.contains("isEnable = false"))
         assertTrue(File(projectRoot, "keystore/ycube-release.jks").isFile)
     }
 }

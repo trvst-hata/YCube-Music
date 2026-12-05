@@ -370,7 +370,7 @@ actual fun WebAuthDialog(
                                     modifier = Modifier.padding(20.dp),
                                 ) {
                                     Text(
-                                        text = "Đăng nhập qua WebView (Cửa sổ riêng)",
+                                        text = "Đăng nhập qua trình duyệt",
                                         style = MaterialTheme.typography.titleMedium,
                                     )
                                     Text(

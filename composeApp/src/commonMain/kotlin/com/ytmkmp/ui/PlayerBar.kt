@@ -99,6 +99,7 @@ fun MiniPlayerBar(
                         contentDescription = track.title,
                         size = 44.dp,
                         shape = RoundedCornerShape(8.dp),
+                        fallbackUrl = if (!track.isDemoTrack) "https://i.ytimg.com/vi/${track.videoId}/hqdefault.jpg" else null,
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {

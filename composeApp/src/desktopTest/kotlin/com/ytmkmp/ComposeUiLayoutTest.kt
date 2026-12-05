@@ -371,8 +371,8 @@ class ComposeUiLayoutTest {
         // Arrange
         val history = listOf(
             PlaybackHistory(
-                videoId = "h_local",
-                title = "Unwatched Intro Clip",
+                videoId = "h_yt_paused",
+                title = "Paused On YouTube Talk",
                 artist = "Creator A",
                 thumbnailUrl = null,
                 durationMs = 300_000L,
@@ -380,6 +380,19 @@ class ComposeUiLayoutTest {
                 maxPositionMs = 12_000L,
                 playCount = 1L,
                 lastPlayedAt = 12_000L,
+                isWatchedOnYouTube = 1L,
+                youtubePercentWatched = 4L,
+            ),
+            PlaybackHistory(
+                videoId = "h_local_only",
+                title = "Local Only Row",
+                artist = "Local Artist",
+                thumbnailUrl = null,
+                durationMs = 300_000L,
+                positionMs = 45_000L,
+                maxPositionMs = 45_000L,
+                playCount = 1L,
+                lastPlayedAt = 14_000L,
                 isWatchedOnYouTube = 0L,
                 youtubePercentWatched = 0L,
             ),
@@ -427,20 +440,21 @@ class ComposeUiLayoutTest {
             }
         }
 
-        // Assert no 2-tab switcher or manual sync button; compact header spinner shown; unplayed 0ms item stripped
+        // Assert no 2-tab switcher or manual sync button; compact header spinner shown; local/unplayed rows stripped
         onNodeWithText("Trên máy (2)").assertDoesNotExist()
         onNodeWithText("YouTube (1)").assertDoesNotExist()
         onNodeWithContentDescription("Đồng bộ YT").assertDoesNotExist()
         onNodeWithTag("history_sync_spinner").assertIsDisplayed()
         onNodeWithText("Unplayed Junk Row").assertDoesNotExist()
-        onNodeWithText("Unwatched Intro Clip").assertIsDisplayed()
+        onNodeWithText("Local Only Row").assertDoesNotExist()
+        onNodeWithText("Paused On YouTube Talk").assertIsDisplayed()
         onNodeWithText("Watched On YouTube Talk").assertIsDisplayed()
         onNodeWithText("PAUSED 00:12").assertIsDisplayed()
 
-        // Act: Toggle "Ẩn đã nghe (1)" -> only unwatched local paused item remains
+        // Act: Toggle "Ẩn đã nghe (1)" -> only unwatched YouTube paused item remains
         onNodeWithText("Ẩn đã nghe (1)").performClick()
         waitForIdle()
-        onNodeWithText("Unwatched Intro Clip").assertIsDisplayed()
+        onNodeWithText("Paused On YouTube Talk").assertIsDisplayed()
         onNodeWithText("Watched On YouTube Talk").assertDoesNotExist()
         val bounds = onNodeWithTag("hist_viewport").getUnclippedBoundsInRoot()
         assertTrue(bounds.right - bounds.left <= 360.dp)
@@ -563,7 +577,6 @@ class ComposeUiLayoutTest {
                     SettingsScreen(
                         session = currentSession,
                         config = config,
-                        playbackLogs = emptyList(),
                         audioCacheBytes = 2048L,
                         imageCacheCount = 7,
                         sleepTimerFlow = sleepFlow,
@@ -575,7 +588,6 @@ class ComposeUiLayoutTest {
                             config = it
                         },
                         onClearCache = {},
-                        onClearLogs = {},
                         onStartSleepTimerMinutes = {},
                         onStartSleepAfterCurrentTrack = {},
                         onCancelSleepTimer = {},

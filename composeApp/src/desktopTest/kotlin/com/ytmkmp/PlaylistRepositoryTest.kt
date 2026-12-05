@@ -1152,6 +1152,17 @@ class PlaylistRepositoryTest {
                     percentDurationWatched = 96,
                     watchedPositionMs = 288_000L,
                 ),
+                YouTubeHistoryItem(
+                    videoId = "yt_watched_40",
+                    title = "YT In Progress 40%",
+                    artistName = "Channel",
+                    duration = "5:00",
+                    durationSeconds = 300,
+                    durationMs = 300_000L,
+                    thumbnailUrl = null,
+                    percentDurationWatched = 40,
+                    watchedPositionMs = 120_000L,
+                ),
             ),
             syncNowMs = 50_000L,
         )
@@ -1159,7 +1170,7 @@ class PlaylistRepositoryTest {
         val all = repo.getPlaybackHistory()
         assertEquals(2, all.count(::isHistoryItemWatched))
         val unWatchedOnly = filterPlaybackHistory(all, HistoryFilterTab.LOCAL, hideWatched = true)
-        assertEquals(listOf("loc_unwatched"), unWatchedOnly.map { it.videoId })
+        assertEquals(listOf("yt_watched_40"), unWatchedOnly.map { it.videoId })
     }
 
     @Test
@@ -1682,12 +1693,80 @@ class PlaylistRepositoryTest {
         )
 
         val unified = repo.getUnifiedPlaybackHistory()
-        assertEquals(setOf("local_played_1", "yt_no_thumb_1"), unified.map { it.videoId }.toSet())
-        assertFalse(unified.any { it.videoId == "unwatched_zero" || it.videoId == "d1" })
+        assertEquals(listOf("yt_no_thumb_1"), unified.map { it.videoId })
+        assertFalse(unified.any { it.videoId == "unwatched_zero" || it.videoId == "d1" || it.videoId == "local_played_1" })
         assertEquals(
             "https://i.ytimg.com/vi/yt_no_thumb_1/hqdefault.jpg",
             unified.first { it.videoId == "yt_no_thumb_1" }.thumbnailUrl,
         )
+    }
+
+    @Test
+    fun historyRepositoryDisplaysOnlyFiveYouTubeItemsEvenWhenDatabaseHasThousandPlaylistTracks() = runBlocking {
+        val repo = createInMemoryRepo()
+        val playlistTracks = (1..1000).map { idx ->
+            RemoteTrack(
+                videoId = "pl_vid_$idx",
+                setVideoId = "set_$idx",
+                title = "Playlist Song $idx",
+                artistName = "Artist $idx",
+                duration = "03:00",
+                durationSeconds = 180,
+                thumbnailUrl = null,
+            )
+        }
+        repo.createAndSyncPlaylist(
+            session = null,
+            title = "Thousand Track Playlist",
+            initialTracks = playlistTracks,
+        )
+
+        // Pollute PlaybackHistory with old playlist entries and record progress on playlist-only tracks
+        (1..20).forEach { idx ->
+            repo.recordPlaybackHistoryPlay(
+                QueueTrack("k_$idx", -1L, "PL_1000", "pl_vid_$idx", null, "Playlist Song $idx", "Artist $idx", "03:00", 180, null),
+                positionMs = 35_000L,
+                durationMs = 180_000L,
+            )
+            repo.upsertPlaybackProgress("pl_vid_$idx", positionMs = 35_000L, durationMs = 180_000L, updatedAtMs = 10_000L + idx)
+        }
+
+        // One-time upgrade purge clears polluted PlaybackHistory once and is idempotent afterwards
+        assertTrue(repo.ensureOneTimeHistoryPurgeIfNeeded())
+        assertTrue(repo.getPlaybackHistory().isEmpty())
+        assertFalse(repo.ensureOneTimeHistoryPurgeIfNeeded())
+
+        // Add local progress on 2 of the 5 YouTube history items (simulating resume point & watched state)
+        val syncNow = 500_000L
+        repo.upsertPlaybackProgress("yt_real_2", positionMs = 95_000L, durationMs = 600_000L, updatedAtMs = syncNow + 5_000L)
+        repo.upsertPlaybackProgress("yt_real_4", positionMs = 235_000L, durationMs = 240_000L, updatedAtMs = syncNow + 10_000L)
+
+        val ytItems = (1..5).map { idx ->
+            YouTubeHistoryItem(
+                videoId = "yt_real_$idx",
+                title = "YouTube Video $idx",
+                artistName = "Channel $idx",
+                duration = if (idx == 2) "10:00" else "04:00",
+                durationSeconds = if (idx == 2) 600 else 240,
+                durationMs = if (idx == 2) 600_000L else 240_000L,
+                thumbnailUrl = null,
+                percentDurationWatched = if (idx == 1) 100 else 10,
+                watchedPositionMs = if (idx == 1) 240_000L else 24_000L,
+            )
+        }
+        repo.mergeYouTubeHistoryItems(ytItems, syncNowMs = syncNow)
+
+        val unified = repo.getUnifiedPlaybackHistory()
+        assertEquals(5, unified.size)
+        assertEquals(
+            setOf("yt_real_1", "yt_real_2", "yt_real_3", "yt_real_4", "yt_real_5"),
+            unified.map { it.videoId }.toSet(),
+        )
+        assertFalse(unified.any { it.videoId.startsWith("pl_vid_") })
+        assertEquals(95_000L, unified.first { it.videoId == "yt_real_2" }.positionMs)
+        assertEquals(235_000L, unified.first { it.videoId == "yt_real_4" }.positionMs)
+        assertTrue(isHistoryItemWatched(unified.first { it.videoId == "yt_real_4" }))
+        assertTrue(unified.all { it.thumbnailUrl == "https://i.ytimg.com/vi/${it.videoId}/hqdefault.jpg" })
     }
 
     @Test

@@ -112,12 +112,18 @@ object ImageMemoryCache {
                 runCatching {
                     val diskBytes = readDiskImageCache(url)
                     val bytes = diskBytes ?: fetchSemaphore.withPermit {
-                        client.get(url).readRawBytes().also { downloaded ->
-                            if (downloaded.isNotEmpty()) {
-                                writeDiskImageCache(url, downloaded)
+                        val response = client.get(url)
+                        if (response.status.value in 200..299) {
+                            response.readRawBytes().also { downloaded ->
+                                if (downloaded.isNotEmpty()) {
+                                    writeDiskImageCache(url, downloaded)
+                                }
                             }
+                        } else {
+                            ByteArray(0)
                         }
                     }
+                    if (bytes.isEmpty()) return@runCatching null
                     val bmp = decodeImageBitmap(bytes) ?: return@runCatching null
                     synchronized(cache) {
                         if (cache.size >= MAX_RAM_ENTRIES) {
@@ -197,17 +203,25 @@ fun RemoteThumbnail(
     contentDescription: String?,
     size: Dp = 44.dp,
     shape: Shape = MaterialTheme.shapes.small,
+    fallbackUrl: String? = null,
     onBitmapLoaded: ((ImageBitmap?) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val targetPx = if (size >= 140.dp) 544 else 120
     val normalizedUrl = remember(url, targetPx) { normalizeThumbnailUrl(url, targetPx) }
-    var bitmap by remember(normalizedUrl) {
-        mutableStateOf<ImageBitmap?>(normalizedUrl?.let(ImageMemoryCache::getCachedImmediate))
+    val cleanFallback = remember(fallbackUrl) { fallbackUrl?.trim()?.takeIf { it.isNotEmpty() } }
+    var bitmap by remember(normalizedUrl, cleanFallback) {
+        mutableStateOf<ImageBitmap?>(
+            normalizedUrl?.let(ImageMemoryCache::getCachedImmediate)
+                ?: cleanFallback?.let(ImageMemoryCache::getCachedImmediate),
+        )
     }
 
-    LaunchedEffect(normalizedUrl) {
-        val loaded = if (normalizedUrl != null) ImageMemoryCache.load(normalizedUrl) else null
+    LaunchedEffect(normalizedUrl, cleanFallback) {
+        var loaded = if (normalizedUrl != null) ImageMemoryCache.load(normalizedUrl) else null
+        if (loaded == null && cleanFallback != null && cleanFallback != normalizedUrl) {
+            loaded = ImageMemoryCache.load(cleanFallback)
+        }
         bitmap = loaded
         onBitmapLoaded?.invoke(loaded)
     }

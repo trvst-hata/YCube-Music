@@ -52,12 +52,10 @@ private fun isDemoHistoryVideoId(videoId: String): Boolean =
     videoId.length in 2..3 && videoId.startsWith("d") && videoId.drop(1).all { it.isDigit() }
 
 /**
- * Returns true only for entries confirmed watched on the authenticated YouTube account
- * or real non-demo local entries with positive played duration.
+ * Returns true only for entries confirmed watched on the authenticated YouTube account.
  */
 fun isActualWatchedHistoryItem(item: PlaybackHistory): Boolean =
-    item.isWatchedOnYouTube != 0L ||
-        (!isDemoHistoryVideoId(item.videoId) && (item.positionMs > 0L || item.maxPositionMs > 0L))
+    item.isWatchedOnYouTube != 0L
 
 /**
  * Merges cached [PlaybackHistory] rows with local [PlaybackProgress] snapshots by `videoId`,
@@ -126,6 +124,20 @@ class HistoryRepository(
 ) {
     private val q = db.ytmDatabaseQueries
 
+    suspend fun ensureOneTimeHistoryPurgeIfNeeded(): Boolean = withContext(Dispatchers.Default) {
+        db.transactionWithResult {
+            val done = q.getSyncMetaInt(KEY_HISTORY_PURGE_V24).executeAsOneOrNull() == 1L
+            if (done) {
+                false
+            } else {
+                q.clearPlaybackHistory()
+                q.upsertSyncMetaInt(KEY_LAST_YT_HISTORY_SYNC_AT, 0L)
+                q.upsertSyncMetaInt(KEY_HISTORY_PURGE_V24, 1L)
+                true
+            }
+        }
+    }
+
     suspend fun getLastYouTubeSyncAt(): Long = withContext(Dispatchers.Default) {
         q.getSyncMetaInt(KEY_LAST_YT_HISTORY_SYNC_AT).executeAsOneOrNull() ?: 0L
     }
@@ -177,10 +189,15 @@ class HistoryRepository(
         if (items.isEmpty()) return@withContext 0
         db.transactionWithResult {
             val lastSyncAt = q.getSyncMetaInt(KEY_LAST_YT_HISTORY_SYNC_AT).executeAsOneOrNull() ?: 0L
+            val existingHistById = items.associate { item ->
+                item.videoId to q.getPlaybackHistoryByVideoId(item.videoId).executeAsOneOrNull()
+            }
+            // Replace cached YouTube entries strictly with the fresh YouTube snapshot on every sync.
+            q.deleteYouTubePlaybackHistory()
             items.forEachIndexed { index, item ->
                 val remoteWatchedAt = (syncNowMs - index.toLong()).coerceAtLeast(1L)
                 val existingProg = q.getProgressByVideoId(item.videoId).executeAsOneOrNull()
-                val existingHist = q.getPlaybackHistoryByVideoId(item.videoId).executeAsOneOrNull()
+                val existingHist = existingHistById[item.videoId]
 
                 val effectiveDurMs = item.durationMs.takeIf { it > 0L }
                     ?: existingProg?.durationMs?.takeIf { it > 0L }
@@ -232,14 +249,15 @@ class HistoryRepository(
                 }
 
                 if (keepLocalHist) {
-                    q.markHistoryWatchedOnYouTube(
+                    q.upsertYouTubeHistoryEntry(
+                        videoId = item.videoId,
                         title = item.title,
                         artist = item.artistName,
                         thumbnailUrl = item.thumbnailUrl,
                         durationMs = effectiveDurMs,
+                        positionMs = existingHist!!.positionMs,
                         lastPlayedAt = resolvedLastPlayed,
-                        percentWatched = pctLong,
-                        videoId = item.videoId,
+                        youtubePercentWatched = pctLong,
                     )
                 } else {
                     q.upsertYouTubeHistoryEntry(
@@ -381,8 +399,7 @@ class HistoryRepository(
     }
 
     suspend fun getUnifiedPlaybackHistory(limit: Long = 10_000L): List<PlaybackHistory> = withContext(Dispatchers.Default) {
-        q.deleteUnwatchedLocalPlaybackHistory()
-        val historyItems = q.selectAllPlaybackHistory(limit).executeAsList()
+        val historyItems = q.selectYouTubePlaybackHistory(limit).executeAsList()
         val progressMap = q.selectAllProgress().executeAsList().associateBy { it.videoId }
         mergeUnifiedHistoryWithProgress(historyItems, progressMap)
     }
@@ -397,6 +414,7 @@ class HistoryRepository(
 
     companion object {
         const val KEY_LAST_YT_HISTORY_SYNC_AT = "last_youtube_history_sync_at"
+        const val KEY_HISTORY_PURGE_V24 = "playback_history_purged_v24"
         const val AUTO_SYNC_INTERVAL_MS = 5 * 60_000L
     }
 }

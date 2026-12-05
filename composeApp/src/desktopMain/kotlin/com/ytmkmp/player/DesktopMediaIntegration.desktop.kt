@@ -40,7 +40,7 @@ class DesktopTrayController(
             val nextItem = MenuItem("Bài tiếp theo").apply { addActionListener { onNext() } }
             val prevItem = MenuItem("Bài trước").apply { addActionListener { onPrevious() } }
             val showItem = MenuItem("Hiện cửa sổ").apply { addActionListener { onShowWindow() } }
-            val exitItem = MenuItem("Quit (Thoát)").apply { addActionListener { onExit() } }
+            val exitItem = MenuItem("Thoát").apply { addActionListener { onExit() } }
 
             popup.add(trackItem)
             popup.addSeparator()

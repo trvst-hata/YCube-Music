@@ -53,7 +53,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ytmkmp.auth.AuthSession
 import com.ytmkmp.db.PlaybackHistory
-import com.ytmkmp.db.PlaybackLog
 import com.ytmkmp.player.SleepTimerMode
 import com.ytmkmp.player.SleepTimerState
 import com.ytmkmp.shuffle.ShuffleRuleConfig
@@ -82,7 +81,6 @@ fun SettingsScreen(
     session: AuthSession?,
     config: ShuffleRuleConfig,
     recentHistory: List<PlaybackHistory> = emptyList(),
-    playbackLogs: List<PlaybackLog> = emptyList(),
     audioCacheBytes: Long,
     imageCacheCount: Int,
     sleepTimerFlow: StateFlow<SleepTimerState>,
@@ -91,7 +89,6 @@ fun SettingsScreen(
     onLogout: () -> Unit,
     onSaveRules: (ShuffleRuleConfig) -> Unit,
     onClearCache: () -> Unit,
-    onClearLogs: () -> Unit = {},
     onStartSleepTimerMinutes: (Int) -> Unit,
     onStartSleepAfterCurrentTrack: () -> Unit,
     onCancelSleepTimer: () -> Unit,
@@ -290,13 +287,13 @@ fun SettingsScreen(
                     SettingsCategory.CACHE -> {
                         item("cache_audio") {
                             FlatInfoRow(
-                                title = "Audio cache",
+                                title = "Bộ nhớ đệm âm thanh",
                                 value = formatBytes(audioCacheBytes),
                             )
                         }
                         item("cache_images") {
                             FlatInfoRow(
-                                title = "Ảnh trong RAM",
+                                title = "Ảnh bìa đang lưu tạm",
                                 value = "$imageCacheCount mục",
                             )
                         }

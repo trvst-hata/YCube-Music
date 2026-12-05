@@ -566,7 +566,7 @@ private fun PlaylistSearchCard(
                 onDismissRequest = { cloneMenuOpen = false },
             ) {
                 DropdownMenuItem(
-                    text = { Text("Lưu bản sao Local (SQLite)") },
+                    text = { Text("Lưu bản sao trên máy") },
                     onClick = {
                         cloneMenuOpen = false
                         onClone(false)

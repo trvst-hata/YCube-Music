@@ -537,6 +537,7 @@ private fun PlayerControlsPanel(
                 contentDescription = track.title,
                 size = artworkSize,
                 shape = RoundedCornerShape(16.dp),
+                fallbackUrl = if (!track.isDemoTrack) "https://i.ytimg.com/vi/${track.videoId}/hqdefault.jpg" else null,
                 onBitmapLoaded = onBitmapLoaded,
             )
         }
@@ -566,7 +567,7 @@ private fun PlayerControlsPanel(
             IconButton(onClick = onToggleLike) {
                 Icon(
                     imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = "Thả tim (Like trên YTM)",
+                    contentDescription = "Thích bài hát",
                     tint = if (isLiked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -1106,6 +1107,7 @@ private fun QueuePanel(
                     url = item.resolvedThumbnailUrl,
                     contentDescription = item.title,
                     size = 38.dp,
+                    fallbackUrl = if (!item.isDemoTrack) "https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg" else null,
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {

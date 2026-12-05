@@ -361,13 +361,15 @@ fun HistoryScreen(
                             "${item.artist} • $posLabel/$durLabel"
                         }
 
+                        val resolvedFallbackThumb = "https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg"
                         val resolvedThumb = item.thumbnailUrl?.takeIf { it.isNotBlank() }
-                            ?: "https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg"
+                            ?: resolvedFallbackThumb
 
                         MediaTrackRow(
                             title = item.title,
                             subtitle = subtitle,
                             thumbnailUrl = resolvedThumb,
+                            fallbackThumbnailUrl = resolvedFallbackThumb,
                             progressRatio = ratio,
                             isWatched = watched,
                             badgeText = badge,

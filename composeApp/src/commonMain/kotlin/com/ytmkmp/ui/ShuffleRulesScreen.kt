@@ -41,7 +41,7 @@ fun ShuffleRulesScreen(
     var artistSpacing by remember(config) { mutableStateOf(config.avoidSameArtistAdjacent) }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Text("Cấu hình luật trộn bài (Rule-based Shuffle)", style = MaterialTheme.typography.titleMedium)
+        Text("Cấu hình luật trộn bài", style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(12.dp))
 
         Surface(
@@ -54,7 +54,7 @@ fun ShuffleRulesScreen(
                 modifier = Modifier.padding(16.dp),
             ) {
                 RuleToggleRow(
-                    title = "Chia chu kỳ phát (Cycle Non-Repeat)",
+                    title = "Chia chu kỳ phát",
                     subtitle = "Không lặp lại bài đã nghe trong chu kỳ hiện tại; tự qua vòng mới khi nghe hết.",
                     checked = cycleEnabled,
                     onCheckedChange = { cycleEnabled = it },
@@ -66,8 +66,8 @@ fun ShuffleRulesScreen(
                     onCheckedChange = { preferLowPlay = it },
                 )
                 RuleToggleRow(
-                    title = "Chống lặp nghệ sĩ liên tiếp (Artist Spacing)",
-                    subtitle = "Rải đều nghệ sĩ bằng Max-Heap để 2 bài cùng nghệ sĩ không đứng cạnh nhau.",
+                    title = "Chống lặp nghệ sĩ liên tiếp",
+                    subtitle = "Rải đều nghệ sĩ để 2 bài cùng nghệ sĩ không đứng cạnh nhau.",
                     checked = artistSpacing,
                     onCheckedChange = { artistSpacing = it },
                 )

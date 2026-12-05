@@ -61,7 +61,6 @@ import com.ytmkmp.data.PlaylistRepository
 import com.ytmkmp.data.PlaylistStats
 import com.ytmkmp.data.createDatabase
 import com.ytmkmp.db.PlaybackHistory
-import com.ytmkmp.db.PlaybackLog
 import com.ytmkmp.db.PlaybackProgress
 import com.ytmkmp.db.TrackEntity
 import com.ytmkmp.player.PureTuberBrowserTrackerHost
@@ -154,7 +153,6 @@ fun YtmKmpApp(
     var recentHistory by remember { mutableStateOf<List<PlaybackHistory>>(emptyList()) }
     var syncingYouTubeHistory by remember { mutableStateOf(false) }
     var lastYouTubeSyncAtMs by remember { mutableStateOf(0L) }
-    var playbackLogs by remember { mutableStateOf<List<PlaybackLog>>(emptyList()) }
     var audioCacheBytes by remember { mutableStateOf(0L) }
     var imageCacheCount by remember { mutableStateOf(0) }
     var delayedHistoryRefreshJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -179,7 +177,6 @@ fun YtmKmpApp(
         shuffleRules = repository.getShuffleRules()
         recentHistory = repository.getUnifiedPlaybackHistory()
         lastYouTubeSyncAtMs = repository.getLastYouTubeSyncAt()
-        playbackLogs = repository.getRecentPlaybackLogs()
         recentSearchQueries = repository.getRecentSearchQueries()
         audioCacheBytes = audioEngine.getCacheSizeBytes()
         imageCacheCount = ImageMemoryCache.count()
@@ -206,7 +203,6 @@ fun YtmKmpApp(
             onProgressPersisted = {
                 trackProgressMap = repository.getAllPlaybackProgressMap()
                 recentHistory = repository.getUnifiedPlaybackHistory()
-                playbackLogs = repository.getRecentPlaybackLogs()
                 playlists = repository.getAllPlaylistsWithStats()
                 activePlaylistId?.let { pid ->
                     tracks = repository.getTracks(pid)
@@ -306,8 +302,9 @@ fun YtmKmpApp(
 
     delayedSyncTrigger.value = { syncYouTubeHistory(notifyUser = false, force = true) }
 
-    // Initial DB load, demo seed, & Cold Start session restore (paused state)
+    // Initial DB load, one-time stale history purge, demo seed, & Cold Start session restore (paused state)
     LaunchedEffect(Unit) {
+        repository.ensureOneTimeHistoryPurgeIfNeeded()
         repository.seedDemoDataIfEmpty()
         refreshLocalState()
         controller.restoreColdStartSession()
@@ -1016,7 +1013,6 @@ fun YtmKmpApp(
                                     session = session,
                                     config = shuffleRules,
                                     recentHistory = recentHistory,
-                                    playbackLogs = playbackLogs,
                                     audioCacheBytes = audioCacheBytes,
                                     imageCacheCount = imageCacheCount,
                                     sleepTimerFlow = controller.sleepTimer,
@@ -1025,7 +1021,7 @@ fun YtmKmpApp(
                                     onLogout = {
                                         authStorage.clearSession()
                                         session = null
-                                        showMessage("Đã đăng xuất khỏi bộ nhớ local.")
+                                        showMessage("Đã đăng xuất.")
                                     },
                                     onSaveRules = { updated ->
                                         scope.launch {
@@ -1038,14 +1034,7 @@ fun YtmKmpApp(
                                         ImageMemoryCache.clear()
                                         audioCacheBytes = controller.getAudioCacheSizeBytes()
                                         imageCacheCount = ImageMemoryCache.count()
-                                        showMessage("Đã xóa cache (${freed / 1024} KB audio + RAM ảnh bìa).")
-                                    },
-                                    onClearLogs = {
-                                        scope.launch {
-                                            repository.clearPlaybackLogs()
-                                            playbackLogs = emptyList()
-                                            showMessage("Đã xóa nhật ký phát.")
-                                        }
+                                        showMessage("Đã giải phóng ${freed / 1024} KB bộ nhớ đệm.")
                                     },
                                     onStartSleepTimerMinutes = { mins -> controller.startSleepTimerMinutes(mins) },
                                     onStartSleepAfterCurrentTrack = { controller.startSleepAfterCurrentTrack() },

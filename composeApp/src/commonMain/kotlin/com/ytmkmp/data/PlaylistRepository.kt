@@ -702,6 +702,9 @@ class PlaylistRepository(
 
     suspend fun getLastYouTubeSyncAt(): Long = historyRepository.getLastYouTubeSyncAt()
 
+    suspend fun ensureOneTimeHistoryPurgeIfNeeded(): Boolean =
+        historyRepository.ensureOneTimeHistoryPurgeIfNeeded()
+
     suspend fun shouldAutoSyncYouTubeHistory(
         nowMs: Long = currentUnixMillis(),
         minIntervalMs: Long = HistoryRepository.AUTO_SYNC_INTERVAL_MS,
