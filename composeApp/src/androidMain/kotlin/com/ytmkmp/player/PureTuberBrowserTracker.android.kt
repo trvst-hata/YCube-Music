@@ -1,14 +1,18 @@
 package com.ytmkmp.player
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.util.Log
+import android.view.MotionEvent
+import android.view.View
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -17,20 +21,31 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.ytmkmp.auth.AuthSession
 import com.ytmkmp.auth.currentUnixMillis
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONObject
+import org.json.JSONTokener
 import kotlin.math.abs
 
-private const val RECAP_LOG_TAG = "HiddenRecapTracker"
+private const val PURE_TUBER_LOG_TAG = "PureTuberBrowserTracker"
+
+/**
+ * Full-size foreground-active WebView that ignores all touch/focus input so it sits cleanly
+ * underneath the opaque app background (`zIndex(-1f)`) without triggering Chromium occlusion throttling.
+ */
+private class NonInteractiveBackgroundWebView(context: Context) : WebView(context) {
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean = false
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent?): Boolean = false
+}
 
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
-actual fun HiddenRecapTrackerHost(
+actual fun PureTuberBrowserTrackerHost(
     session: AuthSession?,
     playerState: PlayerUiState,
     progressFlow: StateFlow<PlaybackProgressState>,
@@ -39,8 +54,8 @@ actual fun HiddenRecapTrackerHost(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     val controller = remember {
-        HiddenRecapTrackerController(
-            bridge = object : HiddenRecapWebBridge {
+        PureTuberBrowserController(
+            bridge = object : PureTuberBrowserBridge {
                 override fun syncCookies(session: AuthSession) {
                     val cm = CookieManager.getInstance()
                     cm.setAcceptCookie(true)
@@ -61,7 +76,7 @@ actual fun HiddenRecapTrackerHost(
                 override fun loadUrl(url: String) {
                     val wv = webViewRef ?: return
                     wv.post {
-                        Log.d(RECAP_LOG_TAG, "loadUrl=$url")
+                        Log.d(PURE_TUBER_LOG_TAG, "loadUrl=$url")
                         wv.loadUrl(url)
                     }
                 }
@@ -136,29 +151,31 @@ actual fun HiddenRecapTrackerHost(
             delay(5_000L)
             probeCount++
             wv.post {
-                wv.evaluateJavascript(HiddenRecapTrackerController.buildPlaybackProbeScript()) { raw ->
+                wv.evaluateJavascript(PureTuberBrowserController.buildPlaybackProbeScript()) { raw ->
                     if (raw.isNullOrBlank() || raw == "null") return@evaluateJavascript
                     val jsonStr = runCatching {
                         if (raw.startsWith("\"") && raw.endsWith("\"") && raw.length >= 2) {
-                            org.json.JSONTokener(raw).nextValue() as? String ?: raw
+                            JSONTokener(raw).nextValue() as? String ?: raw
                         } else {
                             raw
                         }
                     }.getOrDefault(raw)
-                    Log.d(RECAP_LOG_TAG, "VIDEO_STATE probe=$probeCount $jsonStr")
-                    val obj = runCatching { org.json.JSONObject(jsonStr) }.getOrNull() ?: return@evaluateJavascript
+                    Log.d(PURE_TUBER_LOG_TAG, "VIDEO_STATE probe=$probeCount $jsonStr")
+                    val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return@evaluateJavascript
                     val hasVideo = obj.optBoolean("hasVideo", false)
                     val paused = obj.optBoolean("paused", true)
+                    val unavailable = obj.optBoolean("unavailable", false)
                     val currentTime = obj.optDouble("currentTime", -1.0)
-                    if (
-                        probeCount >= 2 &&
-                        controller.pageLoaded &&
+                    val shouldFallback = controller.pageLoaded &&
                         controller.isPlaying &&
-                        !controller.usingWwwFallback &&
-                        (!hasVideo || (paused && currentTime <= 0.5) || currentTime < 0.0)
-                    ) {
-                        Log.w(RECAP_LOG_TAG, "Playback stalled on music.youtube.com, switching to www fallback")
-                        controller.triggerWwwFallback()
+                        !controller.usingMobileFallback &&
+                        (unavailable || (probeCount >= 2 && (!hasVideo || (paused && currentTime <= 0.5) || currentTime < 0.0)))
+                    if (shouldFallback) {
+                        Log.w(
+                            PURE_TUBER_LOG_TAG,
+                            "Switching to mobile YouTube fallback (m.youtube.com), unavailable=$unavailable",
+                        )
+                        controller.triggerMobileFallback()
                     }
                 }
             }
@@ -170,7 +187,7 @@ actual fun HiddenRecapTrackerHost(
             controller.release()
             webViewRef?.let { wv ->
                 wv.stopLoading()
-                wv.loadUrl(HiddenRecapTrackerController.ABOUT_BLANK)
+                wv.loadUrl(PureTuberBrowserController.ABOUT_BLANK)
                 wv.destroy()
             }
             webViewRef = null
@@ -179,15 +196,13 @@ actual fun HiddenRecapTrackerHost(
 
     if (session != null && session.hasRequiredCookies) {
         AndroidView(
-            modifier = modifier
-                .size(1.dp)
-                .alpha(0f),
+            modifier = modifier.fillMaxSize(),
             factory = { ctx ->
-                WebView(ctx).apply {
+                NonInteractiveBackgroundWebView(ctx).apply {
+                    isClickable = false
                     isFocusable = false
                     isFocusableInTouchMode = false
-                    isClickable = false
-                    setOnTouchListener { _, _ -> false }
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
 
                     val cm = CookieManager.getInstance()
                     cm.setAcceptCookie(true)
@@ -195,11 +210,25 @@ actual fun HiddenRecapTrackerHost(
 
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.databaseEnabled = true
                     settings.mediaPlaybackRequiresUserGesture = false
-                    settings.userAgentString = HiddenRecapTrackerController.BROWSER_USER_AGENT
                     settings.loadsImagesAutomatically = true
                     settings.blockNetworkImage = false
-                    webChromeClient = WebChromeClient()
+                    settings.userAgentString = PureTuberBrowserController.sanitizeUserAgent(
+                        PureTuberBrowserController.MOBILE_CHROME_USER_AGENT,
+                    )
+
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                            if (consoleMessage != null) {
+                                Log.d(
+                                    PURE_TUBER_LOG_TAG,
+                                    "CONSOLE [${consoleMessage.messageLevel()}] ${consoleMessage.message()}",
+                                )
+                            }
+                            return super.onConsoleMessage(consoleMessage)
+                        }
+                    }
 
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(
@@ -214,7 +243,7 @@ actual fun HiddenRecapTrackerHost(
                             val reqUrl = request?.url?.toString()
                             if (reqUrl != null) {
                                 if (request.isForMainFrame) {
-                                    Log.d(RECAP_LOG_TAG, "NAV url=${reqUrl.take(180)}")
+                                    Log.d(PURE_TUBER_LOG_TAG, "NAV url=${reqUrl.take(180)}")
                                 }
                                 if (
                                     reqUrl.contains("/api/stats/playback") ||
@@ -222,14 +251,14 @@ actual fun HiddenRecapTrackerHost(
                                     reqUrl.contains("youtubei/v1/player") ||
                                     reqUrl.contains("youtubei/v1/next")
                                 ) {
-                                    Log.d(RECAP_LOG_TAG, "STATS_PING url=${reqUrl.take(180)}")
+                                    Log.d(PURE_TUBER_LOG_TAG, "STATS_PING url=${reqUrl.take(180)}")
                                 }
                             }
                             return null
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
-                            Log.d(RECAP_LOG_TAG, "onPageFinished url=$url")
+                            Log.d(PURE_TUBER_LOG_TAG, "onPageFinished url=$url")
                             controller.onPageFinished(url)
                         }
                     }

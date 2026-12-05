@@ -11,6 +11,38 @@ import com.ytmkmp.player.QueueTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/**
+ * Merges cached [PlaybackHistory] rows with local [PlaybackProgress] snapshots by `videoId`,
+ * preserving active paused timestamps and YouTube completion metadata sorted by most recent activity.
+ */
+fun mergeUnifiedHistoryWithProgress(
+    historyItems: List<PlaybackHistory>,
+    progressMap: Map<String, PlaybackProgress>,
+): List<PlaybackHistory> {
+    if (historyItems.isEmpty()) return emptyList()
+    return historyItems.map { item ->
+        val prog = progressMap[item.videoId] ?: return@map item
+        val resolvedDuration = maxOf(item.durationMs, prog.durationMs)
+        val resolvedMaxPos = maxOf(item.maxPositionMs, item.positionMs, prog.positionMs)
+        val resolvedPos = when {
+            prog.updatedAt > item.lastPlayedAt && prog.positionMs > 0L -> prog.positionMs
+            item.positionMs <= 0L && prog.positionMs > 0L -> prog.positionMs
+            else -> item.positionMs
+        }
+        val resolvedYtWatched = if (item.isWatchedOnYouTube != 0L || prog.isWatchedOnYouTube != 0L) 1L else 0L
+        val resolvedYtPct = maxOf(item.youtubePercentWatched, prog.youtubePercentWatched)
+        val resolvedLastPlayed = maxOf(item.lastPlayedAt, prog.updatedAt)
+        item.copy(
+            durationMs = resolvedDuration,
+            positionMs = resolvedPos,
+            maxPositionMs = resolvedMaxPos,
+            lastPlayedAt = resolvedLastPlayed,
+            isWatchedOnYouTube = resolvedYtWatched,
+            youtubePercentWatched = resolvedYtPct,
+        )
+    }.sortedByDescending { it.lastPlayedAt }
+}
+
 internal fun isLocalProgressNewerThanSync(
     existing: PlaybackProgress?,
     remotePositionMs: Long,
@@ -56,8 +88,27 @@ class HistoryRepository(
         maxPages: Int = 100,
         syncNowMs: Long = currentUnixMillis(),
     ): Int {
-        val remoteItems = client.fetchYouTubeWatchHistory(session = session, maxPages = maxPages)
-        return mergeYouTubeHistoryItems(items = remoteItems, syncNowMs = syncNowMs)
+        val musicItems = runCatching {
+            client.fetchYouTubeMusicHistory(session = session, maxPages = 2)
+        }.getOrDefault(emptyList())
+        val watchItems = client.fetchYouTubeWatchHistory(session = session, maxPages = maxPages)
+        val combined = linkedMapOf<String, YouTubeHistoryItem>()
+        for (item in musicItems + watchItems) {
+            val prev = combined[item.videoId]
+            if (prev == null) {
+                combined[item.videoId] = item
+            } else {
+                val effectiveDurMs = maxOf(prev.durationMs, item.durationMs)
+                val effectivePct = maxOf(prev.percentDurationWatched, item.percentDurationWatched)
+                val effectivePosMs = maxOf(prev.watchedPositionMs, item.watchedPositionMs)
+                combined[item.videoId] = prev.copy(
+                    durationMs = effectiveDurMs,
+                    percentDurationWatched = effectivePct,
+                    watchedPositionMs = effectivePosMs,
+                )
+            }
+        }
+        return mergeYouTubeHistoryItems(items = combined.values.toList(), syncNowMs = syncNowMs)
     }
 
     suspend fun mergeYouTubeHistoryItems(
@@ -259,6 +310,12 @@ class HistoryRepository(
 
     suspend fun getPlaybackHistory(limit: Long = 10_000L): List<PlaybackHistory> = withContext(Dispatchers.Default) {
         q.selectAllPlaybackHistory(limit).executeAsList()
+    }
+
+    suspend fun getUnifiedPlaybackHistory(limit: Long = 10_000L): List<PlaybackHistory> = withContext(Dispatchers.Default) {
+        val historyItems = q.selectAllPlaybackHistory(limit).executeAsList()
+        val progressMap = q.selectAllProgress().executeAsList().associateBy { it.videoId }
+        mergeUnifiedHistoryWithProgress(historyItems, progressMap)
     }
 
     suspend fun deletePlaybackHistoryItem(videoId: String) = withContext(Dispatchers.Default) {

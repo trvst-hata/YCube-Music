@@ -6,11 +6,10 @@ import com.ytmkmp.auth.AuthSession
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Desktop fallback: Desktop playback already uses InnerTubeClient.reportPlaybackStart/reportWatchtime
- * without spawning a redundant embedded JavaFX browser instance during normal playback.
+ * Desktop fallback: Desktop playback reports stats via InnerTube without an embedded background browser.
  */
 @Composable
-actual fun HiddenRecapTrackerHost(
+actual fun PureTuberBrowserTrackerHost(
     session: AuthSession?,
     playerState: PlayerUiState,
     progressFlow: StateFlow<PlaybackProgressState>,

@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DoneAll
@@ -32,9 +31,9 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -44,6 +43,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,20 +72,15 @@ fun isHistoryItemWatched(item: PlaybackHistory): Boolean = isConsideredWatched(
     isWatchedOnYouTube = item.isWatchedOnYouTube != 0L,
 )
 
-fun filterPlaybackHistory(
+fun filterUnifiedHistory(
     items: List<PlaybackHistory>,
-    tab: HistoryFilterTab,
     hideWatched: Boolean = false,
     query: String = "",
 ): List<PlaybackHistory> {
-    val tabFiltered = when (tab) {
-        HistoryFilterTab.LOCAL -> items
-        HistoryFilterTab.YOUTUBE -> items.filter { it.isWatchedOnYouTube != 0L }
-    }
     val watchedFiltered = if (hideWatched) {
-        tabFiltered.filterNot(::isHistoryItemWatched)
+        items.filterNot(::isHistoryItemWatched)
     } else {
-        tabFiltered
+        items
     }
     val trimmed = query.trim()
     if (trimmed.isEmpty()) return watchedFiltered
@@ -101,6 +96,19 @@ fun filterPlaybackHistory(
         val combined = "$titleNorm $artistNorm"
         tokens.all { combined.contains(it) }
     }
+}
+
+fun filterPlaybackHistory(
+    items: List<PlaybackHistory>,
+    tab: HistoryFilterTab,
+    hideWatched: Boolean = false,
+    query: String = "",
+): List<PlaybackHistory> {
+    val tabFiltered = when (tab) {
+        HistoryFilterTab.LOCAL -> items
+        HistoryFilterTab.YOUTUBE -> items.filter { it.isWatchedOnYouTube != 0L }
+    }
+    return filterUnifiedHistory(items = tabFiltered, hideWatched = hideWatched, query = query)
 }
 
 @Composable
@@ -154,30 +162,28 @@ fun YouTubeWatchedBadge(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
     historyItems: List<PlaybackHistory>,
     authenticated: Boolean,
     syncingYouTubeHistory: Boolean,
-    lastYouTubeSyncAtMs: Long = 0L,
-    onSyncYouTubeHistory: () -> Unit,
+    onRefreshHistory: () -> Unit = {},
     onPlayHistoryItem: (PlaybackHistory, resumeFromSaved: Boolean) -> Unit,
     onDeleteHistoryItem: (String) -> Unit,
     onClearAllHistory: () -> Unit,
 ) {
-    var selectedTab by remember { mutableStateOf(HistoryFilterTab.LOCAL) }
     var hideWatched by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var openMenuVideoId by remember { mutableStateOf<String?>(null) }
 
-    val ytCount = remember(historyItems) { historyItems.count { it.isWatchedOnYouTube != 0L } }
     val watchedCount = remember(historyItems) { historyItems.count(::isHistoryItemWatched) }
-    val visibleItems = remember(historyItems, selectedTab, hideWatched, searchQuery) {
-        filterPlaybackHistory(historyItems, selectedTab, hideWatched, searchQuery)
+    val visibleItems = remember(historyItems, hideWatched, searchQuery) {
+        filterUnifiedHistory(historyItems, hideWatched, searchQuery)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Compact Header + Single Horizontal Chip Bar
+        // Unified History Header + Filter Controls (no 2-tab switcher or manual sync button)
         Surface(
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier.fillMaxWidth().wrapContentHeight(),
@@ -199,22 +205,6 @@ fun HistoryScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f).padding(start = 4.dp),
                     )
-                    if (authenticated) {
-                        if (syncingYouTubeHistory) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.padding(horizontal = 10.dp).size(18.dp),
-                            )
-                        } else {
-                            IconButton(onClick = onSyncYouTubeHistory) {
-                                Icon(
-                                    Icons.Default.CloudSync,
-                                    contentDescription = "Đồng bộ YT",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
-                    }
                     if (historyItems.isNotEmpty()) {
                         IconButton(onClick = onClearAllHistory) {
                             Icon(
@@ -244,201 +234,179 @@ fun HistoryScreen(
                     )
                 }
 
-                LazyRow(
+                Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().wrapContentHeight(),
                 ) {
-                    item("tab_local") {
-                        FilterChip(
-                            selected = selectedTab == HistoryFilterTab.LOCAL,
-                            onClick = { selectedTab = HistoryFilterTab.LOCAL },
-                            label = {
-                                Text(
-                                    text = "${HistoryFilterTab.LOCAL.label} (${historyItems.size})",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                        )
-                    }
-                    item("tab_youtube") {
-                        FilterChip(
-                            selected = selectedTab == HistoryFilterTab.YOUTUBE,
-                            onClick = { selectedTab = HistoryFilterTab.YOUTUBE },
-                            label = {
-                                Text(
-                                    text = "${HistoryFilterTab.YOUTUBE.label} ($ytCount)",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                        )
-                    }
-                    item("hide_watched") {
-                        FilterChip(
-                            selected = hideWatched,
-                            onClick = { hideWatched = !hideWatched },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (hideWatched) Icons.Default.VisibilityOff else Icons.Default.DoneAll,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = "Ẩn đã nghe ($watchedCount)",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                        )
-                    }
+                    FilterChip(
+                        selected = hideWatched,
+                        onClick = { hideWatched = !hideWatched },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (hideWatched) Icons.Default.VisibilityOff else Icons.Default.DoneAll,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = "Ẩn đã nghe ($watchedCount)",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                    )
                 }
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-        if (visibleItems.isEmpty()) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+        PullToRefreshBox(
+            isRefreshing = syncingYouTubeHistory,
+            onRefresh = onRefreshHistory,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
+            if (visibleItems.isEmpty()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize().padding(24.dp),
                 ) {
-                    Icon(
-                        Icons.Default.History,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    val emptyMsg = when {
-                        searchQuery.isNotBlank() && historyItems.isNotEmpty() ->
-                            "Không tìm thấy mục nào khớp \"$searchQuery\"."
-                        hideWatched && historyItems.isNotEmpty() ->
-                            "Tất cả mục đều đã nghe xong."
-                        selectedTab == HistoryFilterTab.YOUTUBE && !authenticated ->
-                            "Đăng nhập để đồng bộ lịch sử YouTube."
-                        selectedTab == HistoryFilterTab.YOUTUBE ->
-                            "Chưa có dữ liệu YouTube. Bấm Đồng bộ YT."
-                        else ->
-                            "Chưa có lịch sử phát."
-                    }
-                    Text(
-                        text = emptyMsg,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
-                    if (searchQuery.isNotBlank() && historyItems.isNotEmpty()) {
-                        OutlinedButton(onClick = { searchQuery = "" }) {
-                            Text("Xóa bộ lọc")
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.History,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val emptyMsg = when {
+                            searchQuery.isNotBlank() && historyItems.isNotEmpty() ->
+                                "Không tìm thấy mục nào khớp \"$searchQuery\"."
+                            hideWatched && historyItems.isNotEmpty() ->
+                                "Tất cả mục đều đã nghe xong."
+                            !authenticated ->
+                                "Chưa có lịch sử phát. Đăng nhập để đồng bộ lịch sử YouTube theo thời gian thực."
+                            else ->
+                                "Chưa có lịch sử phát."
                         }
-                    } else if (selectedTab == HistoryFilterTab.YOUTUBE && authenticated) {
-                        OutlinedButton(onClick = onSyncYouTubeHistory, enabled = !syncingYouTubeHistory) {
-                            Text("Đồng bộ YT")
+                        Text(
+                            text = emptyMsg,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        if (searchQuery.isNotBlank() && historyItems.isNotEmpty()) {
+                            OutlinedButton(onClick = { searchQuery = "" }) {
+                                Text("Xóa bộ lọc")
+                            }
                         }
                     }
                 }
-            }
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(vertical = 4.dp),
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            ) {
-                items(visibleItems, key = { it.videoId }, contentType = { "playback_history_row" }) { item ->
-                    val watched = isHistoryItemWatched(item)
-                    val ratio = when {
-                        item.durationMs > 0L && item.positionMs > 0L ->
-                            (item.positionMs.toFloat() / item.durationMs.toFloat()).coerceIn(0f, 1f)
-                        item.youtubePercentWatched > 0L ->
-                            (item.youtubePercentWatched.toFloat() / 100f).coerceIn(0f, 1f)
-                        else -> 0f
-                    }
-                    val canResume = item.positionMs > 5_000L &&
-                        (item.durationMs <= 0L || item.positionMs < (item.durationMs * 0.95).toLong())
-                    val posLabel = formatMmSs((item.positionMs / 1000L).toInt())
-                    val durLabel = if (item.durationMs > 0L) formatMmSs((item.durationMs / 1000L).toInt()) else "--:--"
-                    val badge = when {
-                        item.isWatchedOnYouTube != 0L && item.youtubePercentWatched > 0L -> "YT ${item.youtubePercentWatched}%"
-                        item.isWatchedOnYouTube != 0L -> "YT"
-                        watched -> "Đã nghe"
-                        else -> null
-                    }
-                    val subtitle = "${item.artist} • $posLabel/$durLabel"
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(visibleItems, key = { it.videoId }, contentType = { "playback_history_row" }) { item ->
+                        val watched = isHistoryItemWatched(item)
+                        val ratio = when {
+                            item.durationMs > 0L && item.positionMs > 0L ->
+                                (item.positionMs.toFloat() / item.durationMs.toFloat()).coerceIn(0f, 1f)
+                            item.youtubePercentWatched > 0L ->
+                                (item.youtubePercentWatched.toFloat() / 100f).coerceIn(0f, 1f)
+                            else -> 0f
+                        }
+                        val canResume = item.positionMs > 5_000L &&
+                            (item.durationMs <= 0L || item.positionMs < (item.durationMs * 0.95).toLong())
+                        val posLabel = formatMmSs((item.positionMs / 1000L).toInt())
+                        val durLabel = if (item.durationMs > 0L) formatMmSs((item.durationMs / 1000L).toInt()) else "--:--"
+                        val badge = when {
+                            watched && item.isWatchedOnYouTube != 0L && item.youtubePercentWatched > 0L ->
+                                "YT ${item.youtubePercentWatched}%"
+                            watched -> "Đã nghe hết"
+                            canResume -> "PAUSED $posLabel"
+                            item.isWatchedOnYouTube != 0L -> "YT"
+                            else -> null
+                        }
+                        val subtitle = if (canResume) {
+                            "${item.artist} • PAUSED $posLabel/$durLabel"
+                        } else {
+                            "${item.artist} • $posLabel/$durLabel"
+                        }
 
-                    MediaTrackRow(
-                        title = item.title,
-                        subtitle = subtitle,
-                        thumbnailUrl = item.thumbnailUrl,
-                        progressRatio = ratio,
-                        isWatched = watched,
-                        badgeText = badge,
-                        badgeIsPrimary = item.isWatchedOnYouTube != 0L,
-                        onClick = { onPlayHistoryItem(item, canResume) },
-                        trailingContent = {
-                            Box {
-                                IconButton(
-                                    onClick = { openMenuVideoId = item.videoId },
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Default.MoreVert,
-                                        contentDescription = "Thao tác",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = openMenuVideoId == item.videoId,
-                                    onDismissRequest = { openMenuVideoId = null },
-                                ) {
-                                    if (canResume) {
+                        MediaTrackRow(
+                            title = item.title,
+                            subtitle = subtitle,
+                            thumbnailUrl = item.thumbnailUrl,
+                            progressRatio = ratio,
+                            isWatched = watched,
+                            badgeText = badge,
+                            badgeIsPrimary = item.isWatchedOnYouTube != 0L || canResume,
+                            onClick = { onPlayHistoryItem(item, canResume) },
+                            trailingContent = {
+                                Box {
+                                    IconButton(
+                                        onClick = { openMenuVideoId = item.videoId },
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.MoreVert,
+                                            contentDescription = "Thao tác",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = openMenuVideoId == item.videoId,
+                                        onDismissRequest = { openMenuVideoId = null },
+                                    ) {
+                                        if (canResume) {
+                                            DropdownMenuItem(
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Default.PlayArrow,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                },
+                                                text = { Text("Phát tiếp ($posLabel)") },
+                                                onClick = {
+                                                    openMenuVideoId = null
+                                                    onPlayHistoryItem(item, true)
+                                                },
+                                            )
+                                        }
+                                        DropdownMenuItem(
+                                            leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                                            text = { Text("Phát từ đầu") },
+                                            onClick = {
+                                                openMenuVideoId = null
+                                                onPlayHistoryItem(item, false)
+                                            },
+                                        )
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                                         DropdownMenuItem(
                                             leadingIcon = {
                                                 Icon(
-                                                    Icons.Default.PlayArrow,
+                                                    Icons.Default.DeleteOutline,
                                                     contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    tint = MaterialTheme.colorScheme.error,
                                                 )
                                             },
-                                            text = { Text("Phát tiếp ($posLabel)") },
+                                            text = { Text("Xóa khỏi lịch sử", color = MaterialTheme.colorScheme.error) },
                                             onClick = {
                                                 openMenuVideoId = null
-                                                onPlayHistoryItem(item, true)
+                                                onDeleteHistoryItem(item.videoId)
                                             },
                                         )
                                     }
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
-                                        text = { Text("Phát từ đầu") },
-                                        onClick = {
-                                            openMenuVideoId = null
-                                            onPlayHistoryItem(item, false)
-                                        },
-                                    )
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
-                                    DropdownMenuItem(
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Default.DeleteOutline,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error,
-                                            )
-                                        },
-                                        text = { Text("Xóa khỏi lịch sử", color = MaterialTheme.colorScheme.error) },
-                                        onClick = {
-                                            openMenuVideoId = null
-                                            onDeleteHistoryItem(item.videoId)
-                                        },
-                                    )
                                 }
-                            }
-                        },
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                            },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    }
                 }
             }
         }

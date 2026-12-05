@@ -40,6 +40,7 @@ data class PlaylistStats(
     val playedTracks: Int,
     val resumeState: PlaylistResumeState? = null,
     val resumeTrackTitle: String? = null,
+    val thumbnailUrl: String? = null,
 )
 
 @Immutable
@@ -75,6 +76,8 @@ class PlaylistRepository(
                 tracks.firstOrNull { it.videoId == r.videoId }?.title
                     ?: tracks.getOrNull(r.trackIndex.toInt())?.title
             }
+            val coverVid = (resume?.videoId ?: tracks.firstOrNull()?.videoId)
+                ?.takeIf { it.isNotBlank() && !it.startsWith("d") }
             PlaylistStats(
                 playlist = pl,
                 totalTracks = tracks.size,
@@ -88,6 +91,7 @@ class PlaylistRepository(
                 },
                 resumeState = resume,
                 resumeTrackTitle = resumeTitle,
+                thumbnailUrl = coverVid?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" },
             )
         }
     }
@@ -755,6 +759,9 @@ class PlaylistRepository(
 
     suspend fun getPlaybackHistory(limit: Long = 10_000L): List<PlaybackHistory> =
         historyRepository.getPlaybackHistory(limit)
+
+    suspend fun getUnifiedPlaybackHistory(limit: Long = 10_000L): List<PlaybackHistory> =
+        historyRepository.getUnifiedPlaybackHistory(limit)
 
     suspend fun deletePlaybackHistoryItem(videoId: String) =
         historyRepository.deletePlaybackHistoryItem(videoId)

@@ -25,7 +25,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Check
@@ -164,6 +166,7 @@ fun LibraryScreen(
     selectedTrackIds: Set<Long>,
     busy: Boolean,
     onSelectPlaylist: (String) -> Unit,
+    onNavigateBackToPlaylists: () -> Unit = {},
     onToggleSelectTrack: (Long) -> Unit,
     onToggleSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
@@ -252,7 +255,7 @@ fun LibraryScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     items(playlists, key = { it.playlist.id }, contentType = { "sidebar_playlist" }) { stats ->
-                        PlaylistCardItem(
+                        VerticalPlaylistRow(
                             stats = stats,
                             selected = stats.playlist.id == activePlaylistId,
                             onClick = { onSelectPlaylist(stats.playlist.id) },
@@ -269,6 +272,8 @@ fun LibraryScreen(
                 trackProgressMap = trackProgressMap,
                 selectedTrackIds = selectedTrackIds,
                 busy = busy,
+                showBackButton = false,
+                onNavigateBack = {},
                 showPushMenu = showPushMenu,
                 onShowPushMenuChange = { showPushMenu = it },
                 onToggleSelectTrack = onToggleSelectTrack,
@@ -313,83 +318,150 @@ fun LibraryScreen(
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
-    } else {
-        // Mobile Portrait Layout: compact natural height playlist strip, single weight(1f) on track list
+    } else if (activeStats == null) {
+        // Tier 1: Master Vertical Playlist List
         Column(modifier = Modifier.fillMaxSize()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .wrapContentHeight(),
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth().wrapContentHeight(),
             ) {
-                items(playlists, key = { it.playlist.id }, contentType = { "mobile_playlist_chip" }) { stats ->
-                    PlaylistChip(
-                        stats = stats,
-                        selected = stats.playlist.id == activePlaylistId,
-                        onClick = { onSelectPlaylist(stats.playlist.id) },
-                    )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    item("import_playlist") {
+                        OutlinedButton(
+                            onClick = { showImportDialog = true },
+                            enabled = !busy,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Link,
+                                contentDescription = null,
+                                modifier = Modifier.padding(end = 4.dp).size(16.dp),
+                            )
+                            Text("Tìm / Import Playlist", maxLines = 1)
+                        }
+                    }
+                    item("create_playlist") {
+                        OutlinedButton(
+                            onClick = onOpenCreatePlaylist,
+                            enabled = !busy,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Add,
+                                contentDescription = null,
+                                modifier = Modifier.padding(end = 4.dp).size(16.dp),
+                            )
+                            Text("Tạo mới", maxLines = 1)
+                        }
+                    }
+                    item("sync_library") {
+                        Button(
+                            onClick = onSyncLibrary,
+                            enabled = !busy,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.CloudSync,
+                                contentDescription = null,
+                                modifier = Modifier.padding(end = 4.dp).size(16.dp),
+                            )
+                            Text("Đồng bộ YT", maxLines = 1)
+                        }
+                    }
                 }
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-            TrackListPane(
-                activeStats = activeStats,
-                playlists = playlists,
-                tracks = tracks,
-                trackProgressMap = trackProgressMap,
-                selectedTrackIds = selectedTrackIds,
-                busy = busy,
-                showPushMenu = showPushMenu,
-                onShowPushMenuChange = { showPushMenu = it },
-                onToggleSelectTrack = onToggleSelectTrack,
-                onToggleSelectAll = onToggleSelectAll,
-                onClearSelection = onClearSelection,
-                onSyncLibrary = onSyncLibrary,
-                onOpenImport = { showImportDialog = true },
-                onOpenCreatePlaylist = onOpenCreatePlaylist,
-                onSmartShuffle = onSmartShuffle,
-                onResumePlaylist = onResumePlaylist,
-                onAdvanceCycle = onAdvanceCycle,
-                onPlayTrack = onPlayTrack,
-                onMarkPlayed = onMarkPlayed,
-                onMarkAllPreviousWatched = onMarkAllPreviousWatched,
-                onPushToPlaylist = onPushToPlaylist,
-                onRequestDeleteTrack = { track ->
-                    val stats = activeStats ?: return@TrackListPane
-                    pendingDelete = PendingDeleteAction.Tracks(
-                        playlistId = stats.playlist.id,
-                        playlistTitle = stats.playlist.title,
-                        trackIds = setOf(track.id),
-                        summary = "'${track.title}' — ${track.artistName}",
+            if (playlists.isEmpty()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
+                ) {
+                    Text(
+                        text = if (authenticated) "Chưa có playlist nào. Bấm Đồng bộ YT hoặc Tạo mới." else "Chưa có playlist nào.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                },
-                onRequestDeleteSelected = {
-                    val stats = activeStats ?: return@TrackListPane
-                    pendingDelete = PendingDeleteAction.Tracks(
-                        playlistId = stats.playlist.id,
-                        playlistTitle = stats.playlist.title,
-                        trackIds = selectedTrackIds,
-                        summary = "${selectedTrackIds.size} bài hát đã chọn trong '${stats.playlist.title}'",
-                    )
-                },
-                onRequestDeletePlaylist = {
-                    val stats = activeStats ?: return@TrackListPane
-                    pendingDelete = PendingDeleteAction.Playlist(
-                        playlistId = stats.playlist.id,
-                        playlistTitle = stats.playlist.title,
-                        trackCount = stats.totalTracks,
-                    )
-                },
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) {
+                    items(playlists, key = { it.playlist.id }, contentType = { "vertical_playlist_row" }) { stats ->
+                        VerticalPlaylistRow(
+                            stats = stats,
+                            selected = false,
+                            onClick = { onSelectPlaylist(stats.playlist.id) },
+                        )
+                    }
+                }
+            }
         }
+    } else {
+        // Tier 2: Playlist Detail with system BackHandler
+        PlatformBackHandler(enabled = true, onBack = onNavigateBackToPlaylists)
+        TrackListPane(
+            activeStats = activeStats,
+            playlists = playlists,
+            tracks = tracks,
+            trackProgressMap = trackProgressMap,
+            selectedTrackIds = selectedTrackIds,
+            busy = busy,
+            showBackButton = true,
+            onNavigateBack = onNavigateBackToPlaylists,
+            showPushMenu = showPushMenu,
+            onShowPushMenuChange = { showPushMenu = it },
+            onToggleSelectTrack = onToggleSelectTrack,
+            onToggleSelectAll = onToggleSelectAll,
+            onClearSelection = onClearSelection,
+            onSyncLibrary = onSyncLibrary,
+            onOpenImport = { showImportDialog = true },
+            onOpenCreatePlaylist = onOpenCreatePlaylist,
+            onSmartShuffle = onSmartShuffle,
+            onResumePlaylist = onResumePlaylist,
+            onAdvanceCycle = onAdvanceCycle,
+            onPlayTrack = onPlayTrack,
+            onMarkPlayed = onMarkPlayed,
+            onMarkAllPreviousWatched = onMarkAllPreviousWatched,
+            onPushToPlaylist = onPushToPlaylist,
+            onRequestDeleteTrack = { track ->
+                pendingDelete = PendingDeleteAction.Tracks(
+                    playlistId = activeStats.playlist.id,
+                    playlistTitle = activeStats.playlist.title,
+                    trackIds = setOf(track.id),
+                    summary = "'${track.title}' — ${track.artistName}",
+                )
+            },
+            onRequestDeleteSelected = {
+                pendingDelete = PendingDeleteAction.Tracks(
+                    playlistId = activeStats.playlist.id,
+                    playlistTitle = activeStats.playlist.title,
+                    trackIds = selectedTrackIds,
+                    summary = "${selectedTrackIds.size} bài hát đã chọn trong '${activeStats.playlist.title}'",
+                )
+            },
+            onRequestDeletePlaylist = {
+                pendingDelete = PendingDeleteAction.Playlist(
+                    playlistId = activeStats.playlist.id,
+                    playlistTitle = activeStats.playlist.title,
+                    trackCount = activeStats.totalTracks,
+                )
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 
 @Composable
-private fun PlaylistCardItem(
+private fun VerticalPlaylistRow(
     stats: PlaylistStats,
     selected: Boolean,
     onClick: () -> Unit,
@@ -408,123 +480,91 @@ private fun PlaylistCardItem(
         !stats.playlist.lastTimestamp.isNullOrBlank() -> stats.playlist.lastTimestamp
         else -> null
     }
+    val isOwned = stats.playlist.isEditable != 0L
+    val cycleProgressText = buildString {
+        append("C$cycleNum ($completedNum) • ${stats.playedTracks}/${stats.totalTracks}")
+        if (resumeMmSs != null) append(" • @$resumeMmSs")
+    }
+    val thumbShape = RoundedCornerShape(8.dp)
 
     Surface(
-        color = if (selected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.background,
-        shape = MaterialTheme.shapes.small,
+        color = if (selected) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(10.dp),
         modifier = Modifier
             .fillMaxWidth()
             .border(
                 1.dp,
                 if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                MaterialTheme.shapes.small,
+                RoundedCornerShape(10.dp),
             )
             .clickable(onClick = onClick),
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth(),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(10.dp),
+        ) {
+            RemoteThumbnail(
+                url = stats.thumbnailUrl,
+                contentDescription = stats.playlist.title,
+                size = 56.dp,
+                shape = thumbShape,
+            )
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.weight(1f),
             ) {
                 Text(
                     text = stats.playlist.title,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
                 )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (stats.playlist.isEditable != 0L) "Tự tạo" else "Đã lưu",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (stats.playlist.isEditable != 0L) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "C$cycleNum",
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-            if (resumeMmSs != null && !stats.resumeTrackTitle.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "${stats.resumeTrackTitle} · $resumeMmSs",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = "${stats.playedTracks}/${stats.totalTracks} · đã qua $completedNum",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (resumeMmSs != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Surface(
+                        color = if (isOwned) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        shape = RoundedCornerShape(4.dp),
+                    ) {
+                        Text(
+                            text = if (isOwned) "Của tôi" else "Đã lưu YT",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isOwned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
                     Text(
-                        text = "@$resumeMmSs",
+                        text = cycleProgressText,
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (!stats.resumeTrackTitle.isNullOrBlank() && resumeMmSs != null) {
+                    Text(
+                        text = stats.resumeTrackTitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { resumePct },
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                )
             }
-            Spacer(modifier = Modifier.height(6.dp))
-            LinearProgressIndicator(
-                progress = { resumePct },
-                modifier = Modifier.fillMaxWidth().height(3.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun PlaylistChip(
-    stats: PlaylistStats,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val r = stats.resumeState
-    val cycleNum = r?.currentCycle ?: stats.playlist.currentCycle
-    val completedNum = r?.completedCycles ?: stats.playlist.completedCycles
-    val resumeLabel = if (r != null && r.positionMs > 5_000L) {
-        " · @${formatMmSs((r.positionMs / 1000L).toInt())}"
-    } else {
-        ""
-    }
-    Surface(
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-        shape = MaterialTheme.shapes.small,
-        modifier = Modifier
-            .border(
-                1.dp,
-                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                MaterialTheme.shapes.small,
-            )
-            .clickable(onClick = onClick),
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Text(
-                text = stats.playlist.title,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = "C$cycleNum ($completedNum) · ${stats.playedTracks}/${stats.totalTracks}$resumeLabel",
-                style = MaterialTheme.typography.labelSmall,
-                fontFamily = FontFamily.Monospace,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }
@@ -538,6 +578,8 @@ private fun TrackListPane(
     trackProgressMap: Map<String, PlaybackProgress>,
     selectedTrackIds: Set<Long>,
     busy: Boolean,
+    showBackButton: Boolean = false,
+    onNavigateBack: () -> Unit = {},
     showPushMenu: Boolean,
     onShowPushMenuChange: (Boolean) -> Unit,
     onToggleSelectTrack: (Long) -> Unit,
@@ -604,6 +646,14 @@ private fun TrackListPane(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
+                        if (showBackButton) {
+                            IconButton(onClick = onNavigateBack, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Quay lại danh sách playlist",
+                                )
+                            }
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = activeStats?.playlist?.title ?: "Chưa chọn Playlist",

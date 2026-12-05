@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.api.InnerTubeJson
 import com.ytmkmp.api.RemoteTrack
@@ -63,7 +64,7 @@ import com.ytmkmp.db.PlaybackHistory
 import com.ytmkmp.db.PlaybackLog
 import com.ytmkmp.db.PlaybackProgress
 import com.ytmkmp.db.TrackEntity
-import com.ytmkmp.player.HiddenRecapTrackerHost
+import com.ytmkmp.player.PureTuberBrowserTrackerHost
 import com.ytmkmp.player.PlatformAudioEngine
 import com.ytmkmp.player.PlaybackController
 import com.ytmkmp.player.PlayerUiState
@@ -161,12 +162,11 @@ fun YtmKmpApp(
         val list = repository.getAllPlaylistsWithStats()
         playlists = list
         val nextId = preferredPlaylistId?.takeIf { id -> list.any { it.playlist.id == id } }
-            ?: list.firstOrNull()?.playlist?.id
         activePlaylistId = nextId
         tracks = if (nextId != null) repository.getTracks(nextId) else emptyList()
         trackProgressMap = repository.getAllPlaybackProgressMap()
         shuffleRules = repository.getShuffleRules()
-        recentHistory = repository.getPlaybackHistory()
+        recentHistory = repository.getUnifiedPlaybackHistory()
         lastYouTubeSyncAtMs = repository.getLastYouTubeSyncAt()
         playbackLogs = repository.getRecentPlaybackLogs()
         recentSearchQueries = repository.getRecentSearchQueries()
@@ -194,7 +194,7 @@ fun YtmKmpApp(
             },
             onProgressPersisted = {
                 trackProgressMap = repository.getAllPlaybackProgressMap()
-                recentHistory = repository.getPlaybackHistory()
+                recentHistory = repository.getUnifiedPlaybackHistory()
                 playbackLogs = repository.getRecentPlaybackLogs()
                 playlists = repository.getAllPlaylistsWithStats()
                 activePlaylistId?.let { pid ->
@@ -275,7 +275,7 @@ fun YtmKmpApp(
                 runCatching { repository.syncYouTubeWatchHistory(activeSession) }
                     .onSuccess { count ->
                         trackProgressMap = repository.getAllPlaybackProgressMap()
-                        recentHistory = repository.getPlaybackHistory()
+                        recentHistory = repository.getUnifiedPlaybackHistory()
                         lastYouTubeSyncAtMs = repository.getLastYouTubeSyncAt()
                         if (notifyUser) {
                             showMessage("Đã đồng bộ $count mục từ Lịch sử YouTube.")
@@ -303,10 +303,13 @@ fun YtmKmpApp(
         }
     }
 
-    // Auto-Sync when opening History tab (if never synced or older than 5 minutes)
+    // Auto-Sync realtime when opening History tab: show cached SQLite immediately, pull fresh YouTube in background
     LaunchedEffect(activeTab, session) {
-        if (activeTab == AppTab.HISTORY && session != null) {
-            syncYouTubeHistory(notifyUser = false, force = false)
+        if (activeTab == AppTab.HISTORY) {
+            recentHistory = repository.getUnifiedPlaybackHistory()
+            if (session != null) {
+                syncYouTubeHistory(notifyUser = false, force = true)
+            }
         }
     }
 
@@ -385,14 +388,30 @@ fun YtmKmpApp(
     }
 
     YtmAppTheme {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-                .statusBarsPadding()
-                .navigationBarsPadding(),
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            PureTuberBrowserTrackerHost(
+                session = session,
+                playerState = playerState,
+                progressFlow = controller.progress,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(-1f),
+            )
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(0f)
+                    .background(MaterialTheme.colorScheme.background)
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
             val isWide = maxWidth >= 840.dp
+
+            LaunchedEffect(isWide, activeTab, playlists.size) {
+                if (isWide && activeTab == AppTab.LIBRARY && activePlaylistId == null && playlists.isNotEmpty()) {
+                    activePlaylistId = playlists.first().playlist.id
+                }
+            }
 
             Scaffold(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -765,6 +784,7 @@ fun YtmKmpApp(
                                     selectedTrackIds = selectedTrackIds,
                                     busy = busy,
                                     onSelectPlaylist = { activePlaylistId = it },
+                                    onNavigateBackToPlaylists = { activePlaylistId = null },
                                     onToggleSelectTrack = { tid ->
                                         selectedTrackIds = if (tid in selectedTrackIds) {
                                             selectedTrackIds - tid
@@ -941,8 +961,7 @@ fun YtmKmpApp(
                                     historyItems = recentHistory,
                                     authenticated = session != null,
                                     syncingYouTubeHistory = syncingYouTubeHistory,
-                                    lastYouTubeSyncAtMs = lastYouTubeSyncAtMs,
-                                    onSyncYouTubeHistory = { syncYouTubeHistory(notifyUser = true, force = true) },
+                                    onRefreshHistory = { syncYouTubeHistory(notifyUser = false, force = true) },
                                     onPlayHistoryItem = { hist, resumeFromSaved ->
                                         val startMs = if (resumeFromSaved) hist.positionMs else 0L
                                         controller.playSingleTrack(
@@ -966,7 +985,7 @@ fun YtmKmpApp(
                                     onDeleteHistoryItem = { videoId ->
                                         scope.launch {
                                             repository.deletePlaybackHistoryItem(videoId)
-                                            recentHistory = repository.getPlaybackHistory()
+                                            recentHistory = repository.getUnifiedPlaybackHistory()
                                         }
                                     },
                                     onClearAllHistory = {
@@ -1098,12 +1117,7 @@ fun YtmKmpApp(
                     onDismiss = { showAuthDialog = false },
                 )
             }
-
-            HiddenRecapTrackerHost(
-                session = session,
-                playerState = playerState,
-                progressFlow = controller.progress,
-            )
+            }
         }
     }
 }

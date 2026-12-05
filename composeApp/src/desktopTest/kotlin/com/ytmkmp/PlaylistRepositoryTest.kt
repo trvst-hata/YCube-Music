@@ -27,6 +27,7 @@ import com.ytmkmp.player.isTrackPlayedInCurrentCycle
 import com.ytmkmp.player.toQueueTrack
 import com.ytmkmp.ui.HistoryFilterTab
 import com.ytmkmp.ui.filterPlaybackHistory
+import com.ytmkmp.ui.filterUnifiedHistory
 import com.ytmkmp.ui.filterPlaylistTracks
 import com.ytmkmp.ui.formatSleepCountdown
 import com.ytmkmp.ui.isHistoryItemWatched
@@ -1591,5 +1592,52 @@ class PlaylistRepositoryTest {
 
         val byMusicTitle = filterPlaybackHistory(stored, HistoryFilterTab.LOCAL, query = "lac troi")
         assertEquals(listOf("ytm_hist_1"), byMusicTitle.map { it.videoId })
+    }
+
+    @Test
+    fun unifiedHistoryMergesYouTubeAndLocalProgressSortedByRecency() = runBlocking {
+        val repo = createInMemoryRepo()
+        val syncTime = 500_000L
+        repo.mergeYouTubeHistoryItems(
+            items = listOf(
+                YouTubeHistoryItem(
+                    videoId = "yt_recent_done",
+                    title = "Done On YouTube",
+                    artistName = "Artist 1",
+                    duration = "04:00",
+                    durationSeconds = 240,
+                    durationMs = 240_000L,
+                    percentDurationWatched = 96,
+                    watchedPositionMs = 230_400L,
+                ),
+                YouTubeHistoryItem(
+                    videoId = "yt_paused_local",
+                    title = "Paused Mid Podcast",
+                    artistName = "Artist 2",
+                    duration = "10:00",
+                    durationSeconds = 600,
+                    durationMs = 600_000L,
+                    percentDurationWatched = 5,
+                    watchedPositionMs = 30_000L,
+                ),
+            ),
+            syncNowMs = syncTime,
+        )
+
+        // Newer local pause snapshot should surface yt_paused_local first in unified history with updated positionMs
+        repo.upsertPlaybackProgress(
+            videoId = "yt_paused_local",
+            positionMs = 123_000L,
+            durationMs = 600_000L,
+            updatedAtMs = syncTime + 50_000L,
+        )
+
+        val unified = repo.getUnifiedPlaybackHistory()
+        assertEquals(listOf("yt_paused_local", "yt_recent_done"), unified.map { it.videoId })
+        assertEquals(123_000L, unified[0].positionMs)
+        assertEquals(1L, unified[0].isWatchedOnYouTube)
+
+        val unwatchedOnly = filterUnifiedHistory(unified, hideWatched = true)
+        assertEquals(listOf("yt_paused_local"), unwatchedOnly.map { it.videoId })
     }
 }

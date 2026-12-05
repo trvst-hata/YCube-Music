@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -268,9 +269,10 @@ class ComposeUiLayoutTest {
     }
 
     @Test
-    fun libraryScreenRendersSingleRowToolbarWatchedAtBottomAndThreeDotMenuActions() = runComposeUiTest {
+    fun libraryScreenMasterDetailVerticalNavigationWatchedOrderingAndThreeDotMenuActions() = runComposeUiTest {
         // Arrange
         val tracks = sampleTracks()
+        var activePid by mutableStateOf<String?>(null)
         var markedPair: Pair<Long, Boolean>? = null
         var startFromHereTrackId: Long? = null
 
@@ -281,12 +283,13 @@ class ComposeUiLayoutTest {
                         isWideScreen = false,
                         authenticated = true,
                         playlists = listOf(sampleStats()),
-                        activePlaylistId = "PL_UI_1",
-                        tracks = tracks,
+                        activePlaylistId = activePid,
+                        tracks = if (activePid != null) tracks else emptyList(),
                         trackProgressMap = sampleProgressMap(),
                         selectedTrackIds = emptySet(),
                         busy = false,
-                        onSelectPlaylist = {},
+                        onSelectPlaylist = { activePid = it },
+                        onNavigateBackToPlaylists = { activePid = null },
                         onToggleSelectTrack = {},
                         onToggleSelectAll = {},
                         onClearSelection = {},
@@ -308,7 +311,20 @@ class ComposeUiLayoutTest {
             }
         }
 
-        // Assert: Unwatched track #02 appears visually ABOVE watched track #01 (which moved to bottom)
+        // Assert Tier 1 (Master Vertical Playlist List): compact toolbar + vertical playlist card, no track list yet
+        onNodeWithText("Tìm / Import Playlist").assertIsDisplayed()
+        onNodeWithText("Tạo mới").assertIsDisplayed()
+        onNodeWithText("Đồng bộ YT").assertIsDisplayed()
+        onNodeWithText("Daily Mix Podcast").assertIsDisplayed()
+        onNodeWithText("Đã lưu YT").assertIsDisplayed()
+        onNodeWithText("Episode 3 - Deep Dive Architecture").assertDoesNotExist()
+
+        // Act: Tap playlist row -> enters Tier 2 Detail
+        onNodeWithText("Daily Mix Podcast").performClick()
+        waitForIdle()
+        onNodeWithContentDescription("Quay lại danh sách playlist").assertIsDisplayed()
+
+        // Assert Tier 2: Unwatched track #02 appears visually ABOVE watched track #01 (which moved to bottom)
         val ep2Bounds = onNodeWithText("Episode 2 - Unwatched Focus").getUnclippedBoundsInRoot()
         val ep1Bounds = onNodeWithText("Episode 1 - Already Listened").getUnclippedBoundsInRoot()
         assertTrue(ep2Bounds.top < ep1Bounds.top, "Unwatched Episode 2 must sit above watched Episode 1")
@@ -330,12 +346,18 @@ class ComposeUiLayoutTest {
         waitForIdle()
         assertEquals(3L, startFromHereTrackId)
 
+        // Act 3: Navigate back to Tier 1 vertical playlist list
+        onNodeWithContentDescription("Quay lại danh sách playlist").performClick()
+        waitForIdle()
+        onNodeWithText("Daily Mix Podcast").assertIsDisplayed()
+        onNodeWithText("Episode 3 - Deep Dive Architecture").assertDoesNotExist()
+
         val viewportBounds = onNodeWithTag("lib_viewport").getUnclippedBoundsInRoot()
         assertTrue(viewportBounds.right - viewportBounds.left <= 360.dp)
     }
 
     @Test
-    fun historyScreenRendersSingleRowChipsAndFiltersCorrectlyWithoutOverflow() = runComposeUiTest {
+    fun historyScreenRendersUnifiedListWithoutTabsOrManualSyncAndFiltersCorrectly() = runComposeUiTest {
         // Arrange
         val history = listOf(
             PlaybackHistory(
@@ -347,7 +369,7 @@ class ComposeUiLayoutTest {
                 positionMs = 12_000L,
                 maxPositionMs = 12_000L,
                 playCount = 1L,
-                lastPlayedAt = 10_000L,
+                lastPlayedAt = 12_000L,
                 isWatchedOnYouTube = 0L,
                 youtubePercentWatched = 0L,
             ),
@@ -368,12 +390,12 @@ class ComposeUiLayoutTest {
 
         setContent {
             YtmAppTheme {
-                Box(modifier = Modifier.width(1280.dp).height(800.dp).testTag("hist_viewport")) {
+                Box(modifier = Modifier.width(360.dp).height(800.dp).testTag("hist_viewport")) {
                     HistoryScreen(
                         historyItems = history,
                         authenticated = true,
                         syncingYouTubeHistory = false,
-                        onSyncYouTubeHistory = {},
+                        onRefreshHistory = {},
                         onPlayHistoryItem = { _, _ -> },
                         onDeleteHistoryItem = {},
                         onClearAllHistory = {},
@@ -382,17 +404,21 @@ class ComposeUiLayoutTest {
             }
         }
 
-        // Assert initial
+        // Assert no 2-tab switcher or manual sync button; unified list shows both items + PAUSED badge
+        onNodeWithText("Trên máy (2)").assertDoesNotExist()
+        onNodeWithText("YouTube (1)").assertDoesNotExist()
+        onNodeWithContentDescription("Đồng bộ YT").assertDoesNotExist()
         onNodeWithText("Unwatched Intro Clip").assertIsDisplayed()
         onNodeWithText("Watched On YouTube Talk").assertIsDisplayed()
+        onNodeWithText("PAUSED 00:12").assertIsDisplayed()
 
-        // Act: Switch to YouTube tab -> only h_yt remains
-        onNodeWithText("YouTube (1)").performClick()
+        // Act: Toggle "Ẩn đã nghe (1)" -> only unwatched local paused item remains
+        onNodeWithText("Ẩn đã nghe (1)").performClick()
         waitForIdle()
-        onNodeWithText("Unwatched Intro Clip").assertDoesNotExist()
-        onNodeWithText("Watched On YouTube Talk").assertIsDisplayed()
+        onNodeWithText("Unwatched Intro Clip").assertIsDisplayed()
+        onNodeWithText("Watched On YouTube Talk").assertDoesNotExist()
         val bounds = onNodeWithTag("hist_viewport").getUnclippedBoundsInRoot()
-        assertTrue(bounds.right - bounds.left <= 1280.dp)
+        assertTrue(bounds.right - bounds.left <= 360.dp)
     }
 
     @Test
