@@ -775,7 +775,7 @@ fun YtmKmpApp(
                                             val rolled = repository.markTrackPlayed(track, played)
                                             refreshLocalState(track.playlistId)
                                             if (rolled) {
-                                                showMessage("Hoàn tất chu kỳ! Đã tự động chuyển sang vòng mới.")
+                                                showMessage("Hoàn tất 100% playlist! Đã tự động chuyển sang Cycle mới.")
                                             }
                                         }
                                     },

@@ -312,10 +312,71 @@ class PlaylistRepository(
         return true
     }
 
+    fun markTrackWatchedAndCheckRolloverSync(
+        playlistId: String?,
+        trackId: Long,
+        watchedAtMs: Long = currentUnixMillis(),
+    ): PlaylistResumeState? {
+        if (trackId < 0L) return null
+        return db.transactionWithResult {
+            q.markTrackWatchedInCycle(lastPlayedAt = watchedAtMs, id = trackId)
+            if (playlistId.isNullOrBlank()) {
+                null
+            } else {
+                checkAndRolloverIfAllWatchedLocked(playlistId, watchedAtMs)
+            }
+        }
+    }
+
+    private fun checkAndRolloverIfAllWatchedLocked(
+        playlistId: String,
+        nowMs: Long,
+    ): PlaylistResumeState? {
+        val pl = q.selectPlaylistById(playlistId).executeAsOneOrNull() ?: return null
+        val allTracks = q.selectTracksByPlaylist(playlistId).executeAsList()
+        if (allTracks.isEmpty()) return null
+
+        val existingResume = q.getPlaylistResume(playlistId).executeAsOneOrNull()
+        val cycleStartedAt = existingResume?.cycleStartedAt?.takeIf { it > 0L } ?: pl.cycleStartedAt
+        val progressMap = q.selectAllProgress().executeAsList().associateBy { it.videoId }
+        val allWatched = allTracks.all { t ->
+            isTrackPlayedInCurrentCycle(
+                isPlayedInCycleFlag = t.isPlayedInCycle,
+                progress = progressMap[t.videoId],
+                durationSeconds = t.durationSeconds,
+                cycleStartedAtMs = cycleStartedAt,
+            )
+        }
+        if (!allWatched) return null
+
+        val maxProgUpdated = progressMap.values.maxOfOrNull { it.updatedAt } ?: 0L
+        val effectiveNow = maxOf(nowMs, maxProgUpdated + 1L)
+        val curCycle = maxOf(pl.currentCycle, existingResume?.currentCycle ?: 1L)
+        val curCompleted = maxOf(pl.completedCycles, existingResume?.completedCycles ?: 0L)
+        val nextCycle = curCycle + 1L
+        val nextCompleted = curCompleted + 1L
+
+        q.updatePlaylistCycle(nextCycle, nextCompleted, effectiveNow, playlistId)
+        q.resetPlaylistCyclePlayed(playlistId)
+        val first = allTracks.first()
+        q.upsertPlaylistResume(
+            playlistId = playlistId,
+            videoId = first.videoId,
+            trackIndex = 0L,
+            positionMs = 0L,
+            durationMs = first.durationSeconds * 1000L,
+            currentCycle = nextCycle,
+            completedCycles = nextCompleted,
+            cycleStartedAt = effectiveNow,
+            updatedAt = effectiveNow,
+        )
+        return q.getPlaylistResume(playlistId).executeAsOne()
+    }
+
     /**
-     * Marks all tracks with `orderIndex < targetIndex` as watched (`isPlayedInCycle = 1`)
-     * within the playlist's current Cycle (even if they have never been in watch history),
-     * and sets [PlaylistResumeState] to `targetIndex` so future resumes start from there.
+     * Implements "Bắt đầu từ đây": marks all tracks with `orderIndex < targetIndex` as watched
+     * (`isPlayedInCycle = 1`), unmarks `orderIndex >= targetIndex` (clearing any stale watch
+     * progress in current cycle), and sets [PlaylistResumeState] to `trackIndex = targetIndex`, `positionMs = 0L`.
      */
     suspend fun markAllPreviousAsWatched(
         playlistId: String,
@@ -346,35 +407,31 @@ class PlaylistRepository(
                 }
                 q.markTrackWatchedInCycle(lastPlayedAt = nowMs, id = prev.id)
             }
+            for (i in targetIndex until tracks.size) {
+                val keepUnwatched = tracks[i]
+                q.markTrackPlayed(
+                    isPlayedInCycle = 0L,
+                    playCount = 0L,
+                    lastPlayedAt = keepUnwatched.lastPlayedAt,
+                    id = keepUnwatched.id,
+                )
+                q.clearProgressByVideoId(keepUnwatched.videoId)
+            }
 
             val targetTrack = tracks[targetIndex]
             val targetDurMs = (targetTrack.durationSeconds.coerceAtLeast(0L) * 1000L)
-            val existingTargetProg = q.getProgressByVideoId(targetTrack.videoId).executeAsOneOrNull()
-            val effectiveDurMs = maxOf(targetDurMs, existingTargetProg?.durationMs ?: 0L)
-            val preservedPosMs = if (
-                existingTargetProg != null &&
-                (cycleStartedAt <= 0L || existingTargetProg.updatedAt >= cycleStartedAt) &&
-                shouldAutoResumeProgress(existingTargetProg.positionMs, effectiveDurMs)
-            ) {
-                existingTargetProg.positionMs
-            } else {
-                0L
-            }
-
             q.upsertPlaylistResume(
                 playlistId = playlistId,
                 videoId = targetTrack.videoId,
                 trackIndex = targetIndex.toLong(),
-                positionMs = preservedPosMs,
-                durationMs = effectiveDurMs,
+                positionMs = 0L,
+                durationMs = targetDurMs,
                 currentCycle = curCycle,
                 completedCycles = curCompleted,
                 cycleStartedAt = cycleStartedAt,
                 updatedAt = nowMs,
             )
-            val sec = (preservedPosMs / 1000L).toInt().coerceAtLeast(0)
-            val mmSs = "${(sec / 60).toString().padStart(2, '0')}:${(sec % 60).toString().padStart(2, '0')}"
-            q.updatePlaylistResume(targetTrack.videoId, mmSs, playlistId)
+            q.updatePlaylistResume(targetTrack.videoId, "00:00", playlistId)
 
             val savedResume = q.getPlaylistResume(playlistId).executeAsOne()
             MarkPreviousWatchedResult(
@@ -389,8 +446,9 @@ class PlaylistRepository(
     suspend fun markTrackPlayed(
         track: TrackEntity,
         played: Boolean,
+        nowMs: Long = currentUnixMillis(),
     ): Boolean = withContext(Dispatchers.Default) {
-        val now = currentUnixMillis()
+        val now = nowMs
         var rolledOver = false
         db.transaction {
             val shouldIncrementPlayCount = played && track.isPlayedInCycle == 0L
@@ -412,26 +470,11 @@ class PlaylistRepository(
                 if (pl?.lastTrackId == track.videoId) {
                     q.updatePlaylistResume(null, null, track.playlistId)
                 }
-                val allTracks = q.selectTracksByPlaylist(track.playlistId).executeAsList()
-                if (allTracks.isNotEmpty() && allTracks.all { it.isPlayedInCycle != 0L }) {
-                    val nextCycle = (pl?.currentCycle ?: 1L) + 1L
-                    val nextCompleted = (pl?.completedCycles ?: 0L) + 1L
-                    q.updatePlaylistCycle(nextCycle, nextCompleted, now, track.playlistId)
-                    q.resetPlaylistCyclePlayed(track.playlistId)
-                    val first = allTracks.first()
-                    q.upsertPlaylistResume(
-                        playlistId = track.playlistId,
-                        videoId = first.videoId,
-                        trackIndex = 0L,
-                        positionMs = 0L,
-                        durationMs = first.durationSeconds * 1000L,
-                        currentCycle = nextCycle,
-                        completedCycles = nextCompleted,
-                        cycleStartedAt = now,
-                        updatedAt = now,
-                    )
+                if (checkAndRolloverIfAllWatchedLocked(track.playlistId, now) != null) {
                     rolledOver = true
                 }
+            } else {
+                q.clearProgressByVideoId(track.videoId)
             }
         }
         rolledOver
@@ -441,12 +484,13 @@ class PlaylistRepository(
         playlistId: String,
         nowMs: Long = currentUnixMillis(),
     ): PlaylistResumeState = withContext(Dispatchers.Default) {
-        val now = nowMs
         db.transactionWithResult {
             val pl = q.selectPlaylistById(playlistId).executeAsOneOrNull()
                 ?: error("Playlist $playlistId not found")
             val existingResume = q.getPlaylistResume(playlistId).executeAsOneOrNull()
             val tracks = q.selectTracksByPlaylist(playlistId).executeAsList()
+            val maxProgUpdated = q.selectAllProgress().executeAsList().maxOfOrNull { it.updatedAt } ?: 0L
+            val effectiveNow = maxOf(nowMs, maxProgUpdated + 1L)
             val curCycle = maxOf(pl.currentCycle, existingResume?.currentCycle ?: 1L)
             val curCompleted = maxOf(pl.completedCycles, existingResume?.completedCycles ?: 0L)
             val nextCycle = curCycle + 1L
@@ -455,7 +499,7 @@ class PlaylistRepository(
             val firstVideoId = firstTrack?.videoId.orEmpty()
             val firstDurMs = (firstTrack?.durationSeconds ?: 0L) * 1000L
 
-            q.updatePlaylistCycle(nextCycle, nextCompleted, now, playlistId)
+            q.updatePlaylistCycle(nextCycle, nextCompleted, effectiveNow, playlistId)
             q.resetPlaylistCyclePlayed(playlistId)
             q.upsertPlaylistResume(
                 playlistId = playlistId,
@@ -465,8 +509,8 @@ class PlaylistRepository(
                 durationMs = firstDurMs,
                 currentCycle = nextCycle,
                 completedCycles = nextCompleted,
-                cycleStartedAt = now,
-                updatedAt = now,
+                cycleStartedAt = effectiveNow,
+                updatedAt = effectiveNow,
             )
             q.getPlaylistResume(playlistId).executeAsOne()
         }

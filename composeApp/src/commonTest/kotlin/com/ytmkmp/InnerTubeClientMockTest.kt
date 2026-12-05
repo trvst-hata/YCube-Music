@@ -3,6 +3,7 @@ package com.ytmkmp
 import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.api.InnerTubeException
 import com.ytmkmp.api.SearchFilter
+import com.ytmkmp.api.StreamCipherResolver
 import com.ytmkmp.auth.AuthSession
 import com.ytmkmp.ui.normalizeThumbnailUrl
 import io.ktor.client.HttpClient
@@ -13,10 +14,17 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headersOf
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -652,7 +660,8 @@ class InnerTubeClientMockTest {
         val regexChapters = InnerTubeClient.parseChaptersFromDescription("00:00 Start\n01:30 Verse\n1:02:05 Finale")
 
         // Assert
-        assertEquals(listOf("fallback_vid:IOS", "fallback_vid:ANDROID_MUSIC"), attemptedClientNames.take(2))
+        assertTrue(attemptedClientNames.contains("fallback_vid:IOS"))
+        assertTrue(attemptedClientNames.contains("fallback_vid:ANDROID_MUSIC"))
         assertEquals("https://cdn.example.com/audio_140.m4a", audioInfo.streamUrl)
         assertEquals(42_000L, audioInfo.resumePositionMs)
         assertEquals("https://cdn.example.com/720p_22.mp4", videoInfo.streamUrl)
@@ -763,5 +772,149 @@ class InnerTubeClientMockTest {
         assertTrue(watchUrl.contains("et=33"))
         assertTrue(watchUrl.contains("state=playing"))
         assertTrue(watchUrl.contains("lact=30000"))
+    }
+
+    @Test
+    fun parallelClientRacingPicksFastestWinnerAndCancelsSlowClients() = runBlocking {
+        // Arrange: IOS sleeps beyond timeout while TVHTML5_SIMPLY_EMBEDDED_PLAYER wins immediately
+        val engine = MockEngine { request ->
+            val url = request.url.toString()
+            if (request.method.value == "GET" && url.contains("cdn.example.com")) {
+                return@MockEngine respond(content = "AUDIO", status = HttpStatusCode.PartialContent)
+            }
+            if (url.contains("/youtubei/v1/player")) {
+                val reqJson = parseRequestJson(request.body)
+                val clientName = reqJson["context"]?.jsonObject
+                    ?.get("client")?.jsonObject
+                    ?.get("clientName")?.jsonPrimitive?.content.orEmpty()
+                when (clientName) {
+                    "IOS" -> {
+                        delay(2_500L)
+                        respond(content = "{}", status = HttpStatusCode.OK, headers = jsonHeaders())
+                    }
+                    "ANDROID_VR" -> respond(
+                        content = """{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}""",
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders(),
+                    )
+                    "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> respond(
+                        content = """
+                        {
+                          "playabilityStatus": {"status": "OK"},
+                          "videoDetails": {"videoId": "race_vid", "title": "Fast Track", "author": "Artist", "lengthSeconds": "180"},
+                          "streamingData": {
+                            "adaptiveFormats": [
+                              {"itag": 140, "mimeType": "audio/mp4", "bitrate": 128000, "url": "https://cdn.example.com/tv_fast.m4a?expire=1900000000"}
+                            ]
+                          }
+                        }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders(),
+                    )
+                    else -> respond(content = "{}", status = HttpStatusCode.OK, headers = jsonHeaders())
+                }
+            } else {
+                respond(content = "{}", status = HttpStatusCode.OK, headers = jsonHeaders())
+            }
+        }
+        val client = InnerTubeClient(HttpClient(engine))
+
+        // Act
+        val info = client.fetchPlaybackStream(
+            session = null,
+            videoId = "race_vid",
+            preferMp4Audio = true,
+            raceTimeoutMs = 400L,
+        )
+
+        // Assert: Fast winner returned immediately with matching TV embedded User-Agent & parsed expire
+        assertEquals("https://cdn.example.com/tv_fast.m4a?expire=1900000000", info.streamUrl)
+        assertEquals(InnerTubeClient.TV_EMBEDDED_USER_AGENT, info.streamUserAgent)
+        assertEquals(1_900_000_000_000L, info.expiresAtMs)
+    }
+
+    @Test
+    fun inFlightStreamDeduplicationSharesSingleFetchAcrossConcurrentCalls() = runBlocking {
+        // Arrange
+        var iosPlayerCalls = 0
+        val engine = MockEngine { request ->
+            val url = request.url.toString()
+            if (request.method.value == "GET" && url.contains("cdn.example.com")) {
+                return@MockEngine respond(content = "AUDIO", status = HttpStatusCode.PartialContent)
+            }
+            if (url.contains("/youtubei/v1/player")) {
+                val reqJson = parseRequestJson(request.body)
+                val clientName = reqJson["context"]?.jsonObject
+                    ?.get("client")?.jsonObject
+                    ?.get("clientName")?.jsonPrimitive?.content.orEmpty()
+                if (clientName == "IOS") {
+                    delay(80L)
+                    iosPlayerCalls++
+                    return@MockEngine respond(
+                        content = """
+                        {
+                          "playabilityStatus": {"status": "OK"},
+                          "videoDetails": {"videoId": "dedup_vid", "title": "Dedup Song", "author": "Artist", "lengthSeconds": "200"},
+                          "streamingData": {
+                            "adaptiveFormats": [
+                              {"itag": 140, "mimeType": "audio/mp4", "bitrate": 128000, "url": "https://cdn.example.com/dedup.m4a"}
+                            ]
+                          }
+                        }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders(),
+                    )
+                }
+                delay(300L)
+                return@MockEngine respond(content = "{}", status = HttpStatusCode.OK, headers = jsonHeaders())
+            }
+            respond(content = "{}", status = HttpStatusCode.OK, headers = jsonHeaders())
+        }
+        val client = InnerTubeClient(HttpClient(engine))
+
+        // Act: Fire 3 concurrent requests for identical videoId while first is in-flight
+        val results = listOf(
+            async { client.fetchPlaybackStream(session = null, videoId = "dedup_vid", preferMp4Audio = true) },
+            async { client.fetchPlaybackStream(session = null, videoId = "dedup_vid", preferMp4Audio = true) },
+            async { client.fetchPlaybackStream(session = null, videoId = "dedup_vid", preferMp4Audio = true) },
+        ).awaitAll()
+
+        // Assert: Only 1 underlying player fetch wave ran and all 3 callers got the exact shared stream
+        assertEquals(1, iosPlayerCalls)
+        assertEquals(3, results.size)
+        assertTrue(results.all { it.streamUrl == "https://cdn.example.com/dedup.m4a" })
+    }
+
+    @Test
+    fun streamUrlExpiryAndFormatSelectorRespectMarginAndItagPriorities() {
+        // Arrange
+        val expUrl = "https://cdn.example.com/audioplayback?expire=1700000100&itag=140"
+        val adaptive = listOf(
+            buildJsonObject { put("itag", 251); put("mimeType", "audio/webm"); put("bitrate", 160_000) },
+            buildJsonObject { put("itag", 140); put("mimeType", "audio/mp4"); put("bitrate", 128_000) },
+            buildJsonObject { put("itag", 139); put("mimeType", "audio/mp4"); put("bitrate", 48_000) },
+        )
+        val muxed = listOf(
+            buildJsonObject { put("itag", 18); put("mimeType", "video/mp4"); put("bitrate", 500_000) },
+            buildJsonObject { put("itag", 22); put("mimeType", "video/mp4"); put("bitrate", 1_500_000) },
+        )
+
+        // Act
+        val expiresAtMs = StreamCipherResolver.extractExpiresAtMs(expUrl, fallbackNowMs = 1_000L)
+        val freshBeforeMargin = StreamCipherResolver.isStreamUrlExpired(expiresAtMs, nowMs = expiresAtMs - 90_000L)
+        val expiredInsideMargin = StreamCipherResolver.isStreamUrlExpired(expiresAtMs, nowMs = expiresAtMs - 30_000L)
+        val mp4Preferred = InnerTubeClient.selectAudioStreamCandidates(adaptive, muxed, preferMp4Audio = true)
+        val opusPreferred = InnerTubeClient.selectAudioStreamCandidates(adaptive, muxed, preferMp4Audio = false)
+        val muxedOnlyFallback = InnerTubeClient.selectAudioStreamCandidates(emptyList(), muxed, preferMp4Audio = true)
+
+        // Assert
+        assertEquals(1_700_000_100_000L, expiresAtMs)
+        assertFalse(freshBeforeMargin)
+        assertTrue(expiredInsideMargin)
+        assertEquals(140, mp4Preferred.first()["itag"]?.jsonPrimitive?.intOrNull)
+        assertEquals(251, opusPreferred.first()["itag"]?.jsonPrimitive?.intOrNull)
+        assertEquals(18, muxedOnlyFallback.first()["itag"]?.jsonPrimitive?.intOrNull)
     }
 }

@@ -70,6 +70,7 @@ data class PlaybackInfo(
     val resumePositionMs: Long = 0L,
     val playbackTrackingUrl: String? = null,
     val watchtimeTrackingUrl: String? = null,
+    val expiresAtMs: Long = 0L,
 )
 
 @Immutable
@@ -239,6 +240,23 @@ object InnerTubeJson {
             put("hl", hl)
             put("gl", gl)
             visitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
+        }
+    }
+
+    fun buildTvEmbeddedContext(
+        hl: String = "en",
+        gl: String = "US",
+        visitorData: String? = null,
+    ): JsonObject = buildJsonObject {
+        putJsonObject("client") {
+            put("clientName", "TVHTML5_SIMPLY_EMBEDDED_PLAYER")
+            put("clientVersion", "2.0")
+            put("hl", hl)
+            put("gl", gl)
+            visitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
+        }
+        putJsonObject("thirdParty") {
+            put("embedUrl", "https://www.youtube.com/")
         }
     }
 

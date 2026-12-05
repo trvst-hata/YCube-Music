@@ -119,6 +119,7 @@ class PlaybackController(
     private var progressSaveJob: Job? = null
     private var demoTimerJob: Job? = null
     private var lyricsJob: Job? = null
+    private var bufferingWatchdogJob: Job? = null
     private var seqCounter = 0L
     private var lastPauseTimestampMs: Long = 0L
     private var currentPlayGeneration: Long = 0L
@@ -197,6 +198,29 @@ class PlaybackController(
         scope.launch {
             engine.isBuffering.collect { buf ->
                 _state.update { it.copy(isBuffering = buf) }
+                if (!buf || !_state.value.streamResolved || _state.value.isPlaying) {
+                    bufferingWatchdogJob?.cancel()
+                } else {
+                    val track = _state.value.currentTrack
+                    if (track != null && !track.isDemoTrack) {
+                        val gen = currentPlayGeneration
+                        val startPosMs = engine.getCurrentPositionMs().coerceAtLeast(0L)
+                        bufferingWatchdogJob?.cancel()
+                        bufferingWatchdogJob = scope.launch {
+                            delay(STUCK_BUFFERING_RETRY_MS)
+                            val cur = _state.value
+                            if (gen == currentPlayGeneration &&
+                                cur.isBuffering &&
+                                !cur.isPlaying &&
+                                cur.streamResolved &&
+                                cur.currentTrack?.videoId == track.videoId &&
+                                engine.getCurrentPositionMs().coerceAtLeast(0L) == startPosMs
+                            ) {
+                                handleStreamPlaybackFailed("Buffering kẹt > 3.5s")
+                            }
+                        }
+                    }
+                }
             }
         }
         scope.launch {
@@ -907,6 +931,7 @@ class PlaybackController(
         chaptersJob?.cancel()
         demoTimerJob?.cancel()
         progressSaveJob?.cancel()
+        bufferingWatchdogJob?.cancel()
         if (track.isDemoTrack) {
             engine.stop()
         } else if (_state.value.streamResolved) {
@@ -1234,7 +1259,8 @@ class PlaybackController(
                 }
                 streamCache[cacheKey] = CachedStreamEntry(
                     info = info,
-                    expiresAtSeconds = extractStreamExpirySeconds(info.streamUrl),
+                    expiresAtSeconds = (info.expiresAtMs / 1000L).takeIf { it > 0L }
+                        ?: extractStreamExpirySeconds(info.streamUrl),
                 )
             }
             info
@@ -1582,40 +1608,39 @@ class PlaybackController(
         )
         val refreshedTracks = repository.getTracks(playlistId)
         val markedLocalIds = refreshedTracks.take(result.targetIndex).map { it.id }.toSet()
+        val unmarkedLocalIds = refreshedTracks.drop(result.targetIndex).map { it.id }.toSet()
         val cur = _state.value
 
         if (cur.activePlaylistId == playlistId || cur.currentTrack?.playlistId == playlistId) {
             val targetTrack = refreshedTracks.getOrNull(result.targetIndex)
             val updatedQueue = if (cur.queue.isNotEmpty()) {
                 cur.queue.map { qt ->
-                    if (qt.localTrackId in markedLocalIds) {
-                        qt.copy(
+                    when (qt.localTrackId) {
+                        in markedLocalIds -> qt.copy(
                             isPlayedInCycle = true,
                             playCount = if (qt.isPlayedInCycle) qt.playCount else qt.playCount + 1L,
                         )
-                    } else {
-                        qt
+                        in unmarkedLocalIds -> qt.copy(isPlayedInCycle = false)
+                        else -> qt
                     }
                 }
             } else {
                 refreshedTracks.map { it.toQueueTrack((++seqCounter).toString()) }
             }
 
-            val shouldMoveCursor = !cur.isPlaying &&
-                (cur.currentIndex < result.targetIndex || cur.currentIndex !in updatedQueue.indices)
-
+            val shouldMoveCursor = !cur.isPlaying
             if (shouldMoveCursor && targetTrack != null) {
                 val newIdx = updatedQueue.indexOfFirst { it.localTrackId == targetTrack.id && it.videoId == targetTrack.videoId }
                     .takeIf { it >= 0 }
                     ?: result.targetIndex.coerceIn(0, updatedQueue.lastIndex)
-                val posMs = result.resumeState.positionMs.coerceAtLeast(0L)
+                val posMs = 0L
                 val durMs = result.resumeState.durationMs.takeIf { it > 0L }
                     ?: (targetTrack.durationSeconds.coerceAtLeast(1L) * 1000L)
                 activeCycleStartedAt = result.resumeState.cycleStartedAt
                 _progress.value = PlaybackProgressState(
                     positionMs = posMs,
                     durationMs = durMs,
-                    positionSeconds = (posMs / 1000L).toInt(),
+                    positionSeconds = 0,
                     durationSeconds = (durMs / 1000L).toInt().coerceAtLeast(1),
                 )
                 _state.update {
@@ -1623,9 +1648,11 @@ class PlaybackController(
                         queue = updatedQueue,
                         currentIndex = newIdx,
                         streamResolved = false,
+                        isLoadingStream = false,
+                        isBuffering = false,
                         activeCycle = result.resumeState.currentCycle.toInt(),
                         activeCompletedCycles = result.resumeState.completedCycles.toInt(),
-                        statusNote = "Đã gạch ${result.markedCount} bài trước · Mốc tiếp: #${result.targetIndex + 1}",
+                        statusNote = "Bắt đầu từ bài #${result.targetIndex + 1} · Đã đánh dấu ${result.markedCount} bài trước",
                     )
                 }
                 flushSnapshotSync(
@@ -1658,9 +1685,9 @@ class PlaybackController(
         }
 
         if (result.markedCount > 0) {
-            onNotify("Đã gạch ${result.markedCount} bài/tập trước đó và đặt mốc nghe tiếp từ bài #${result.targetIndex + 1}.")
+            onNotify("Bắt đầu từ bài #${result.targetIndex + 1} (đã đánh dấu ${result.markedCount} bài trước là đã nghe).")
         } else {
-            onNotify("Đã đặt mốc nghe tiếp từ bài #${result.targetIndex + 1}.")
+            onNotify("Đã đặt lại toàn bộ playlist về chưa nghe · Bắt đầu từ bài #1.")
         }
         return result
     }
@@ -1953,24 +1980,38 @@ class PlaybackController(
             repository.upsertPlaybackProgressSync(track.videoId, posMs, durMs, updatedAtMs = nowMs)
             repository.updatePlaybackHistoryPositionSync(track.videoId, posMs, durMs, fallbackTrack = track)
 
-            if (track.localTrackId >= 0L && !track.isPlayedInCycle && isConsideredWatched(posMs, durMs)) {
-                repository.markTrackWatchedInCycleSync(track.localTrackId, nowMs)
-                _state.update { curState ->
-                    val updatedQ = curState.queue.map { qt ->
-                        if (qt.localTrackId == track.localTrackId) {
-                            qt.copy(isPlayedInCycle = true, playCount = qt.playCount + 1L)
-                        } else {
-                            qt
-                        }
-                    }
-                    curState.copy(queue = updatedQ)
-                }
-            }
-
             val playlistId = snapshot.activePlaylistId ?: track.playlistId.takeIf {
                 it != "REMOTE" && it != "SINGLE" && !it.startsWith("HIST_")
             }
-            if (!playlistId.isNullOrBlank()) {
+
+            var rolledResume: com.ytmkmp.db.PlaylistResumeState? = null
+            if (track.localTrackId >= 0L && !track.isPlayedInCycle && isConsideredWatched(posMs, durMs)) {
+                rolledResume = repository.markTrackWatchedAndCheckRolloverSync(playlistId, track.localTrackId, nowMs)
+                if (rolledResume != null) {
+                    activeCycleStartedAt = rolledResume.cycleStartedAt
+                    _state.update { curState ->
+                        curState.copy(
+                            queue = curState.queue.map { it.copy(isPlayedInCycle = false) },
+                            activeCycle = rolledResume.currentCycle.toInt(),
+                            activeCompletedCycles = rolledResume.completedCycles.toInt(),
+                        )
+                    }
+                    onNotify("Hoàn tất 100% playlist! Đã tự động sang Cycle #${rolledResume.currentCycle}.")
+                } else {
+                    _state.update { curState ->
+                        val updatedQ = curState.queue.map { qt ->
+                            if (qt.localTrackId == track.localTrackId) {
+                                qt.copy(isPlayedInCycle = true, playCount = qt.playCount + 1L)
+                            } else {
+                                qt
+                            }
+                        }
+                        curState.copy(queue = updatedQ)
+                    }
+                }
+            }
+
+            if (rolledResume == null && !playlistId.isNullOrBlank()) {
                 repository.upsertPlaylistResumeSync(
                     playlistId = playlistId,
                     videoId = track.videoId,
@@ -2021,6 +2062,7 @@ class PlaybackController(
         progressSaveJob?.cancel()
         demoTimerJob?.cancel()
         lyricsJob?.cancel()
+        bufferingWatchdogJob?.cancel()
         sleepTimerManager.release()
         engine.release()
     }
@@ -2365,5 +2407,6 @@ class PlaybackController(
         const val MAX_STREAM_RECOVERY_RETRIES = 2
         const val TRACKING_START_THRESHOLD_MS = 3_000L
         const val WATCHTIME_PING_INTERVAL_SECONDS = 30
+        const val STUCK_BUFFERING_RETRY_MS = 3_500L
     }
 }

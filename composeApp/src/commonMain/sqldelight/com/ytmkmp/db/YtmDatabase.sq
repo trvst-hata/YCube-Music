@@ -251,6 +251,9 @@ SELECT * FROM PlaybackProgress WHERE videoId = ?;
 selectAllProgress:
 SELECT * FROM PlaybackProgress;
 
+clearProgressByVideoId:
+DELETE FROM PlaybackProgress WHERE videoId = ?;
+
 -- Per-Playlist Resume & Cycle State
 upsertPlaylistResume:
 INSERT INTO PlaylistResumeState(

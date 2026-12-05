@@ -214,6 +214,28 @@ object StreamCipherResolver {
         }
     }
 
+    /**
+     * Forces a fresh `VISITOR_DATA` & `STS` fetch after encountering HTTP 403 / BOT_CHECK.
+     */
+    suspend fun refreshVisitorData(httpClient: HttpClient): String? {
+        cachedVisitorData = null
+        cachedSignatureTimestamp = null
+        return getOrFetchVisitorData(httpClient)
+    }
+
+    fun extractExpiresAtMs(streamUrl: String?, fallbackNowMs: Long): Long {
+        if (streamUrl.isNullOrBlank()) return fallbackNowMs + 3_600_000L
+        val query = streamUrl.substringAfter('?', "")
+        val expSec = parseQueryParams(query)["expire"]?.toLongOrNull()
+        return if (expSec != null && expSec > 0L) expSec * 1000L else (fallbackNowMs + 3_600_000L)
+    }
+
+    fun isStreamUrlExpired(
+        expiresAtMs: Long,
+        nowMs: Long,
+        safetyMarginMs: Long = 60_000L,
+    ): Boolean = expiresAtMs > 0L && nowMs >= (expiresAtMs - safetyMarginMs)
+
     internal fun getCachedSignatureTimestamp(): Int? = cachedSignatureTimestamp
 
     private suspend fun fetchPlayerJsIfNeeded(httpClient: HttpClient): String? {

@@ -907,8 +907,7 @@ class PlaylistRepositoryTest {
 
         val gradleConfig = File(rootDir, "composeApp/build.gradle.kts").readText()
         assertTrue(gradleConfig.contains("""create("release")"""))
-        assertTrue(gradleConfig.contains("isMinifyEnabled = true"))
-        assertTrue(gradleConfig.contains("isShrinkResources = true"))
+        assertTrue(gradleConfig.contains("isShrinkResources = false"))
     }
 
     @Test

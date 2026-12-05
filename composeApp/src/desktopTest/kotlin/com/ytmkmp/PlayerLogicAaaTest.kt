@@ -670,4 +670,98 @@ class PlayerLogicAaaTest {
         controller.release()
         scope.cancel()
     }
+
+    @Test
+    fun threeDotMenuMarkWatchedUnmarkAndStartFromHereUpdateCycleSortingAndAutoRolloverOn100Percent() = runBlocking {
+        // Arrange: Create 4-track playlist, track #4 gets watched >30s initially
+        val repo = PlaylistRepository(createInMemoryDb())
+        val pid = repo.createAndSyncPlaylist(
+            session = null,
+            title = "3-Dot & Auto Cycle Series",
+            initialTracks = (1..4).map { i ->
+                RemoteTrack("td_$i", "st_$i", "Episode $i", "Author", "10:00", 600)
+            },
+        )
+        val tracks = repo.getTracks(pid)
+
+        // Act 1: "Đánh dấu là đã nghe" on Episode 2 pushes it to bottom keeping #originalIndex = 2
+        val rolled1 = repo.markTrackPlayed(tracks[1], played = true, nowMs = 10_000L)
+        val afterMark2 = orderPlaylistEntriesWatchedLast(
+            entries = filterPlaylistTracks(repo.getTracks(pid), ""),
+            trackProgressMap = repo.getAllPlaybackProgressMap(),
+            cycleStartedAtMs = repo.getPlaylistById(pid)!!.cycleStartedAt,
+        )
+
+        // Assert 1
+        assertFalse(rolled1)
+        assertEquals(listOf("td_1", "td_3", "td_4", "td_2"), afterMark2.map { it.track.videoId })
+        assertEquals(listOf(1, 3, 4, 2), afterMark2.map { it.originalIndex })
+
+        // Act 2: Episode 4 is watched >30s via live progress, then "Bắt đầu từ đây" at Episode 3 (index=2)
+        // Must mark #1, #2 watched, UNMARK #3, #4 (clearing #4's >30s progress!), and set resume to trackIndex=2, 0ms
+        repo.upsertPlaybackProgress("td_4", positionMs = 45_000L, durationMs = 600_000L, updatedAtMs = 12_000L)
+        val startHere = repo.markAllPreviousAsWatched(pid, targetTrackId = tracks[2].id, nowMs = 15_000L)
+        val afterStartHereTracks = repo.getTracks(pid)
+        val afterStartHereSorted = orderPlaylistEntriesWatchedLast(
+            entries = filterPlaylistTracks(afterStartHereTracks, ""),
+            trackProgressMap = repo.getAllPlaybackProgressMap(),
+            cycleStartedAtMs = repo.getPlaylistById(pid)!!.cycleStartedAt,
+        )
+
+        // Assert 2: #3 and #4 are cleanly unmarked at the top; #1 and #2 moved to bottom; resume is at index 2 @ 0ms
+        assertEquals(2L, startHere.resumeState.trackIndex)
+        assertEquals(0L, startHere.resumeState.positionMs)
+        assertEquals("td_3", startHere.resumeState.videoId)
+        assertEquals(listOf("td_3", "td_4", "td_1", "td_2"), afterStartHereSorted.map { it.track.videoId })
+
+        // Act 3: "Đánh dấu là chưa nghe" on Episode 1 returns it cleanly back to original position at top (#1, #3, #4, #2)
+        repo.markTrackPlayed(afterStartHereTracks.first { it.videoId == "td_1" }, played = false, nowMs = 16_000L)
+        val afterUnmark1 = orderPlaylistEntriesWatchedLast(
+            entries = filterPlaylistTracks(repo.getTracks(pid), ""),
+            trackProgressMap = repo.getAllPlaybackProgressMap(),
+            cycleStartedAtMs = repo.getPlaylistById(pid)!!.cycleStartedAt,
+        )
+        assertEquals(listOf("td_1", "td_3", "td_4", "td_2"), afterUnmark1.map { it.track.videoId })
+
+        // Act 4: Watch Episode 1, 3, 4 (with #2 already watched) -> 100% watched MUST auto advance to Cycle #2 & unmark all
+        val curTracks = repo.getTracks(pid)
+        assertFalse(repo.markTrackPlayed(curTracks[0], played = true, nowMs = 20_000L))
+        assertFalse(repo.markTrackPlayed(curTracks[2], played = true, nowMs = 21_000L))
+        val autoRolled = repo.markTrackPlayed(curTracks[3], played = true, nowMs = 22_000L)
+
+        // Assert 4: Auto rollover into Cycle #2, completedCycles=1, all tracks unwatched & back in 0..3 order, resume @ index 0
+        assertTrue(autoRolled)
+        val plAfterRoll = repo.getPlaylistById(pid)!!
+        val resumeAfterRoll = repo.getPlaylistResume(pid)!!
+        val cycle2Tracks = repo.getTracks(pid)
+        val cycle2Sorted = orderPlaylistEntriesWatchedLast(
+            entries = filterPlaylistTracks(cycle2Tracks, ""),
+            trackProgressMap = repo.getAllPlaybackProgressMap(),
+            cycleStartedAtMs = resumeAfterRoll.cycleStartedAt,
+        )
+        assertEquals(2L, plAfterRoll.currentCycle)
+        assertEquals(1L, plAfterRoll.completedCycles)
+        assertEquals(0L, resumeAfterRoll.trackIndex)
+        assertEquals(0L, resumeAfterRoll.positionMs)
+        assertEquals("td_1", resumeAfterRoll.videoId)
+        assertTrue(cycle2Tracks.all { it.isPlayedInCycle == 0L })
+        assertEquals(listOf("td_1", "td_2", "td_3", "td_4"), cycle2Sorted.map { it.track.videoId })
+    }
+
+    @Test
+    fun universalApkConfigDisablesResourceShrinkingAndPreservesMultiAbiAndReleaseKeystore() {
+        // Arrange
+        val projectRoot = File(".").absoluteFile.let { cur ->
+            if (File(cur, "composeApp/build.gradle.kts").isFile) cur else File(cur, "..")
+        }
+        val gradleKts = File(projectRoot, "composeApp/build.gradle.kts").readText()
+
+        // Act & Assert: Universal APK configuration without resource stripping or split ABI shrinking
+        assertTrue(gradleKts.contains("isShrinkResources = false"))
+        assertTrue(gradleKts.contains("\"armeabi-v7a\""))
+        assertTrue(gradleKts.contains("\"arm64-v8a\""))
+        assertTrue(gradleKts.contains("\"x86_64\""))
+        assertFalse(gradleKts.contains("splits {"))
+        assertTrue(File(projectRoot, "keystore/ycube-release.jks").isFile)
+    }
 }

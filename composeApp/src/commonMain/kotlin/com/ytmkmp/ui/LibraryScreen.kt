@@ -561,20 +561,7 @@ private fun TrackListPane(
     var inPlaylistQuery by remember(activeStats?.playlist?.id) { mutableStateOf("") }
     var hidePlayedInCycle by remember(activeStats?.playlist?.id) { mutableStateOf(false) }
     var openTrackMenuId by remember(activeStats?.playlist?.id) { mutableStateOf<Long?>(null) }
-    var showMarkPreviousPicker by remember(activeStats?.playlist?.id) { mutableStateOf(false) }
 
-    if (showMarkPreviousPicker && activeStats != null && tracks.size > 1) {
-        MarkPreviousPickerDialog(
-            playlistTitle = activeStats.playlist.title,
-            currentCycle = activeStats.resumeState?.currentCycle ?: activeStats.playlist.currentCycle,
-            tracks = tracks,
-            onDismiss = { showMarkPreviousPicker = false },
-            onSelectTarget = { targetTrack ->
-                showMarkPreviousPicker = false
-                onMarkAllPreviousWatched(activeStats.playlist.id, targetTrack)
-            },
-        )
-    }
     val cycleStartedAt = activeStats?.resumeState?.cycleStartedAt?.takeIf { it > 0L }
         ?: activeStats?.playlist?.cycleStartedAt
         ?: 0L
@@ -729,21 +716,6 @@ private fun TrackListPane(
                                     enabled = !busy,
                                 ) {
                                     Text("Qua cycle mới", maxLines = 1)
-                                }
-                            }
-                            if (tracks.size > 1) {
-                                item("mark_prev") {
-                                    OutlinedButton(
-                                        onClick = { showMarkPreviousPicker = true },
-                                        enabled = !busy,
-                                    ) {
-                                        Icon(
-                                            Icons.Default.DoneAll,
-                                            contentDescription = null,
-                                            modifier = Modifier.padding(end = 4.dp).width(16.dp).height(16.dp),
-                                        )
-                                        Text("Gạch bài trước...", maxLines = 1)
-                                    }
                                 }
                             }
                         }
@@ -968,16 +940,6 @@ private fun TrackListPane(
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = "Phát")
                             }
-                            IconButton(
-                                onClick = { onMarkPlayed(track, !isPlayed) },
-                                modifier = Modifier.width(34.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.Check,
-                                    contentDescription = "Đánh dấu đã nghe",
-                                    tint = if (isPlayed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
                             Box {
                                 IconButton(
                                     onClick = { openTrackMenuId = track.id },
@@ -997,6 +959,36 @@ private fun TrackListPane(
                                     DropdownMenuItem(
                                         leadingIcon = {
                                             Icon(
+                                                Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        },
+                                        text = { Text("Đánh dấu là đã nghe") },
+                                        enabled = !isPlayed && !busy,
+                                        onClick = {
+                                            openTrackMenuId = null
+                                            onMarkPlayed(track, true)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.Clear,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        },
+                                        text = { Text("Đánh dấu là chưa nghe") },
+                                        enabled = isPlayed && !busy,
+                                        onClick = {
+                                            openTrackMenuId = null
+                                            onMarkPlayed(track, false)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(
                                                 Icons.Default.DoneAll,
                                                 contentDescription = null,
                                                 tint = MaterialTheme.colorScheme.primary,
@@ -1004,22 +996,25 @@ private fun TrackListPane(
                                         },
                                         text = {
                                             Column {
-                                                Text("Gạch tất cả bài/tập trước đó")
-                                                if (entry.originalIndex > 1) {
-                                                    Text(
-                                                        text = "Đánh dấu ${entry.originalIndex - 1} mục trước & đặt mốc nghe tiếp",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    )
-                                                }
+                                                Text("Bắt đầu từ đây")
+                                                Text(
+                                                    text = if (entry.originalIndex > 1) {
+                                                        "Đã nghe ${entry.originalIndex - 1} mục trước · Nghe tiếp từ #${entry.originalIndex}"
+                                                    } else {
+                                                        "Đặt toàn bộ playlist về chưa nghe từ #1"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
                                             }
                                         },
-                                        enabled = entry.originalIndex > 1 && !busy,
+                                        enabled = !busy,
                                         onClick = {
                                             openTrackMenuId = null
                                             onMarkAllPreviousWatched(track.playlistId, track)
                                         },
                                     )
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                                     DropdownMenuItem(
                                         leadingIcon = {
                                             Icon(
@@ -1460,78 +1455,6 @@ private fun ImportPlaylistUrlDialog(
                 }
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Đóng") }
-        },
-    )
-}
-
-@Composable
-private fun MarkPreviousPickerDialog(
-    playlistTitle: String,
-    currentCycle: Long,
-    tracks: List<TrackEntity>,
-    onDismiss: () -> Unit,
-    onSelectTarget: (TrackEntity) -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                Icons.Default.DoneAll,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-            )
-        },
-        title = { Text("Gạch tất cả bài/tập trước đó") },
-        text = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
-            ) {
-                Text(
-                    text = "Chọn bài/tập đích trong '$playlistTitle' (Cycle #$currentCycle). Toàn bộ các mục đứng trước đó sẽ được gạch đã xem và đặt làm mốc nghe tiếp.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                    items(tracks.drop(1), key = { it.id }) { track ->
-                        val idx = tracks.indexOf(track)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelectTarget(track) }
-                                .padding(vertical = 8.dp, horizontal = 4.dp),
-                        ) {
-                            Text(
-                                text = (idx + 1).toString().padStart(2, '0'),
-                                fontFamily = FontFamily.Monospace,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.width(28.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "Gạch $idx bài trước · Tiếp từ #${idx + 1}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-                    }
-                }
-            }
-        },
-        confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Đóng") }
         },

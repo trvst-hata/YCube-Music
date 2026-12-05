@@ -1,6 +1,7 @@
 package com.ytmkmp.api
 
 import com.ytmkmp.auth.AuthSession
+import com.ytmkmp.auth.currentUnixMillis
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -12,6 +13,13 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.addJsonObject
@@ -32,6 +40,8 @@ class InnerTubeClient(
     private val httpClient: HttpClient = createPlatformHttpClient(),
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val inFlightStreamMutex = Mutex()
+    private val inFlightStreams = mutableMapOf<String, CompletableDeferred<PlaybackInfo>>()
 
     internal data class ContinuationRef(
         val token: String,
@@ -416,16 +426,226 @@ class InnerTubeClient(
         }.getOrDefault(false)
     }
 
+    private data class AttemptOutcome(
+        val info: PlaybackInfo?,
+        val sawBotOr403: Boolean,
+        val attempt: PlayerAttempt,
+    )
+
+    private suspend fun executePlayerAttempt(
+        attempt: PlayerAttempt,
+        videoId: String,
+        preferMp4Audio: Boolean,
+        videoMode: Boolean,
+    ): AttemptOutcome {
+        val reqBody = buildJsonObject {
+            put("videoId", videoId)
+            put("contentCheckOk", true)
+            put("racyCheckOk", true)
+            attempt.signatureTimestamp?.let { s ->
+                put("playbackContext", buildJsonObject {
+                    put("contentPlaybackContext", buildJsonObject {
+                        put("signatureTimestamp", s)
+                        put("html5Preference", "HTML5_PREF_WANTS")
+                    })
+                })
+            }
+        }
+        var sawBotOr403 = false
+        val root = try {
+            postEndpointOptionalAuth(
+                session = attempt.session,
+                endpoint = "player",
+                body = reqBody,
+                context = attempt.context,
+                userAgent = attempt.userAgent,
+                baseApi = attempt.baseApi,
+                visitorData = attempt.visitorData,
+                attachOriginHeader = attempt.attachOriginHeader,
+            )
+        } catch (t: Throwable) {
+            val msg = t.message.orEmpty()
+            if (msg.contains("403") || msg.contains("BOT", ignoreCase = true) || msg.contains("Sign in", ignoreCase = true)) {
+                sawBotOr403 = true
+            }
+            return AttemptOutcome(info = null, sawBotOr403 = sawBotOr403, attempt = attempt)
+        }
+
+        val playabilityStatus = root["playabilityStatus"].objOrNull()?.get("status").strOrNull()
+        if (!playabilityStatus.isNullOrBlank() && playabilityStatus != "OK") {
+            if (playabilityStatus == "LOGIN_REQUIRED" || playabilityStatus == "ERROR") {
+                sawBotOr403 = true
+            }
+            return AttemptOutcome(info = null, sawBotOr403 = sawBotOr403, attempt = attempt)
+        }
+
+        val details = root["videoDetails"].objOrNull()
+        val title = details?.get("title").strOrNull() ?: videoId
+        val author = details?.get("author").strOrNull() ?: "Unknown Artist"
+        val lengthSec = details?.get("lengthSeconds").strOrNull()?.toIntOrNull() ?: 0
+        val shortDesc = details?.get("shortDescription").strOrNull()
+        val descChapters = shortDesc?.let(::parseChaptersFromDescription).orEmpty()
+        val thumb = details?.get("thumbnail").objOrNull()
+            ?.findAllByKey("url")?.lastOrNull().strOrNull()
+            ?.let { if (it.startsWith("//")) "https:$it" else it }
+
+        val streamingData = root["streamingData"].objOrNull()
+        val adaptive = streamingData?.get("adaptiveFormats").arrOrNull()
+            ?.mapNotNull { it.objOrNull() }
+            .orEmpty()
+        val muxedFormats = streamingData?.get("formats").arrOrNull()
+            ?.mapNotNull { it.objOrNull() }
+            .orEmpty()
+
+        val candidates: List<JsonObject> = if (videoMode) {
+            listOfNotNull(selectMuxedVideoFormat(muxedFormats))
+        } else {
+            selectAudioStreamCandidates(adaptive, muxedFormats, preferMp4Audio)
+        }
+
+        for (chosen in candidates) {
+            val directUrl = chosen["url"].strOrNull()
+            val cipher = chosen["signatureCipher"].strOrNull() ?: chosen["cipher"].strOrNull()
+            val resolvedUrl = StreamCipherResolver.resolveStreamUrl(httpClient, directUrl, cipher)
+                ?: continue
+            if (!isStreamPlayable(resolvedUrl, attempt.userAgent, attempt.session)) {
+                sawBotOr403 = true
+                continue
+            }
+            val startPositionMs = extractPlaybackStartMs(root)
+            val trackingUrls = extractPlaybackTrackingUrls(root)
+            val expiresAtMs = StreamCipherResolver.extractExpiresAtMs(resolvedUrl, currentUnixMillis())
+            return AttemptOutcome(
+                info = PlaybackInfo(
+                    videoId = videoId,
+                    title = title,
+                    artistName = author,
+                    streamUrl = resolvedUrl,
+                    mimeType = chosen["mimeType"].strOrNull(),
+                    bitrate = chosen["bitrate"]?.jsonPrimitive?.intOrNull ?: 0,
+                    durationSeconds = lengthSec,
+                    thumbnailUrl = thumb,
+                    isVideoStream = videoMode,
+                    shortDescription = shortDesc,
+                    chapters = descChapters,
+                    streamUserAgent = attempt.userAgent,
+                    requiresAuthHeaders = attempt.session != null,
+                    resumePositionMs = startPositionMs,
+                    playbackTrackingUrl = trackingUrls.playbackUrl,
+                    watchtimeTrackingUrl = trackingUrls.watchtimeUrl,
+                    expiresAtMs = expiresAtMs,
+                ),
+                sawBotOr403 = sawBotOr403,
+                attempt = attempt,
+            )
+        }
+
+        return AttemptOutcome(
+            info = PlaybackInfo(
+                videoId = videoId,
+                title = title,
+                artistName = author,
+                streamUrl = null,
+                durationSeconds = lengthSec,
+                thumbnailUrl = thumb,
+                shortDescription = shortDesc,
+                chapters = descChapters,
+            ),
+            sawBotOr403 = sawBotOr403,
+            attempt = attempt,
+        )
+    }
+
+    private suspend fun raceFastPlayerAttempts(
+        attempts: List<PlayerAttempt>,
+        videoId: String,
+        preferMp4Audio: Boolean,
+        videoMode: Boolean,
+        perBranchTimeoutMs: Long = CLIENT_RACE_TIMEOUT_MS,
+    ): AttemptOutcome? = coroutineScope {
+        if (attempts.isEmpty()) return@coroutineScope null
+        val outcomes = Channel<AttemptOutcome>(capacity = attempts.size)
+        val jobs = attempts.map { attempt ->
+            launch {
+                val out = withTimeoutOrNull(perBranchTimeoutMs) {
+                    executePlayerAttempt(attempt, videoId, preferMp4Audio, videoMode)
+                } ?: AttemptOutcome(info = null, sawBotOr403 = false, attempt = attempt)
+                outcomes.trySend(out)
+            }
+        }
+        var lastMeta: AttemptOutcome? = null
+        var anyBotOr403 = false
+        try {
+            repeat(attempts.size) {
+                val out = outcomes.receive()
+                if (out.sawBotOr403) anyBotOr403 = true
+                if (out.info != null && !out.info.streamUrl.isNullOrBlank()) {
+                    jobs.forEach { it.cancel() }
+                    return@coroutineScope out.copy(sawBotOr403 = anyBotOr403)
+                }
+                if (out.info != null && lastMeta == null) {
+                    lastMeta = out
+                }
+            }
+        } finally {
+            jobs.forEach { it.cancel() }
+            outcomes.close()
+        }
+        lastMeta?.copy(sawBotOr403 = anyBotOr403)
+            ?: AttemptOutcome(info = null, sawBotOr403 = anyBotOr403, attempt = attempts.first())
+    }
+
     suspend fun fetchPlaybackStream(
         session: AuthSession?,
         videoId: String,
         preferMp4Audio: Boolean = false,
         videoMode: Boolean = false,
+        raceTimeoutMs: Long = CLIENT_RACE_TIMEOUT_MS,
     ): PlaybackInfo {
-        val visitorData = StreamCipherResolver.getOrFetchVisitorData(httpClient)
-        val sts = StreamCipherResolver.getCachedSignatureTimestamp()
+        val dedupKey = "$videoId:$videoMode:$preferMp4Audio:${session?.sapisid.orEmpty().take(8)}"
+        var existingDeferred: CompletableDeferred<PlaybackInfo>? = null
+        var ownedDeferred: CompletableDeferred<PlaybackInfo>? = null
+        inFlightStreamMutex.withLock {
+            val current = inFlightStreams[dedupKey]
+            if (current != null && current.isActive) {
+                existingDeferred = current
+            } else {
+                val created = CompletableDeferred<PlaybackInfo>()
+                inFlightStreams[dedupKey] = created
+                ownedDeferred = created
+            }
+        }
+        existingDeferred?.let { return it.await() }
 
-        val attempts = buildList {
+        val mine = ownedDeferred!!
+        return try {
+            val result = fetchPlaybackStreamInternal(session, videoId, preferMp4Audio, videoMode, raceTimeoutMs)
+            mine.complete(result)
+            result
+        } catch (t: Throwable) {
+            mine.completeExceptionally(t)
+            throw t
+        } finally {
+            inFlightStreamMutex.withLock {
+                if (inFlightStreams[dedupKey] === mine) {
+                    inFlightStreams.remove(dedupKey)
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchPlaybackStreamInternal(
+        session: AuthSession?,
+        videoId: String,
+        preferMp4Audio: Boolean,
+        videoMode: Boolean,
+        raceTimeoutMs: Long,
+    ): PlaybackInfo {
+        var visitorData = StreamCipherResolver.getOrFetchVisitorData(httpClient)
+        var sts = StreamCipherResolver.getCachedSignatureTimestamp()
+        val hasValidSession = session != null && session.buildAuthorizationHeader() != null
+
+        val fastAttempts = buildList {
             if (videoMode) {
                 add(
                     PlayerAttempt(
@@ -447,8 +667,18 @@ class InnerTubeClient(
                         attachOriginHeader = false,
                     ),
                 )
+                add(
+                    PlayerAttempt(
+                        baseApi = WWW_BASE_API,
+                        context = InnerTubeJson.buildTvEmbeddedContext(visitorData = visitorData),
+                        userAgent = TV_EMBEDDED_USER_AGENT,
+                        session = null,
+                        visitorData = visitorData,
+                        attachOriginHeader = false,
+                    ),
+                )
             } else {
-                // Prioritize clean direct audio clients (IOS / ANDROID_MUSIC) first, then ANDROID_VR / ANDROID, fallback WEB_REMIX
+                // Parallel Client Racing (Fastest-Wins): IOS + ANDROID_VR + ANDROID_MUSIC (authed) + TVHTML5_SIMPLY_EMBEDDED_PLAYER
                 add(
                     PlayerAttempt(
                         baseApi = WWW_BASE_API,
@@ -459,7 +689,17 @@ class InnerTubeClient(
                         attachOriginHeader = false,
                     ),
                 )
-                if (session != null && session.buildAuthorizationHeader() != null) {
+                add(
+                    PlayerAttempt(
+                        baseApi = WWW_BASE_API,
+                        context = InnerTubeJson.buildAndroidVrContext(visitorData = visitorData),
+                        userAgent = ANDROID_VR_USER_AGENT,
+                        session = null,
+                        visitorData = visitorData,
+                        attachOriginHeader = false,
+                    ),
+                )
+                if (hasValidSession) {
                     add(
                         PlayerAttempt(
                             baseApi = BASE_API,
@@ -474,25 +714,63 @@ class InnerTubeClient(
                 add(
                     PlayerAttempt(
                         baseApi = WWW_BASE_API,
-                        context = InnerTubeJson.buildAndroidVrContext(visitorData = visitorData),
-                        userAgent = ANDROID_VR_USER_AGENT,
-                        session = null,
-                        visitorData = visitorData,
-                        attachOriginHeader = false,
-                    ),
-                )
-                add(
-                    PlayerAttempt(
-                        baseApi = WWW_BASE_API,
-                        context = InnerTubeJson.buildAndroidContext(visitorData = visitorData),
-                        userAgent = ANDROID_USER_AGENT,
+                        context = InnerTubeJson.buildTvEmbeddedContext(visitorData = visitorData),
+                        userAgent = TV_EMBEDDED_USER_AGENT,
                         session = null,
                         visitorData = visitorData,
                         attachOriginHeader = false,
                     ),
                 )
             }
-            if (session != null && session.buildAuthorizationHeader() != null) {
+        }
+
+        val fastOutcome = raceFastPlayerAttempts(
+            attempts = fastAttempts,
+            videoId = videoId,
+            preferMp4Audio = preferMp4Audio,
+            videoMode = videoMode,
+            perBranchTimeoutMs = raceTimeoutMs,
+        )
+        val fastWinner = fastOutcome?.info?.takeIf { !it.streamUrl.isNullOrBlank() }
+        if (fastWinner != null) {
+            val missingTracking = fastWinner.playbackTrackingUrl.isNullOrBlank() ||
+                fastWinner.watchtimeTrackingUrl.isNullOrBlank()
+            if ((fastWinner.resumePositionMs <= 0L || missingTracking) &&
+                fastOutcome.attempt.session == null &&
+                hasValidSession
+            ) {
+                val (authResumeMs, authTracking) = fetchAuthenticatedPlayerMetadata(session!!, videoId, visitorData)
+                return fastWinner.copy(
+                    resumePositionMs = if (fastWinner.resumePositionMs <= 0L && authResumeMs > 0L) {
+                        authResumeMs
+                    } else {
+                        fastWinner.resumePositionMs
+                    },
+                    playbackTrackingUrl = fastWinner.playbackTrackingUrl ?: authTracking.playbackUrl,
+                    watchtimeTrackingUrl = fastWinner.watchtimeTrackingUrl ?: authTracking.watchtimeUrl,
+                )
+            }
+            return fastWinner
+        }
+
+        // Fallback tier: refresh visitorData/sts if 403/BOT_CHECK occurred, then try ANDROID / WEB_REMIX / WEB
+        if (fastOutcome?.sawBotOr403 == true || sts == null) {
+            visitorData = StreamCipherResolver.refreshVisitorData(httpClient) ?: visitorData
+            sts = StreamCipherResolver.getCachedSignatureTimestamp()
+        }
+
+        val fallbackAttempts = buildList {
+            add(
+                PlayerAttempt(
+                    baseApi = WWW_BASE_API,
+                    context = InnerTubeJson.buildAndroidContext(visitorData = visitorData),
+                    userAgent = ANDROID_USER_AGENT,
+                    session = null,
+                    visitorData = visitorData,
+                    attachOriginHeader = false,
+                ),
+            )
+            if (hasValidSession) {
                 add(
                     PlayerAttempt(
                         baseApi = BASE_API,
@@ -505,136 +783,29 @@ class InnerTubeClient(
                     ),
                 )
             }
+            add(
+                PlayerAttempt(
+                    baseApi = WWW_BASE_API,
+                    context = InnerTubeJson.buildWebContext(visitorData = visitorData),
+                    userAgent = DEFAULT_USER_AGENT,
+                    session = if (hasValidSession) session else null,
+                    visitorData = visitorData,
+                    attachOriginHeader = hasValidSession,
+                    signatureTimestamp = sts,
+                ),
+            )
         }
 
-        var lastInfo: PlaybackInfo? = null
-        for (attempt in attempts) {
-            val reqBody = buildJsonObject {
-                put("videoId", videoId)
-                put("contentCheckOk", true)
-                put("racyCheckOk", true)
-                attempt.signatureTimestamp?.let { s ->
-                    put("playbackContext", buildJsonObject {
-                        put("contentPlaybackContext", buildJsonObject {
-                            put("signatureTimestamp", s)
-                            put("html5Preference", "HTML5_PREF_WANTS")
-                        })
-                    })
-                }
+        var lastInfo: PlaybackInfo? = fastOutcome?.info
+        for (attempt in fallbackAttempts) {
+            val out = executePlayerAttempt(attempt, videoId, preferMp4Audio, videoMode)
+            val candidate = out.info
+            if (candidate != null && !candidate.streamUrl.isNullOrBlank()) {
+                return candidate
             }
-            val root = runCatching {
-                postEndpointOptionalAuth(
-                    session = attempt.session,
-                    endpoint = "player",
-                    body = reqBody,
-                    context = attempt.context,
-                    userAgent = attempt.userAgent,
-                    baseApi = attempt.baseApi,
-                    visitorData = attempt.visitorData,
-                    attachOriginHeader = attempt.attachOriginHeader,
-                )
-            }.getOrNull() ?: continue
-
-            val details = root["videoDetails"].objOrNull()
-            val title = details?.get("title").strOrNull() ?: videoId
-            val author = details?.get("author").strOrNull() ?: "Unknown Artist"
-            val lengthSec = details?.get("lengthSeconds").strOrNull()?.toIntOrNull() ?: 0
-            val shortDesc = details?.get("shortDescription").strOrNull()
-            val descChapters = shortDesc?.let(::parseChaptersFromDescription).orEmpty()
-            val thumb = details?.get("thumbnail").objOrNull()
-                ?.findAllByKey("url")?.lastOrNull().strOrNull()
-                ?.let { if (it.startsWith("//")) "https:$it" else it }
-
-            val streamingData = root["streamingData"].objOrNull()
-            val adaptive = streamingData?.get("adaptiveFormats").arrOrNull()
-                ?.mapNotNull { it.objOrNull() }
-                .orEmpty()
-            val muxedFormats = streamingData?.get("formats").arrOrNull()
-                ?.mapNotNull { it.objOrNull() }
-                .orEmpty()
-
-            val candidates: List<JsonObject> = if (videoMode) {
-                listOfNotNull(selectMuxedVideoFormat(muxedFormats))
-            } else {
-                val audioOnly = adaptive.filter {
-                    val mime = it["mimeType"].strOrNull().orEmpty()
-                    mime.startsWith("audio/") && !mime.contains("video")
-                }
-                val primaryAudio = if (preferMp4Audio) {
-                    audioOnly
-                        .filter { it["mimeType"].strOrNull()?.contains("audio/mp4") == true }
-                        .maxByOrNull { it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0 }
-                        ?: audioOnly.maxByOrNull { it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0 }
-                } else {
-                    audioOnly.maxByOrNull { it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0 }
-                }
-                val muxedFallback = selectMuxedVideoFormat(muxedFormats)
-                listOfNotNull(primaryAudio, muxedFallback)
+            if (candidate != null) {
+                lastInfo = candidate
             }
-
-            var resolvedCandidate: PlaybackInfo? = null
-            for (chosen in candidates) {
-                val directUrl = chosen["url"].strOrNull()
-                val cipher = chosen["signatureCipher"].strOrNull() ?: chosen["cipher"].strOrNull()
-                val resolvedUrl = StreamCipherResolver.resolveStreamUrl(httpClient, directUrl, cipher)
-                    ?: continue
-                if (!isStreamPlayable(resolvedUrl, attempt.userAgent, attempt.session)) {
-                    continue
-                }
-                val startPositionMs = extractPlaybackStartMs(root)
-                val trackingUrls = extractPlaybackTrackingUrls(root)
-                resolvedCandidate = PlaybackInfo(
-                    videoId = videoId,
-                    title = title,
-                    artistName = author,
-                    streamUrl = resolvedUrl,
-                    mimeType = chosen["mimeType"].strOrNull(),
-                    bitrate = chosen["bitrate"]?.jsonPrimitive?.intOrNull ?: 0,
-                    durationSeconds = lengthSec,
-                    thumbnailUrl = thumb,
-                    isVideoStream = videoMode,
-                    shortDescription = shortDesc,
-                    chapters = descChapters,
-                    streamUserAgent = attempt.userAgent,
-                    requiresAuthHeaders = attempt.session != null,
-                    resumePositionMs = startPositionMs,
-                    playbackTrackingUrl = trackingUrls.playbackUrl,
-                    watchtimeTrackingUrl = trackingUrls.watchtimeUrl,
-                )
-                break
-            }
-
-            if (resolvedCandidate != null) {
-                val missingTracking = resolvedCandidate.playbackTrackingUrl.isNullOrBlank() ||
-                    resolvedCandidate.watchtimeTrackingUrl.isNullOrBlank()
-                if ((resolvedCandidate.resumePositionMs <= 0L || missingTracking) &&
-                    attempt.session == null &&
-                    session != null &&
-                    session.buildAuthorizationHeader() != null
-                ) {
-                    val (authResumeMs, authTracking) = fetchAuthenticatedPlayerMetadata(session, videoId, visitorData)
-                    return resolvedCandidate.copy(
-                        resumePositionMs = if (resolvedCandidate.resumePositionMs <= 0L && authResumeMs > 0L) {
-                            authResumeMs
-                        } else {
-                            resolvedCandidate.resumePositionMs
-                        },
-                        playbackTrackingUrl = resolvedCandidate.playbackTrackingUrl ?: authTracking.playbackUrl,
-                        watchtimeTrackingUrl = resolvedCandidate.watchtimeTrackingUrl ?: authTracking.watchtimeUrl,
-                    )
-                }
-                return resolvedCandidate
-            }
-            lastInfo = PlaybackInfo(
-                videoId = videoId,
-                title = title,
-                artistName = author,
-                streamUrl = null,
-                durationSeconds = lengthSec,
-                thumbnailUrl = thumb,
-                shortDescription = shortDesc,
-                chapters = descChapters,
-            )
         }
 
         return lastInfo ?: PlaybackInfo(
@@ -1390,6 +1561,43 @@ class InnerTubeClient(
             "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
         const val ANDROID_VR_USER_AGENT =
             "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+        const val TV_EMBEDDED_USER_AGENT =
+            "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
+        const val CLIENT_RACE_TIMEOUT_MS = 2_500L
+
+        /**
+         * Expanded audio-first format selector: prioritizes audio/mp4 (itag 140, 139) and
+         * audio/webm (itag 251, 250, 249), falling back to highest-bitrate adaptive audio
+         * and finally muxed (itag 18 / 22) if adaptive audio is unavailable.
+         */
+        internal fun selectAudioStreamCandidates(
+            adaptive: List<JsonObject>,
+            muxedFormats: List<JsonObject>,
+            preferMp4Audio: Boolean,
+        ): List<JsonObject> {
+            val audioOnly = adaptive.filter {
+                val mime = it["mimeType"].strOrNull().orEmpty()
+                mime.startsWith("audio/") && !mime.contains("video")
+            }
+            val ordered = mutableListOf<JsonObject>()
+            val preferredItags = if (preferMp4Audio) {
+                listOf(140, 139, 251, 250, 249)
+            } else {
+                listOf(251, 140, 250, 139, 249)
+            }
+            for (itag in preferredItags) {
+                audioOnly.firstOrNull { it["itag"]?.jsonPrimitive?.intOrNull == itag }?.let {
+                    if (it !in ordered) ordered += it
+                }
+            }
+            audioOnly
+                .sortedByDescending { it["bitrate"]?.jsonPrimitive?.intOrNull ?: 0 }
+                .forEach { if (it !in ordered) ordered += it }
+
+            muxedFormats.firstOrNull { it["itag"]?.jsonPrimitive?.intOrNull == 18 }?.let { ordered += it }
+            selectMuxedVideoFormat(muxedFormats)?.let { if (it !in ordered) ordered += it }
+            return ordered
+        }
 
         private val CHAPTER_LINE_REGEX = Regex("""(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s*[-–—:]?\s*(.+)""")
         private val SUGGEST_JSON = Json { ignoreUnknownKeys = true; isLenient = true }
