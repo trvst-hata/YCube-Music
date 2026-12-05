@@ -18,6 +18,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -558,9 +560,10 @@ class InnerTubeClientMockTest {
     }
 
     @Test
-    fun fetchPlaybackStreamPrioritizesIosAndAndroidMusicThenWebRemixAndParsesVideoItagAndChapters() = runTest {
+    fun fetchPlaybackStreamPrioritizesIosAndAndroidMusicThenWebRemixAndParsesVideoItagAndChapters() = runBlocking {
         // Arrange
         val attemptedClientNames = mutableListOf<String>()
+        val lock = Mutex()
         val engine = MockEngine { request ->
             val url = request.url.toString()
             if (request.method.value == "GET" && url.contains("cdn.example.com")) {
@@ -598,7 +601,9 @@ class InnerTubeClientMockTest {
                 ?.get("clientName")?.jsonPrimitive?.content.orEmpty()
             val vid = reqJson["videoId"]?.jsonPrimitive?.content.orEmpty()
             if (url.contains("/youtubei/v1/player") && vid.isNotBlank()) {
-                attemptedClientNames += "$vid:$clientName"
+                lock.withLock {
+                    attemptedClientNames += "$vid:$clientName"
+                }
             }
 
             val payload = when {
@@ -608,7 +613,9 @@ class InnerTubeClientMockTest {
                         status = HttpStatusCode.Forbidden,
                         headers = jsonHeaders(),
                     )
-                vid == "fallback_vid" && clientName == "ANDROID_MUSIC" -> """
+                vid == "fallback_vid" && clientName == "ANDROID_MUSIC" -> {
+                    delay(30L)
+                    """
                     {
                       "videoDetails": {
                         "videoId": "fallback_vid",
@@ -625,7 +632,8 @@ class InnerTubeClientMockTest {
                         ]
                       }
                     }
-                """.trimIndent()
+                    """.trimIndent()
+                }
                 vid == "video_muxed" -> """
                     {
                       "videoDetails": {"videoId": "video_muxed", "title": "HD Video", "author": "Channel", "lengthSeconds": "300"},
@@ -693,7 +701,7 @@ class InnerTubeClientMockTest {
     }
 
     @Test
-    fun playbackTrackingExtractsUrlsGeneratesCpnSendsAuthenticatedPingsAndSkipsUnauthenticated() = runTest {
+    fun playbackTrackingExtractsUrlsGeneratesCpnSendsAuthenticatedPingsAndSkipsUnauthenticated() = runBlocking {
         // Arrange
         data class RecordedPing(
             val url: String,
@@ -703,17 +711,20 @@ class InnerTubeClientMockTest {
             val referer: String?,
         )
         val trackingRequests = mutableListOf<RecordedPing>()
+        val lock = Mutex()
         var pingStatusToReturn = HttpStatusCode.NoContent
         val engine = MockEngine { request ->
             val url = request.url.toString()
             if (url.contains("/api/stats/")) {
-                trackingRequests += RecordedPing(
-                    url = url,
-                    cookie = request.headers[HttpHeaders.Cookie],
-                    auth = request.headers[HttpHeaders.Authorization],
-                    origin = request.headers[HttpHeaders.Origin],
-                    referer = request.headers[HttpHeaders.Referrer],
-                )
+                lock.withLock {
+                    trackingRequests += RecordedPing(
+                        url = url,
+                        cookie = request.headers[HttpHeaders.Cookie],
+                        auth = request.headers[HttpHeaders.Authorization],
+                        origin = request.headers[HttpHeaders.Origin],
+                        referer = request.headers[HttpHeaders.Referrer],
+                    )
+                }
                 return@MockEngine respond(content = "", status = pingStatusToReturn)
             }
             if (request.method.value == "GET" && url.contains("cdn.example.com")) {

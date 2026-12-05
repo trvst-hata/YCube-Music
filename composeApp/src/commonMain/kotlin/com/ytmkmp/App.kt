@@ -47,10 +47,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.api.InnerTubeJson
 import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.api.SearchFilter
 import com.ytmkmp.api.SearchResponse
+import com.ytmkmp.api.createPlatformHttpClient
 import com.ytmkmp.auth.AuthStorage
 import com.ytmkmp.auth.WebAuthDialog
 import com.ytmkmp.data.DatabaseDriverFactory
@@ -61,6 +63,7 @@ import com.ytmkmp.db.PlaybackHistory
 import com.ytmkmp.db.PlaybackLog
 import com.ytmkmp.db.PlaybackProgress
 import com.ytmkmp.db.TrackEntity
+import com.ytmkmp.player.HiddenRecapTrackerHost
 import com.ytmkmp.player.PlatformAudioEngine
 import com.ytmkmp.player.PlaybackController
 import com.ytmkmp.player.PlayerUiState
@@ -98,6 +101,9 @@ fun YtmKmpApp(
     audioEngine: PlatformAudioEngine,
     onPlayerStateChanged: ((PlayerUiState) -> Unit)? = null,
     onControllerReady: ((PlaybackController) -> Unit)? = null,
+    openAuthSignal: Int = 0,
+    autoPlayVideoId: String? = null,
+    verifyHistoryVideoId: String? = null,
 ) {
     val db = remember { createDatabase(driverFactory) }
     val repository = remember { PlaylistRepository(db) }
@@ -313,6 +319,40 @@ fun YtmKmpApp(
     LaunchedEffect(activePlaylistId) {
         selectedTrackIds = emptySet()
         tracks = if (activePlaylistId != null) repository.getTracks(activePlaylistId!!) else emptyList()
+    }
+
+    LaunchedEffect(openAuthSignal) {
+        if (openAuthSignal > 0 && session == null) {
+            showAuthDialog = true
+        }
+    }
+
+    LaunchedEffect(autoPlayVideoId) {
+        val vid = autoPlayVideoId?.trim()?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
+        delay(800L)
+        val rt = RemoteTrack(
+            videoId = vid,
+            title = "Recap Verification Track ($vid)",
+            artistName = "YouTube Music",
+            duration = "3:30",
+            durationSeconds = 210,
+        )
+        controller.playSingleTrack(rt.toQueueTrack())
+    }
+
+    LaunchedEffect(verifyHistoryVideoId, session) {
+        val targetVid = verifyHistoryVideoId?.trim()?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
+        val activeSession = session ?: return@LaunchedEffect
+        val verifyClient = InnerTubeClient(createPlatformHttpClient())
+        runCatching {
+            verifyClient.fetchYouTubeWatchHistory(activeSession, maxPages = 1)
+        }.onSuccess { items ->
+            val match = items.firstOrNull { it.videoId == targetVid }
+            val topSummary = items.take(5).joinToString(" | ") { "${it.videoId}:${it.title}(${it.percentDurationWatched}%)" }
+            println("RECAP_VERIFY target=$targetVid matched=${match != null} total=${items.size} top=[$topSummary]")
+        }.onFailure { err ->
+            println("RECAP_VERIFY_ERROR target=$targetVid error=${err.message}")
+        }
     }
 
     YtmAppTheme {
@@ -1029,6 +1069,12 @@ fun YtmKmpApp(
                     onDismiss = { showAuthDialog = false },
                 )
             }
+
+            HiddenRecapTrackerHost(
+                session = session,
+                playerState = playerState,
+                progressFlow = controller.progress,
+            )
         }
     }
 }
