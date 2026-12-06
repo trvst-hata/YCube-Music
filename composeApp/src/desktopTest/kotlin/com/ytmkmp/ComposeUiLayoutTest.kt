@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runComposeUiTest
@@ -276,7 +277,7 @@ class ComposeUiLayoutTest {
         onNodeWithText("Tất cả").assertIsDisplayed()
         onNodeWithText("Bài hát").assertIsDisplayed()
         onNodeWithText("Video").assertIsDisplayed()
-        onNodeWithText("Playlist").assertIsDisplayed()
+        onNodeWithText("Playlist").performScrollTo().assertIsDisplayed()
         onNodeWithText("Ẩn đã nghe").assertDoesNotExist()
         onNodeWithText("Episode 1 - Already Listened").assertIsDisplayed()
         onNodeWithText("Fresh Unwatched Tech Talk").assertIsDisplayed()
@@ -332,7 +333,7 @@ class ComposeUiLayoutTest {
         onNodeWithText("Tất cả playlist").assertIsDisplayed()
         onNodeWithText("Tìm / Import").assertIsDisplayed()
         onNodeWithText("Tạo mới").assertIsDisplayed()
-        onNodeWithText("Đồng bộ").assertIsDisplayed()
+        onNodeWithText("Đồng bộ").performScrollTo().assertIsDisplayed()
         onNodeWithText("Daily Mix Podcast").assertIsDisplayed()
         onNodeWithText("Đã lưu YT").assertIsDisplayed()
         onNodeWithText("Episode 3 - Deep Dive Architecture").assertDoesNotExist()
