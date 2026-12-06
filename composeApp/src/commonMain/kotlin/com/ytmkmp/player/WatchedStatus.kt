@@ -2,26 +2,12 @@ package com.ytmkmp.player
 
 import com.ytmkmp.db.PlaybackProgress
 
-const val WATCHED_COMPLETION_RATIO: Double = 0.95
-
-fun computeEffectiveWatchedMs(
-    positionMs: Long,
-    durationMs: Long,
-    youtubePercentWatched: Long = 0L,
-): Long {
-    val localMs = positionMs.coerceAtLeast(0L)
-    val ytMs = if (durationMs > 0L && youtubePercentWatched > 0L) {
-        ((durationMs.toDouble() * youtubePercentWatched.coerceIn(0L, 100L).toDouble()) / 100.0).toLong()
-    } else {
-        0L
-    }
-    return maxOf(localMs, ytMs)
-}
+const val WATCHED_END_TOLERANCE_MS: Long = 2_000L
 
 /**
- * Một bài hát/video chỉ được tính là "Đã nghe / Đã xem" (gạch bỏ) khi đạt >= 95% thời lượng
- * (hoặc được đánh dấu trực tiếp khi trình phát kết thúc tự nhiên / thao tác thủ công trên menu 3 chấm).
- * Các bài nghe dở (< 95%) chỉ lưu mốc PlaybackProgress để nghe tiếp.
+ * Một bài hát/video chỉ được tính là "Đã nghe / Đã xem" khi phát hết 100% đến kết thúc tự nhiên
+ * (hoặc chạm sát mốc kết thúc <= 2 giây, hoặc YouTube báo 100%).
+ * Tuyệt đối không đánh dấu hoàn tất sớm ở 30s, 90%, hay 95%.
  */
 fun isConsideredWatched(
     positionMs: Long,
@@ -29,15 +15,10 @@ fun isConsideredWatched(
     youtubePercentWatched: Long = 0L,
     isWatchedOnYouTube: Boolean = false,
 ): Boolean {
-    if (durationMs > 0L) {
-        val effectiveMs = computeEffectiveWatchedMs(
-            positionMs = positionMs,
-            durationMs = durationMs,
-            youtubePercentWatched = youtubePercentWatched,
-        )
-        return effectiveMs >= (durationMs * WATCHED_COMPLETION_RATIO).toLong()
+    if (durationMs > 0L && positionMs > 0L && (durationMs - positionMs) <= WATCHED_END_TOLERANCE_MS) {
+        return true
     }
-    if (isWatchedOnYouTube && youtubePercentWatched >= 95L) {
+    if (isWatchedOnYouTube && youtubePercentWatched >= 100L) {
         return true
     }
     return false

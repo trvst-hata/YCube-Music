@@ -101,13 +101,22 @@ actual fun PureTuberBrowserTrackerHost(
 
     LaunchedEffect(playerState.currentTrack?.videoId, playerState.isPlaying, session, webViewRef) {
         if (webViewRef == null) return@LaunchedEffect
+        val wv = webViewRef ?: return@LaunchedEffect
         val track = playerState.currentTrack
         if (track == null || session == null || !session.hasRequiredCookies || track.isDemoTrack) {
             controller.release()
+            wv.post {
+                wv.onPause()
+                wv.pauseTimers()
+            }
             return@LaunchedEffect
         }
         val posMs = progressFlow.value.positionMs
         if (playerState.isPlaying) {
+            wv.post {
+                wv.onResume()
+                wv.resumeTimers()
+            }
             controller.onTrackPlaying(
                 videoId = track.videoId,
                 positionMs = posMs,
@@ -117,6 +126,10 @@ actual fun PureTuberBrowserTrackerHost(
             )
         } else {
             controller.onPaused(posMs)
+            wv.post {
+                wv.onPause()
+                wv.pauseTimers()
+            }
             delay(30_000L)
             if (!controller.isPlaying) {
                 controller.release()

@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -95,7 +96,7 @@ class InnerTubeClient(
             if (session != null && authHeader != null) {
                 header(HttpHeaders.Cookie, session.toCookieHeader())
                 header(HttpHeaders.Authorization, authHeader)
-                header("X-Goog-AuthUser", session.authUser)
+                header("X-Goog-AuthUser", session.authUser.ifBlank { "0" })
             }
             if (!visitorData.isNullOrBlank()) {
                 header("X-Goog-Visitor-Id", visitorData)
@@ -1078,17 +1079,9 @@ class InnerTubeClient(
 
         var primaryError: Throwable? = null
         if (includeWebHistory) {
-            val wwwCount = runCatching {
+            runCatching {
                 collectFromEndpoint("FEhistory", WWW_BASE_API) { InnerTubeJson.buildWebContext() }
-            }.onFailure { primaryError = it }.getOrDefault(0)
-
-            if (wwwCount == 0) {
-                runCatching {
-                    collectFromEndpoint("FEhistory", BASE_API) { InnerTubeJson.buildContext() }
-                }.onFailure { err ->
-                    if (primaryError == null) primaryError = err
-                }
-            }
+            }.onFailure { primaryError = it }
         }
 
         if (includeMusicHistory) {
@@ -2196,43 +2189,22 @@ class InnerTubeClient(
             val byId = linkedMapOf<String, YouTubeHistoryItem>()
 
             fun recordItem(item: YouTubeHistoryItem) {
-                val prev = byId[item.videoId]
-                if (prev == null || item.percentDurationWatched > prev.percentDurationWatched) {
+                if (!byId.containsKey(item.videoId)) {
                     byId[item.videoId] = item
                 }
             }
 
-            val primaryRoots = buildList<JsonObject> {
-                val contents = root["contents"].objOrNull()
-                contents?.get("twoColumnBrowseResultsRenderer")?.objOrNull()?.get("tabs")?.arrOrNull()
-                    ?.forEach { tab ->
-                        tab.objOrNull()?.get("tabRenderer")?.objOrNull()?.get("content")?.objOrNull()
-                            ?.get("sectionListRenderer")?.objOrNull()?.let(::add)
-                    }
-                contents?.get("singleColumnBrowseResultsRenderer")?.objOrNull()?.get("tabs")?.arrOrNull()
-                    ?.forEach { tab ->
-                        tab.objOrNull()?.get("tabRenderer")?.objOrNull()?.get("content")?.objOrNull()
-                            ?.get("sectionListRenderer")?.objOrNull()?.let(::add)
-                    }
-                root["onResponseReceivedActions"]?.arrOrNull()?.forEach { action ->
-                    action.objOrNull()?.get("appendContinuationItemsAction")?.objOrNull()?.let(::add)
+            fun extractItemFromNode(node: JsonObject) {
+                node["videoRenderer"]?.objOrNull()?.let { obj ->
+                    parseYouTubeHistoryVideoRenderer(obj)?.let(::recordItem)
+                    return
                 }
-                root["continuationContents"]?.objOrNull()?.let(::add)
-                if (isEmpty()) {
-                    if (contents != null) add(contents) else add(root)
+                node["lockupViewModel"]?.objOrNull()?.let { obj ->
+                    parseYouTubeHistoryLockup(obj)?.let(::recordItem)
+                    return
                 }
-            }
-
-            for (scopeRoot in primaryRoots) {
-                for (el in scopeRoot.findAllByKey("videoRenderer")) {
-                    el.objOrNull()?.let(::parseYouTubeHistoryVideoRenderer)?.let(::recordItem)
-                }
-                for (el in scopeRoot.findAllByKey("lockupViewModel")) {
-                    el.objOrNull()?.let(::parseYouTubeHistoryLockup)?.let(::recordItem)
-                }
-                for (el in scopeRoot.findAllByKey("musicResponsiveListItemRenderer")) {
-                    val obj = el.objOrNull() ?: continue
-                    val base = parseListItemTrack(obj) ?: continue
+                node["musicResponsiveListItemRenderer"]?.objOrNull()?.let { obj ->
+                    val base = parseListItemTrack(obj) ?: return
                     val durMs = base.durationSeconds.coerceAtLeast(0) * 1000L
                     val pct = extractPercentDurationWatched(obj)
                     recordItem(
@@ -2249,8 +2221,77 @@ class InnerTubeClient(
                             watchedPositionMs = computeWatchedPositionMs(pct, durMs),
                         ),
                     )
+                    return
+                }
+                node["richItemRenderer"]?.objOrNull()?.get("content")?.objOrNull()?.let { inner ->
+                    extractItemFromNode(inner)
+                    return
+                }
+                for ((_, value) in node) {
+                    when (value) {
+                        is JsonObject -> extractItemFromNode(value)
+                        is JsonArray -> value.forEach { child -> child.objOrNull()?.let(::extractItemFromNode) }
+                        else -> Unit
+                    }
                 }
             }
+
+            fun extractOrderedSectionList(sectionList: JsonObject) {
+                sectionList["contents"]?.arrOrNull()?.forEach { sectionEl ->
+                    val sectionObj = sectionEl.objOrNull() ?: return@forEach
+                    val itemSection = sectionObj["itemSectionRenderer"]?.objOrNull()
+                    if (itemSection != null) {
+                        itemSection["contents"]?.arrOrNull()?.forEach { itemEl ->
+                            itemEl.objOrNull()?.let(::extractItemFromNode)
+                        }
+                    } else {
+                        extractItemFromNode(sectionObj)
+                    }
+                }
+            }
+
+            val contents = root["contents"]?.objOrNull()
+            var handled = false
+            contents?.get("twoColumnBrowseResultsRenderer")?.objOrNull()?.get("tabs")?.arrOrNull()
+                ?.forEach { tab ->
+                    tab.objOrNull()?.get("tabRenderer")?.objOrNull()?.get("content")?.objOrNull()
+                        ?.get("sectionListRenderer")?.objOrNull()?.let { sectionList ->
+                            handled = true
+                            extractOrderedSectionList(sectionList)
+                        }
+                }
+            contents?.get("singleColumnBrowseResultsRenderer")?.objOrNull()?.get("tabs")?.arrOrNull()
+                ?.forEach { tab ->
+                    tab.objOrNull()?.get("tabRenderer")?.objOrNull()?.get("content")?.objOrNull()
+                        ?.get("sectionListRenderer")?.objOrNull()?.let { sectionList ->
+                            handled = true
+                            extractOrderedSectionList(sectionList)
+                        }
+                }
+            root["onResponseReceivedActions"]?.arrOrNull()?.forEach { action ->
+                action.objOrNull()?.get("appendContinuationItemsAction")?.objOrNull()?.let { contAction ->
+                    handled = true
+                    contAction["continuationItems"]?.arrOrNull()?.forEach { itemEl ->
+                        val itemObj = itemEl.objOrNull() ?: return@forEach
+                        val nestedItemSection = itemObj["itemSectionRenderer"]?.objOrNull()
+                        if (nestedItemSection != null) {
+                            nestedItemSection["contents"]?.arrOrNull()?.forEach { inner ->
+                                inner.objOrNull()?.let(::extractItemFromNode)
+                            }
+                        } else {
+                            extractItemFromNode(itemObj)
+                        }
+                    }
+                }
+            }
+            root["continuationContents"]?.objOrNull()?.let { cont ->
+                handled = true
+                extractItemFromNode(cont)
+            }
+            if (!handled) {
+                extractItemFromNode(contents ?: root)
+            }
+
             return YouTubeHistoryPage(
                 items = byId.values.toList(),
                 nextContinuation = extractNextContinuation(root)?.token,

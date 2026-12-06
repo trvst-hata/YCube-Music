@@ -101,6 +101,8 @@ actual fun WebAuthDialog(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             WebView(ctx).apply {
+                                onResume()
+                                resumeTimers()
                                 val cm = CookieManager.getInstance()
                                 cm.setAcceptCookie(true)
                                 cm.setAcceptThirdPartyCookies(this, true)

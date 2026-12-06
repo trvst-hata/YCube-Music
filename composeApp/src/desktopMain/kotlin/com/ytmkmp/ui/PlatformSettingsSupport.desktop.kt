@@ -18,3 +18,9 @@ actual fun openOrCopyDesktopRemoteUrl(url: String): Boolean {
     }.isSuccess
     return copied || opened
 }
+
+actual fun isAndroidBatteryOptimizationAvailable(): Boolean = false
+
+actual fun isIgnoringBatteryOptimizations(): Boolean = false
+
+actual fun requestIgnoreBatteryOptimizations(): Boolean = false

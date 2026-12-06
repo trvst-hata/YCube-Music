@@ -22,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import com.ytmkmp.api.PlaylistPrivacy
@@ -204,9 +205,9 @@ class ComposeUiLayoutTest {
             }
         }
 
-        // Act & Assert: Portrait 360x800dp
+        // Act & Assert: Portrait 360x800dp (Global Resume card "Nghe tiếp" removed)
         onNodeWithText("Trang chủ").assertIsDisplayed()
-        onNodeWithText("Nghe tiếp").assertIsDisplayed()
+        onNodeWithText("Nghe tiếp").assertDoesNotExist()
         onNodeWithText("Ambient Synthwave Session").assertIsDisplayed()
         val portraitBounds = onNodeWithTag("viewport").getUnclippedBoundsInRoot()
         assertTrue(portraitBounds.right - portraitBounds.left <= 360.dp)
@@ -415,12 +416,12 @@ class ComposeUiLayoutTest {
                 artist = "Creator B",
                 thumbnailUrl = null,
                 durationMs = 300_000L,
-                positionMs = 285_000L,
-                maxPositionMs = 285_000L,
+                positionMs = 300_000L,
+                maxPositionMs = 300_000L,
                 playCount = 1L,
                 lastPlayedAt = 11_000L,
                 isWatchedOnYouTube = 1L,
-                youtubePercentWatched = 95L,
+                youtubePercentWatched = 100L,
             ),
         )
 
@@ -440,9 +441,11 @@ class ComposeUiLayoutTest {
             }
         }
 
-        // Assert no 2-tab switcher or manual sync button; compact header spinner shown; local/unplayed rows stripped
+        // Assert clean YouTube-Web History: no filter chips ("Ẩn đã nghe"), no repeated "YT" badge, spinner shown
         onNodeWithText("Trên máy (2)").assertDoesNotExist()
         onNodeWithText("YouTube (1)").assertDoesNotExist()
+        onNodeWithText("Ẩn đã nghe (1)").assertDoesNotExist()
+        onNodeWithText("YT").assertDoesNotExist()
         onNodeWithContentDescription("Đồng bộ YT").assertDoesNotExist()
         onNodeWithTag("history_sync_spinner").assertIsDisplayed()
         onNodeWithText("Unplayed Junk Row").assertDoesNotExist()
@@ -450,9 +453,10 @@ class ComposeUiLayoutTest {
         onNodeWithText("Paused On YouTube Talk").assertIsDisplayed()
         onNodeWithText("Watched On YouTube Talk").assertIsDisplayed()
         onNodeWithText("PAUSED 00:12").assertIsDisplayed()
+        onNodeWithText("Đã nghe hết").assertIsDisplayed()
 
-        // Act: Toggle "Ẩn đã nghe (1)" -> only unwatched YouTube paused item remains
-        onNodeWithText("Ẩn đã nghe (1)").performClick()
+        // Act: Search query filters cleanly in exact order
+        onNodeWithText("Lọc lịch sử...").performTextInput("Paused")
         waitForIdle()
         onNodeWithText("Paused On YouTube Talk").assertIsDisplayed()
         onNodeWithText("Watched On YouTube Talk").assertDoesNotExist()
@@ -544,7 +548,8 @@ class ComposeUiLayoutTest {
             }
         }
 
-        // Assert pill toggle & click "Video"
+        // Assert pill toggle, no duplicate bottom sleep timer bar, & click "Video"
+        onNodeWithText("Hẹn giờ ngủ: Tắt").assertDoesNotExist()
         onNodeWithText("Bài hát").assertIsDisplayed()
         onNodeWithText("Video").performClick()
         waitForIdle()
@@ -593,6 +598,7 @@ class ComposeUiLayoutTest {
                         onCancelSleepTimer = {},
                         onOpenSleepTimerDialog = {},
                         showDesktopRemoteControl = true,
+                        showBatteryOptimizationSetting = true,
                     )
                 }
             }
@@ -605,6 +611,7 @@ class ComposeUiLayoutTest {
         onNodeWithText("Hẹn giờ ngủ").assertIsDisplayed()
         onNodeWithText("Bộ nhớ đệm").assertIsDisplayed()
         onNodeWithText("Điều khiển trên trình duyệt").assertIsDisplayed()
+        onNodeWithText("Chạy nền không giới hạn").assertIsDisplayed()
         onNodeWithText("Lặp nghệ sĩ liên tiếp").assertDoesNotExist()
         onNodeWithText("Lưu cấu hình trộn").assertDoesNotExist()
 

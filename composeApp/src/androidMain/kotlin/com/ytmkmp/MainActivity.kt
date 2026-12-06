@@ -21,6 +21,8 @@ import com.ytmkmp.data.DatabaseDriverFactory
 import com.ytmkmp.player.PlatformAudioEngine
 import com.ytmkmp.player.PlaybackController
 import com.ytmkmp.player.PlaybackService
+import com.ytmkmp.ui.ImageMemoryCache
+import com.ytmkmp.ui.initPlatformSettingsContext
 
 class MainActivity : ComponentActivity() {
     private var controllerRef: PlaybackController? = null
@@ -80,6 +82,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        initPlatformSettingsContext(applicationContext)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -152,7 +155,14 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations) {
             controllerRef?.flushSnapshotSync(reason = "APP_BACKGROUND")
             controllerRef?.ensureAudioOnlyOnBackground()
+            ImageMemoryCache.clearRamOnly()
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        controllerRef?.flushSnapshotSync(reason = "ACTIVITY_TRIM_$level")
+        ImageMemoryCache.clearRamOnly()
     }
 
     override fun onDestroy() {

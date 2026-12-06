@@ -8,12 +8,14 @@ import com.ytmkmp.auth.mergeSessionWithLiveCookies
 import com.ytmkmp.auth.readLivePlatformYouTubeCookies
 import com.ytmkmp.db.PlaybackHistory
 import com.ytmkmp.db.PlaybackProgress
+import com.ytmkmp.db.TrackEntity
 import com.ytmkmp.db.YtmDatabase
 import com.ytmkmp.player.QueueTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlin.concurrent.Volatile
 
 /**
  * Interleaves items from YouTube Music (`FEmusic_history`) and YouTube Web (`FEhistory`)
@@ -114,6 +116,90 @@ internal fun isLocalProgressNewerThanSync(
     return false
 }
 
+fun findLatestWatchedTrackInPlaylist(
+    feHistoryItems: List<YouTubeHistoryItem>,
+    playlistTracks: List<TrackEntity>,
+): Pair<TrackEntity, YouTubeHistoryItem>? {
+    if (feHistoryItems.isEmpty() || playlistTracks.isEmpty()) return null
+    val byVideoId = playlistTracks.associateBy { it.videoId }
+    for (item in feHistoryItems) {
+        val match = byVideoId[item.videoId]
+        if (match != null) return match to item
+    }
+    return null
+}
+
+/**
+ * Builds the 1:1 display list for the History tab directly from live YouTube Web (`FEhistory`) items,
+ * preserving exact top-to-bottom order without reading SQLite `PlaybackHistory` or re-sorting.
+ * Only attaches saved local `PlaybackProgress` (`PAUSED mm:ss`) by `videoId` and optionally prepends
+ * the currently playing track if YouTube's cache hasn't surfaced it at index 0 yet.
+ */
+fun buildLiveHistoryDisplayList(
+    feHistoryItems: List<YouTubeHistoryItem>,
+    progressMap: Map<String, PlaybackProgress>,
+    activeTrack: QueueTrack? = null,
+    isActivelyPlaying: Boolean = false,
+    activePositionMs: Long = 0L,
+    activeDurationMs: Long = 0L,
+    nowMs: Long = currentUnixMillis(),
+): List<PlaybackHistory> {
+    val result = ArrayList<PlaybackHistory>(feHistoryItems.size + 1)
+    val seenVideoIds = HashSet<String>(feHistoryItems.size + 1)
+
+    if (activeTrack != null && isActivelyPlaying && !activeTrack.isDemoTrack && activeTrack.videoId.isNotBlank()) {
+        val matchingRemote = feHistoryItems.firstOrNull { it.videoId == activeTrack.videoId }
+        val prog = progressMap[activeTrack.videoId]
+        val resolvedDur = maxOf(
+            activeDurationMs,
+            activeTrack.durationSeconds.coerceAtLeast(0) * 1000L,
+            matchingRemote?.durationMs ?: 0L,
+            prog?.durationMs ?: 0L,
+        )
+        val resolvedPos = maxOf(activePositionMs, prog?.positionMs ?: 0L)
+        val resolvedThumb = activeTrack.thumbnailUrl?.takeIf { it.isNotBlank() }
+            ?: matchingRemote?.thumbnailUrl?.takeIf { it.isNotBlank() }
+            ?: "https://i.ytimg.com/vi/${activeTrack.videoId}/hqdefault.jpg"
+        seenVideoIds.add(activeTrack.videoId)
+        result += PlaybackHistory(
+            videoId = activeTrack.videoId,
+            title = activeTrack.title,
+            artist = activeTrack.artistName,
+            thumbnailUrl = resolvedThumb,
+            durationMs = resolvedDur,
+            positionMs = resolvedPos,
+            maxPositionMs = resolvedPos,
+            playCount = 1L,
+            lastPlayedAt = nowMs,
+            isWatchedOnYouTube = 1L,
+            youtubePercentWatched = (matchingRemote?.percentDurationWatched ?: 0).toLong(),
+        )
+    }
+
+    feHistoryItems.forEachIndexed { idx, item ->
+        if (!seenVideoIds.add(item.videoId)) return@forEachIndexed
+        val prog = progressMap[item.videoId]
+        val resolvedDur = maxOf(item.durationMs, prog?.durationMs ?: 0L)
+        val resolvedPos = prog?.positionMs?.takeIf { it > 0L } ?: 0L
+        val resolvedThumb = item.thumbnailUrl?.takeIf { it.isNotBlank() }
+            ?: "https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg"
+        result += PlaybackHistory(
+            videoId = item.videoId,
+            title = item.title,
+            artist = item.artistName,
+            thumbnailUrl = resolvedThumb,
+            durationMs = resolvedDur,
+            positionMs = resolvedPos,
+            maxPositionMs = resolvedPos,
+            playCount = 1L,
+            lastPlayedAt = (nowMs - 1L - idx.toLong()).coerceAtLeast(1L),
+            isWatchedOnYouTube = 1L,
+            youtubePercentWatched = item.percentDurationWatched.coerceIn(0, 100).toLong(),
+        )
+    }
+    return result
+}
+
 /**
  * Manages unified SQLDelight persistence and conflict-safe merge between local playback progress/history
  * and authenticated YouTube / YouTube Music watch history (`FEhistory` + `playbackStartConfig.startSeconds`).
@@ -124,15 +210,48 @@ class HistoryRepository(
 ) {
     private val q = db.ytmDatabaseQueries
 
+    @Volatile
+    private var cachedFeHistory: List<YouTubeHistoryItem> = emptyList()
+
+    fun getCachedFeHistory(): List<YouTubeHistoryItem> = cachedFeHistory
+
+    fun updateCachedFeHistory(items: List<YouTubeHistoryItem>) {
+        cachedFeHistory = items
+    }
+
+    suspend fun fetchLiveYouTubeWebHistory(
+        session: AuthSession,
+        maxPages: Int = 5,
+    ): List<YouTubeHistoryItem> {
+        val baseSession = if (session.authUser.isBlank()) session.copy(authUser = "0") else session
+        val effectiveSession = mergeSessionWithLiveCookies(baseSession, readLivePlatformYouTubeCookies())
+        val items = client.fetchYouTubeWebHistoryOnly(session = effectiveSession, maxPages = maxPages)
+        cachedFeHistory = items
+        return items
+    }
+
+    suspend fun getOrFetchFeHistory(
+        session: AuthSession?,
+        forceRefresh: Boolean = false,
+        maxPages: Int = 5,
+    ): List<YouTubeHistoryItem> {
+        if (!forceRefresh && cachedFeHistory.isNotEmpty()) {
+            return cachedFeHistory
+        }
+        val activeSession = session ?: return cachedFeHistory
+        return runCatching { fetchLiveYouTubeWebHistory(activeSession, maxPages = maxPages) }
+            .getOrDefault(cachedFeHistory)
+    }
+
     suspend fun ensureOneTimeHistoryPurgeIfNeeded(): Boolean = withContext(Dispatchers.Default) {
         db.transactionWithResult {
-            val done = q.getSyncMetaInt(KEY_HISTORY_PURGE_V24).executeAsOneOrNull() == 1L
+            val done = q.getSyncMetaInt(KEY_HISTORY_PURGE_V25).executeAsOneOrNull() == 1L
             if (done) {
                 false
             } else {
                 q.clearPlaybackHistory()
                 q.upsertSyncMetaInt(KEY_LAST_YT_HISTORY_SYNC_AT, 0L)
-                q.upsertSyncMetaInt(KEY_HISTORY_PURGE_V24, 1L)
+                q.upsertSyncMetaInt(KEY_HISTORY_PURGE_V25, 1L)
                 true
             }
         }
@@ -414,7 +533,7 @@ class HistoryRepository(
 
     companion object {
         const val KEY_LAST_YT_HISTORY_SYNC_AT = "last_youtube_history_sync_at"
-        const val KEY_HISTORY_PURGE_V24 = "playback_history_purged_v24"
+        const val KEY_HISTORY_PURGE_V25 = "playback_history_purged_v25"
         const val AUTO_SYNC_INTERVAL_MS = 5 * 60_000L
     }
 }

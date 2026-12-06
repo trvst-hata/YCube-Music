@@ -705,6 +705,23 @@ class PlaylistRepository(
     suspend fun ensureOneTimeHistoryPurgeIfNeeded(): Boolean =
         historyRepository.ensureOneTimeHistoryPurgeIfNeeded()
 
+    fun getCachedFeHistory(): List<YouTubeHistoryItem> =
+        historyRepository.getCachedFeHistory()
+
+    fun updateCachedFeHistory(items: List<YouTubeHistoryItem>) =
+        historyRepository.updateCachedFeHistory(items)
+
+    suspend fun fetchLiveYouTubeWebHistory(
+        session: AuthSession,
+        maxPages: Int = 5,
+    ): List<YouTubeHistoryItem> = historyRepository.fetchLiveYouTubeWebHistory(session, maxPages)
+
+    suspend fun getOrFetchFeHistory(
+        session: AuthSession?,
+        forceRefresh: Boolean = false,
+        maxPages: Int = 5,
+    ): List<YouTubeHistoryItem> = historyRepository.getOrFetchFeHistory(session, forceRefresh, maxPages)
+
     suspend fun shouldAutoSyncYouTubeHistory(
         nowMs: Long = currentUnixMillis(),
         minIntervalMs: Long = HistoryRepository.AUTO_SYNC_INTERVAL_MS,

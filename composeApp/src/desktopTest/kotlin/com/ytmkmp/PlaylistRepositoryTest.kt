@@ -26,6 +26,8 @@ import com.ytmkmp.player.isConsideredWatched
 import com.ytmkmp.player.isTrackPlayedInCurrentCycle
 import com.ytmkmp.player.toQueueTrack
 import com.ytmkmp.auth.mergeSessionWithLiveCookies
+import com.ytmkmp.data.buildLiveHistoryDisplayList
+import com.ytmkmp.data.findLatestWatchedTrackInPlaylist
 import com.ytmkmp.data.interleaveHistoryStreams
 import com.ytmkmp.ui.HistoryFilterTab
 import com.ytmkmp.ui.filterPlaybackHistory
@@ -657,7 +659,10 @@ class PlaylistRepositoryTest {
         assertEquals(0L, tooEarly.positionMs)
         assertFalse(tooEarly.didRewind)
 
-        val nearEnd = computeSmartResumePosition(195_000L, 200_000L, 1_000L, nowMs = 900_000L)
+        val stillMidway95 = computeSmartResumePosition(190_000L, 200_000L, 1_000L, nowMs = 900_000L)
+        assertTrue(stillMidway95.positionMs > 0L)
+
+        val nearEnd = computeSmartResumePosition(198_500L, 200_000L, 1_000L, nowMs = 900_000L)
         assertEquals(0L, nearEnd.positionMs)
 
         val recent = computeSmartResumePosition(60_000L, 200_000L, 100_000L, nowMs = 300_000L)
@@ -1100,26 +1105,19 @@ class PlaylistRepositoryTest {
 
     @Test
     fun watchedOver30SecondsAndShortVideoRuleAppliesToLocalAndYouTubeHistory() = runBlocking {
-        // Unfinished tracks (including >30s or 80% short video) are NOT marked watched
+        // Unfinished tracks (including >30s, 80%, or 95%) are NOT marked watched
         assertFalse(isConsideredWatched(positionMs = 30_000L, durationMs = 240_000L))
         assertFalse(isConsideredWatched(positionMs = 30_001L, durationMs = 240_000L))
-        assertFalse(isConsideredWatched(positionMs = 16_000L, durationMs = 20_000L)) // 80% short video
-        assertFalse(isConsideredWatched(positionMs = 227_999L, durationMs = 240_000L)) // <95%
+        assertFalse(isConsideredWatched(positionMs = 16_000L, durationMs = 20_000L)) // 80%
+        assertFalse(isConsideredWatched(positionMs = 228_000L, durationMs = 240_000L)) // 95% still NOT watched
+        assertFalse(isConsideredWatched(positionMs = 3_420_000L, durationMs = 3_600_000L)) // 95% of 60min NOT watched
 
-        // Only >= 95% completion marks watched
-        assertTrue(isConsideredWatched(positionMs = 228_000L, durationMs = 240_000L)) // 95%
-        assertTrue(isConsideredWatched(positionMs = 19_000L, durationMs = 20_000L)) // 95% short video
+        // Only 100% / <=2s remaining marks watched
+        assertTrue(isConsideredWatched(positionMs = 239_000L, durationMs = 240_000L))
+        assertTrue(isConsideredWatched(positionMs = 18_500L, durationMs = 20_000L))
 
-        // YouTube history synced with percentDurationWatched < 95% stays unwatched; >= 95% marks watched
+        // YouTube history synced with percentDurationWatched < 100% stays unwatched; 100% marks watched
         assertFalse(
-            isConsideredWatched(
-                positionMs = 0L,
-                durationMs = 300_000L,
-                youtubePercentWatched = 40L,
-                isWatchedOnYouTube = true,
-            ),
-        )
-        assertTrue(
             isConsideredWatched(
                 positionMs = 0L,
                 durationMs = 300_000L,
@@ -1127,11 +1125,19 @@ class PlaylistRepositoryTest {
                 isWatchedOnYouTube = true,
             ),
         )
+        assertTrue(
+            isConsideredWatched(
+                positionMs = 0L,
+                durationMs = 300_000L,
+                youtubePercentWatched = 100L,
+                isWatchedOnYouTube = true,
+            ),
+        )
 
         val repo = createInMemoryRepo()
         repo.recordPlaybackHistoryPlay(
-            QueueTrack("k1", -1L, "REMOTE", "loc_watched", null, "Local >=95%", "Artist", "3:00", 180, null),
-            positionMs = 172_000L,
+            QueueTrack("k1", -1L, "REMOTE", "loc_watched", null, "Local 100%", "Artist", "3:00", 180, null),
+            positionMs = 179_000L,
             durationMs = 180_000L,
         )
         repo.recordPlaybackHistoryPlay(
@@ -1142,15 +1148,15 @@ class PlaylistRepositoryTest {
         repo.mergeYouTubeHistoryItems(
             listOf(
                 YouTubeHistoryItem(
-                    videoId = "yt_watched_96",
-                    title = "YT Watched 96%",
+                    videoId = "yt_watched_100",
+                    title = "YT Watched 100%",
                     artistName = "Channel",
                     duration = "5:00",
                     durationSeconds = 300,
                     durationMs = 300_000L,
                     thumbnailUrl = null,
-                    percentDurationWatched = 96,
-                    watchedPositionMs = 288_000L,
+                    percentDurationWatched = 100,
+                    watchedPositionMs = 300_000L,
                 ),
                 YouTubeHistoryItem(
                     videoId = "yt_watched_40",
@@ -1202,17 +1208,17 @@ class PlaylistRepositoryTest {
         controller.playPlaylistWithResume(pid, tracks)
         kotlinx.coroutines.delay(40L)
 
-        // Midway at 45s (<95%) only saves progress without marking watched
+        // Midway at 45s (<100%) only saves progress without marking watched
         fakeClockMs += 5_000L
         controller.seekToMs(45_000L)
         controller.flushSnapshotSync(overridePositionMs = 45_000L, overrideDurationMs = 240_000L)
         assertEquals(0L, repo.getTracks(pid)[0].isPlayedInCycle)
         assertFalse(isHistoryItemWatched(repo.getPlaybackHistory().first { it.videoId == "d1" }))
 
-        // Reaching >= 95% (230s / 240s) auto-marks watched in Cycle #1!
+        // Reaching natural track end (100% / TRACK_END) marks watched in Cycle #1!
         fakeClockMs += 5_000L
-        controller.seekToMs(230_000L)
-        controller.flushSnapshotSync(overridePositionMs = 230_000L, overrideDurationMs = 240_000L)
+        controller.seekToMs(240_000L)
+        controller.flushSnapshotSync(overridePositionMs = 240_000L, overrideDurationMs = 240_000L, reason = "TRACK_END", markCompleted = true)
 
         val cycle1Tracks = repo.getTracks(pid)
         val progMap1 = repo.getAllPlaybackProgressMap()
@@ -1236,13 +1242,13 @@ class PlaylistRepositoryTest {
         assertFalse(isTrackPlayedInCurrentCycle(cycle2Tracks[0].isPlayedInCycle, progMap2["d1"], 240L, stats2.playlist.cycleStartedAt))
         assertFalse(isTrackPlayedInCurrentCycle(cycle2Tracks[1].isPlayedInCycle, progMap2["d2"], 240L, stats2.playlist.cycleStartedAt))
 
-        // Total PlaybackHistory still retains d1 as watched (>=95%) across cycles!
+        // Total PlaybackHistory still retains d1 as watched across cycles!
         assertTrue(isHistoryItemWatched(repo.getPlaybackHistory().first { it.videoId == "d1" }))
 
-        // Re-listening to d1 to >=95% (232s / 240s) inside Cycle #2 marks it struck-through for Cycle #2 again
+        // Re-listening to d1 to natural end inside Cycle #2 marks it struck-through for Cycle #2 again
         fakeClockMs += 5_000L
-        controller.seekToMs(232_000L)
-        controller.flushSnapshotSync(overridePositionMs = 232_000L, overrideDurationMs = 240_000L)
+        controller.seekToMs(240_000L)
+        controller.flushSnapshotSync(overridePositionMs = 240_000L, overrideDurationMs = 240_000L, reason = "TRACK_END", markCompleted = true)
         val stats2After = repo.getAllPlaylistsWithStats().first { it.playlist.id == pid }
         assertEquals(1, stats2After.playedTracks)
 
@@ -1296,8 +1302,8 @@ class PlaylistRepositoryTest {
         val histEntry = repo.getPlaybackHistory().firstOrNull { it.videoId == "search_vid_99" }
         assertNotNull(histEntry)
         assertEquals(75_000L, histEntry.positionMs)
-        assertFalse(isHistoryItemWatched(histEntry)) // 75s / 600s (< 95%) is NOT watched yet
-        controller.flushSnapshotSync(overridePositionMs = 575_000L, overrideDurationMs = 600_000L)
+        assertFalse(isHistoryItemWatched(histEntry)) // 75s / 600s is NOT watched yet
+        controller.flushSnapshotSync(overridePositionMs = 600_000L, overrideDurationMs = 600_000L, reason = "TRACK_END", markCompleted = true)
         assertTrue(isHistoryItemWatched(repo.getPlaybackHistory().first { it.videoId == "search_vid_99" }))
         assertEquals("d2", repo.getPlaylistResume("DEMO_FOCUS")?.videoId)
         assertEquals(55_000L, repo.getPlaylistResume("DEMO_FOCUS")?.positionMs)
@@ -1313,15 +1319,15 @@ class PlaylistRepositoryTest {
                     durationSeconds = 1200,
                     durationMs = 1_200_000L,
                     thumbnailUrl = null,
-                    percentDurationWatched = 96,
-                    watchedPositionMs = 1_152_000L,
+                    percentDurationWatched = 100,
+                    watchedPositionMs = 1_200_000L,
                 ),
             ),
             syncNowMs = 99_000L,
         )
         val ytStandalone = repo.getPlaybackHistory().firstOrNull { it.videoId == "yt_standalone_77" }
         assertNotNull(ytStandalone)
-        assertEquals(1_152_000L, ytStandalone.positionMs)
+        assertEquals(1_200_000L, ytStandalone.positionMs)
         assertEquals(1L, ytStandalone.isWatchedOnYouTube)
         assertTrue(isHistoryItemWatched(ytStandalone))
 
@@ -1620,8 +1626,8 @@ class PlaylistRepositoryTest {
                     duration = "04:00",
                     durationSeconds = 240,
                     durationMs = 240_000L,
-                    percentDurationWatched = 96,
-                    watchedPositionMs = 230_400L,
+                    percentDurationWatched = 100,
+                    watchedPositionMs = 240_000L,
                 ),
                 YouTubeHistoryItem(
                     videoId = "yt_paused_local",
@@ -1739,7 +1745,7 @@ class PlaylistRepositoryTest {
         // Add local progress on 2 of the 5 YouTube history items (simulating resume point & watched state)
         val syncNow = 500_000L
         repo.upsertPlaybackProgress("yt_real_2", positionMs = 95_000L, durationMs = 600_000L, updatedAtMs = syncNow + 5_000L)
-        repo.upsertPlaybackProgress("yt_real_4", positionMs = 235_000L, durationMs = 240_000L, updatedAtMs = syncNow + 10_000L)
+        repo.upsertPlaybackProgress("yt_real_4", positionMs = 239_000L, durationMs = 240_000L, updatedAtMs = syncNow + 10_000L)
 
         val ytItems = (1..5).map { idx ->
             YouTubeHistoryItem(
@@ -1764,9 +1770,259 @@ class PlaylistRepositoryTest {
         )
         assertFalse(unified.any { it.videoId.startsWith("pl_vid_") })
         assertEquals(95_000L, unified.first { it.videoId == "yt_real_2" }.positionMs)
-        assertEquals(235_000L, unified.first { it.videoId == "yt_real_4" }.positionMs)
+        assertEquals(239_000L, unified.first { it.videoId == "yt_real_4" }.positionMs)
         assertTrue(isHistoryItemWatched(unified.first { it.videoId == "yt_real_4" }))
         assertTrue(unified.all { it.thumbnailUrl == "https://i.ytimg.com/vi/${it.videoId}/hqdefault.jpg" })
+    }
+
+    @Test
+    fun listeningTo95PercentOf60MinEpisodeAndPausingOrSkippingDoesNotMarkCompletedUntilEnded() = runBlocking {
+        val repo = createInMemoryRepo()
+        val pid = repo.createAndSyncPlaylist(
+            session = null,
+            title = "Long Audio 60m",
+            initialTracks = listOf(
+                RemoteTrack("ep60_1", null, "Episode 1 (60m)", "Narrator", "60:00", 3600),
+                RemoteTrack("ep60_2", null, "Episode 2 (60m)", "Narrator", "60:00", 3600),
+            ),
+        )
+        var fakeClockMs = 100_000L
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val engine = PlatformAudioEngine()
+        val controller = PlaybackController(
+            engine = engine,
+            repository = repo,
+            scope = scope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = { finished ->
+                val match = repo.getTracks(pid).firstOrNull { it.id == finished.localTrackId }
+                if (match != null && match.isPlayedInCycle == 0L) {
+                    repo.markTrackPlayed(match, true)
+                }
+            },
+            clockMsProvider = { fakeClockMs },
+            streamResolverOverride = { _, vid, _ ->
+                PlaybackInfo(
+                    videoId = vid,
+                    title = vid,
+                    artistName = "Narrator",
+                    streamUrl = "http://127.0.0.1:9/$vid.m4a?expire=9999999999",
+                    mimeType = "audio/mp4",
+                    durationSeconds = 3600,
+                    isVideoStream = false,
+                )
+            },
+        )
+
+        val tracks = repo.getTracks(pid)
+        controller.playPlaylistWithResume(pid, tracks, explicitStartPositionMs = 0L)
+        kotlinx.coroutines.delay(40L)
+
+        // Advance to 95% (57 minutes / 3_420_000 ms), then Pause and skip Next mid-episode
+        val pos95Ms = 3_420_000L
+        val dur60mMs = 3_600_000L
+        controller.seekToMs(pos95Ms)
+        controller.flushSnapshotSync(overridePositionMs = pos95Ms, overrideDurationMs = dur60mMs, reason = "PAUSE")
+        assertFalse(isConsideredWatched(pos95Ms, dur60mMs))
+        assertEquals(0L, repo.getTracks(pid)[0].isPlayedInCycle)
+        assertEquals(0L, repo.getTracks(pid)[0].playCount)
+        assertEquals(pos95Ms, repo.getPlaybackProgress("ep60_1")?.positionMs)
+
+        controller.next()
+        kotlinx.coroutines.delay(40L)
+        assertEquals("ep60_2", controller.state.value.currentTrack?.videoId)
+        assertEquals(0L, repo.getTracks(pid)[0].isPlayedInCycle)
+        assertEquals(0L, repo.getTracks(pid)[0].playCount)
+
+        // Go back to Episode 1 and simulate natural completion (STATE_ENDED -> onTrackEnded)
+        controller.playPlaylistWithResume(pid, repo.getTracks(pid), forceTrack = repo.getTracks(pid)[0], explicitStartPositionMs = 3_599_000L)
+        kotlinx.coroutines.delay(40L)
+        controller.seekToMs(dur60mMs)
+        engine.onTrackEnded?.invoke()
+        kotlinx.coroutines.delay(50L)
+
+        val ep1AfterEnd = repo.getTracks(pid)[0]
+        assertEquals(1L, ep1AfterEnd.isPlayedInCycle)
+        assertEquals(1L, ep1AfterEnd.playCount)
+
+        controller.release()
+        scope.cancel()
+    }
+
+    @Test
+    fun openingPlaylistSelectsNewestFeHistoryIntersectionAndCleanStartDoesNotAutoLoad() = runBlocking {
+        val repo = createInMemoryRepo()
+        val pid = repo.createAndSyncPlaylist(
+            session = null,
+            title = "Audiobook Series",
+            initialTracks = (1..10).map { idx ->
+                RemoteTrack("ep_$idx", null, "Tập $idx", "Tác giả", "15:00", 900)
+            },
+        )
+        // Simulate saved local progress from a previous session on episode 5 + unrelated global session
+        repo.upsertPlaybackProgress("ep_5", positionMs = 420_000L, durationMs = 900_000L, updatedAtMs = 90_000L)
+        repo.saveAppPlaybackSessionSync(
+            playlistId = "OTHER_PL",
+            videoId = "unrelated_vid",
+            trackIndex = 0,
+            positionMs = 30_000L,
+            durationMs = 180_000L,
+            currentCycle = 1,
+            completedCycles = 0,
+            cycleStartedAt = 1_000L,
+            playbackSpeed = 1.5f,
+            preGainVolume = 0.8f,
+            repeatMode = RepeatMode.ONE,
+            queueJson = "[]",
+        )
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlaybackController(
+            engine = PlatformAudioEngine(),
+            repository = repo,
+            scope = scope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+        )
+
+        // Clean startup must NOT auto-load a track globally; only saved audio settings restore
+        controller.restoreSavedAudioSettings()
+        assertNull(controller.state.value.currentTrack)
+        assertEquals(1.5f, controller.state.value.playbackSpeed)
+        assertEquals(0.8f, controller.state.value.preGainVolume)
+        assertEquals(RepeatMode.ONE, controller.state.value.repeatMode)
+
+        // Opening specific playlist intersects FEhistory (ep_5 newer than ep_2) and selects ep_5 @ 420s
+        val feHistory = listOf(
+            YouTubeHistoryItem("other_yt_video", "Other Video", "Ch", "05:00", 300, 300_000L),
+            YouTubeHistoryItem("ep_5", "Tập 5", "Tác giả", "15:00", 900, 900_000L),
+            YouTubeHistoryItem("ep_2", "Tập 2", "Tác giả", "15:00", 900, 900_000L),
+        )
+        val tracks = repo.getTracks(pid)
+        val intersection = findLatestWatchedTrackInPlaylist(feHistory, tracks)
+        assertEquals("ep_5", intersection?.first?.videoId)
+
+        controller.preparePlaylistResumePaused(pid, tracks, feHistoryOverride = feHistory)
+        assertEquals("ep_5", controller.state.value.currentTrack?.videoId)
+        assertEquals(420_000L, controller.progress.value.positionMs)
+        assertFalse(controller.state.value.isPlaying)
+
+        // Opening playlist with empty intersection falls back to episode 1 at 00:00
+        val emptyFe = listOf(YouTubeHistoryItem("completely_unrelated", "Other", "Ch", "05:00", 300, 300_000L))
+        controller.preparePlaylistResumePaused(pid, tracks, feHistoryOverride = emptyFe)
+        assertEquals("ep_1", controller.state.value.currentTrack?.videoId)
+        assertEquals(0L, controller.progress.value.positionMs)
+
+        controller.release()
+        scope.cancel()
+    }
+
+    @Test
+    fun feHistoryParserAndDisplayListPreserveExactOrderPrependActiveTrackAndIgnoreLegacySqlite() = runBlocking {
+        val repo = createInMemoryRepo()
+        val jsonParser = Json { ignoreUnknownKeys = true }
+
+        // Pollute legacy SQLite PlaybackHistory with unrelated playlist tracks
+        repo.recordPlaybackHistoryPlay(
+            QueueTrack("old_k", -1L, "OLD_PL", "stale_sqlite_vid", null, "Stale SQLite Song", "Old", "03:00", 180, null),
+            positionMs = 60_000L,
+            durationMs = 180_000L,
+        )
+        // Add local PlaybackProgress for v2
+        repo.upsertPlaybackProgress("fe_v2", positionMs = 155_000L, durationMs = 600_000L, updatedAtMs = 50_000L)
+
+        val feJson = jsonParser.parseToJsonElement(
+            """
+            {
+              "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                  "tabs": [
+                    {
+                      "tabRenderer": {
+                        "content": {
+                          "sectionListRenderer": {
+                            "contents": [
+                              {
+                                "itemSectionRenderer": {
+                                  "contents": [
+                                    {
+                                      "lockupViewModel": {
+                                        "contentId": "fe_v1",
+                                        "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                                        "metadata": {
+                                          "lockupMetadataViewModel": {
+                                            "title": {"content": "Newest Video One"},
+                                            "metadata": {
+                                              "contentMetadataViewModel": {
+                                                "metadataRows": [{"metadataParts": [{"text": {"content": "Channel A"}}]}]
+                                              }
+                                            }
+                                          }
+                                        },
+                                        "contentImage": {
+                                          "thumbnailViewModel": {
+                                            "image": {"sources": [{"url": "https://i.ytimg.com/vi/fe_v1/hqdefault.jpg"}]},
+                                            "overlays": [{
+                                              "thumbnailOverlayBadgeViewModel": {
+                                                "thumbnailBadges": [{"thumbnailBadgeViewModel": {"text": "04:00"}}]
+                                              }
+                                            }]
+                                          }
+                                        }
+                                      }
+                                    },
+                                    {
+                                      "videoRenderer": {
+                                        "videoId": "fe_v2",
+                                        "title": {"runs": [{"text": "Second Paused Episode"}]},
+                                        "ownerText": {"runs": [{"text": "Channel B"}]},
+                                        "lengthText": {"simpleText": "10:00"}
+                                      }
+                                    },
+                                    {
+                                      "videoRenderer": {
+                                        "videoId": "fe_v3",
+                                        "title": {"runs": [{"text": "Third Video Oldest"}]},
+                                        "ownerText": {"runs": [{"text": "Channel C"}]},
+                                        "lengthText": {"simpleText": "05:00"}
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        val parsed = InnerTubeClient.parseYouTubeHistoryPage(feJson)
+        assertEquals(listOf("fe_v1", "fe_v2", "fe_v3"), parsed.items.map { it.videoId })
+
+        val progMap = repo.getAllPlaybackProgressMap()
+        val displayNoActive = buildLiveHistoryDisplayList(parsed.items, progMap)
+        assertEquals(listOf("fe_v1", "fe_v2", "fe_v3"), displayNoActive.map { it.videoId })
+        assertEquals(155_000L, displayNoActive[1].positionMs)
+        assertFalse(displayNoActive.any { it.videoId == "stale_sqlite_vid" })
+
+        // Active playing track fe_v3 is prepended to #1 and deduplicated from position #3
+        val activeTrack = QueueTrack("act_1", -1L, "REMOTE", "fe_v3", null, "Third Video Oldest", "Channel C", "05:00", 300, null)
+        val displayWithActive = buildLiveHistoryDisplayList(
+            feHistoryItems = parsed.items,
+            progressMap = progMap,
+            activeTrack = activeTrack,
+            isActivelyPlaying = true,
+            activePositionMs = 22_000L,
+            activeDurationMs = 300_000L,
+        )
+        assertEquals(listOf("fe_v3", "fe_v1", "fe_v2"), displayWithActive.map { it.videoId })
+        assertEquals(22_000L, displayWithActive.first().positionMs)
     }
 
     @Test

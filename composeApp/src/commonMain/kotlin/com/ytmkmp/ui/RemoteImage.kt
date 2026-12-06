@@ -146,8 +146,12 @@ object ImageMemoryCache {
 
     fun count(): Int = synchronized(cache) { cache.size }
 
-    fun clear() {
+    fun clearRamOnly() {
         synchronized(cache) { cache.clear() }
+    }
+
+    fun clear() {
+        clearRamOnly()
         clearDiskImageCache()
     }
 }

@@ -53,12 +53,15 @@ import com.ytmkmp.api.InnerTubeJson
 import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.api.SearchFilter
 import com.ytmkmp.api.SearchResponse
+import com.ytmkmp.api.YouTubeHistoryItem
 import com.ytmkmp.api.createPlatformHttpClient
 import com.ytmkmp.auth.AuthStorage
 import com.ytmkmp.auth.WebAuthDialog
+import com.ytmkmp.auth.currentUnixMillis
 import com.ytmkmp.data.DatabaseDriverFactory
 import com.ytmkmp.data.PlaylistRepository
 import com.ytmkmp.data.PlaylistStats
+import com.ytmkmp.data.buildLiveHistoryDisplayList
 import com.ytmkmp.data.createDatabase
 import com.ytmkmp.db.PlaybackHistory
 import com.ytmkmp.db.PlaybackProgress
@@ -82,6 +85,8 @@ import com.ytmkmp.ui.SearchScreen
 import com.ytmkmp.ui.SettingsScreen
 import com.ytmkmp.ui.SleepTimerDialog
 import com.ytmkmp.ui.YtmAppTheme
+import com.ytmkmp.ui.isIgnoringBatteryOptimizations
+import com.ytmkmp.ui.requestIgnoreBatteryOptimizations
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -150,7 +155,7 @@ fun YtmKmpApp(
     var batchSelectedTracks by remember { mutableStateOf<Map<String, RemoteTrack>>(linkedMapOf()) }
 
     var shuffleRules by remember { mutableStateOf(ShuffleRuleConfig()) }
-    var recentHistory by remember { mutableStateOf<List<PlaybackHistory>>(emptyList()) }
+    var liveFeHistory by remember { mutableStateOf<List<YouTubeHistoryItem>>(emptyList()) }
     var syncingYouTubeHistory by remember { mutableStateOf(false) }
     var lastYouTubeSyncAtMs by remember { mutableStateOf(0L) }
     var audioCacheBytes by remember { mutableStateOf(0L) }
@@ -175,7 +180,7 @@ fun YtmKmpApp(
         tracks = if (nextId != null) repository.getTracks(nextId) else emptyList()
         trackProgressMap = repository.getAllPlaybackProgressMap()
         shuffleRules = repository.getShuffleRules()
-        recentHistory = repository.getUnifiedPlaybackHistory()
+        liveFeHistory = repository.getCachedFeHistory()
         lastYouTubeSyncAtMs = repository.getLastYouTubeSyncAt()
         recentSearchQueries = repository.getRecentSearchQueries()
         audioCacheBytes = audioEngine.getCacheSizeBytes()
@@ -202,7 +207,6 @@ fun YtmKmpApp(
             },
             onProgressPersisted = {
                 trackProgressMap = repository.getAllPlaybackProgressMap()
-                recentHistory = repository.getUnifiedPlaybackHistory()
                 playlists = repository.getAllPlaylistsWithStats()
                 activePlaylistId?.let { pid ->
                     tracks = repository.getTracks(pid)
@@ -213,6 +217,22 @@ fun YtmKmpApp(
     }
 
     val playerState by controller.state.collectAsState()
+    val recentHistory = remember(
+        liveFeHistory,
+        trackProgressMap,
+        playerState.currentTrack?.videoId,
+        playerState.isPlaying,
+    ) {
+        val curProg = controller.progress.value
+        buildLiveHistoryDisplayList(
+            feHistoryItems = liveFeHistory,
+            progressMap = trackProgressMap,
+            activeTrack = playerState.currentTrack,
+            isActivelyPlaying = playerState.isPlaying,
+            activePositionMs = curProg.positionMs,
+            activeDurationMs = curProg.durationMs,
+        )
+    }
 
     LaunchedEffect(controller) {
         onControllerReady?.invoke(controller)
@@ -277,16 +297,17 @@ fun YtmKmpApp(
         syncingYouTubeHistory = true
         scope.launch {
             try {
-                if (!force && !repository.shouldAutoSyncYouTubeHistory()) {
+                val now = currentUnixMillis()
+                if (!force && lastYouTubeSyncAtMs > 0L && (now - lastYouTubeSyncAtMs) < 60_000L && liveFeHistory.isNotEmpty()) {
                     return@launch
                 }
-                runCatching { repository.syncYouTubeWatchHistory(activeSession) }
-                    .onSuccess { count ->
+                runCatching { repository.fetchLiveYouTubeWebHistory(activeSession) }
+                    .onSuccess { items ->
                         trackProgressMap = repository.getAllPlaybackProgressMap()
-                        recentHistory = repository.getUnifiedPlaybackHistory()
-                        lastYouTubeSyncAtMs = repository.getLastYouTubeSyncAt()
+                        liveFeHistory = items
+                        lastYouTubeSyncAtMs = now
                         if (notifyUser) {
-                            showMessage("Đã đồng bộ $count mục từ Lịch sử YouTube.")
+                            showMessage("Đã đồng bộ ${items.size} mục từ Lịch sử YouTube.")
                         }
                     }
                     .onFailure { err ->
@@ -302,25 +323,22 @@ fun YtmKmpApp(
 
     delayedSyncTrigger.value = { syncYouTubeHistory(notifyUser = false, force = true) }
 
-    // Initial DB load, one-time stale history purge, demo seed, & Cold Start session restore (paused state)
+    // Initial DB load, one-time stale history purge, demo seed, & saved audio preferences (no global auto-load)
     LaunchedEffect(Unit) {
         repository.ensureOneTimeHistoryPurgeIfNeeded()
         repository.seedDemoDataIfEmpty()
         refreshLocalState()
-        controller.restoreColdStartSession()
+        controller.restoreSavedAudioSettings()
         if (session != null) {
             loadHomeFeed()
-            syncYouTubeHistory(notifyUser = false, force = false)
+            syncYouTubeHistory(notifyUser = false, force = true)
         }
     }
 
-    // Auto-Sync realtime when opening History tab: show cached SQLite immediately, pull fresh YouTube in background
+    // Fetch live FEhistory directly when opening History tab
     LaunchedEffect(activeTab, session) {
-        if (activeTab == AppTab.HISTORY) {
-            recentHistory = repository.getUnifiedPlaybackHistory()
-            if (session != null) {
-                syncYouTubeHistory(notifyUser = false, force = true)
-            }
+        if (activeTab == AppTab.HISTORY && session != null) {
+            syncYouTubeHistory(notifyUser = false, force = true)
         }
     }
 
@@ -611,7 +629,11 @@ fun YtmKmpApp(
                                             val plTracks = repository.getTracks(stats.playlist.id)
                                             if (plTracks.isNotEmpty()) {
                                                 activePlaylistId = stats.playlist.id
-                                                controller.playPlaylistWithResume(stats.playlist.id, plTracks)
+                                                controller.playPlaylistWithResume(
+                                                    playlistId = stats.playlist.id,
+                                                    tracks = plTracks,
+                                                    feHistoryOverride = liveFeHistory.takeIf { it.isNotEmpty() },
+                                                )
                                                 showNowPlaying = true
                                             }
                                         }
@@ -795,7 +817,21 @@ fun YtmKmpApp(
                                     trackProgressMap = trackProgressMap,
                                     selectedTrackIds = selectedTrackIds,
                                     busy = busy,
-                                    onSelectPlaylist = { activePlaylistId = it },
+                                    onSelectPlaylist = { pid ->
+                                        activePlaylistId = pid
+                                        if (!playerState.isPlaying && playerState.activePlaylistId != pid) {
+                                            scope.launch {
+                                                val plTracks = repository.getTracks(pid)
+                                                if (plTracks.isNotEmpty()) {
+                                                    controller.preparePlaylistResumePaused(
+                                                        playlistId = pid,
+                                                        tracks = plTracks,
+                                                        feHistoryOverride = liveFeHistory.takeIf { it.isNotEmpty() },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    },
                                     onNavigateBackToPlaylists = { activePlaylistId = null },
                                     onToggleSelectTrack = { tid ->
                                         selectedTrackIds = if (tid in selectedTrackIds) {
@@ -855,7 +891,11 @@ fun YtmKmpApp(
                                             val plTracks = repository.getTracks(stats.playlist.id)
                                             if (plTracks.isNotEmpty()) {
                                                 activePlaylistId = stats.playlist.id
-                                                controller.playPlaylistWithResume(stats.playlist.id, plTracks)
+                                                controller.playPlaylistWithResume(
+                                                    playlistId = stats.playlist.id,
+                                                    tracks = plTracks,
+                                                    feHistoryOverride = liveFeHistory.takeIf { it.isNotEmpty() },
+                                                )
                                                 showNowPlaying = true
                                             }
                                         }
@@ -995,16 +1035,19 @@ fun YtmKmpApp(
                                         showNowPlaying = true
                                     },
                                     onDeleteHistoryItem = { videoId ->
+                                        val nextFe = liveFeHistory.filterNot { it.videoId == videoId }
+                                        repository.updateCachedFeHistory(nextFe)
+                                        liveFeHistory = nextFe
                                         scope.launch {
                                             repository.deletePlaybackHistoryItem(videoId)
-                                            recentHistory = repository.getUnifiedPlaybackHistory()
                                         }
                                     },
                                     onClearAllHistory = {
+                                        repository.updateCachedFeHistory(emptyList())
+                                        liveFeHistory = emptyList()
                                         scope.launch {
                                             repository.clearAllPlaybackHistory()
-                                            recentHistory = emptyList()
-                                            showMessage("Đã xóa toàn bộ lịch sử phát.")
+                                            showMessage("Đã xóa danh sách lịch sử hiển thị.")
                                         }
                                     },
                                 )
@@ -1040,6 +1083,20 @@ fun YtmKmpApp(
                                     onStartSleepAfterCurrentTrack = { controller.startSleepAfterCurrentTrack() },
                                     onCancelSleepTimer = { controller.cancelSleepTimer() },
                                     onOpenSleepTimerDialog = { showSleepTimerDialog = true },
+                                    onRequestUnrestrictedBackground = {
+                                        val already = isIgnoringBatteryOptimizations()
+                                        val ok = if (already) {
+                                            showMessage("Ứng dụng đã được bật chạy nền không giới hạn.")
+                                            true
+                                        } else {
+                                            requestIgnoreBatteryOptimizations().also { launched ->
+                                                if (!launched) {
+                                                    showMessage("Không mở được cài đặt tối ưu hóa pin.")
+                                                }
+                                            }
+                                        }
+                                        ok
+                                    },
                                     onDesktopRemoteFeedback = ::showMessage,
                                 )
                             }

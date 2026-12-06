@@ -96,10 +96,10 @@ class PlayerLogicAaaTest {
         )
         val initialTracks = repo.getTracks(pid)
 
-        // Act: markAllPreviousAsWatched up to Episode 3 (#1, #2 watched), v3 midway (35s < 95%, stays unwatched), v4 >= 95% (575s / 600s)
+        // Act: markAllPreviousAsWatched up to Episode 3 (#1, #2 watched), v3 at 95% (570s / 600s, still unwatched), v4 completed (599s / 600s)
         repo.markAllPreviousAsWatched(pid, targetTrackId = initialTracks[2].id, nowMs = 5_000L)
-        repo.upsertPlaybackProgress("v3", positionMs = 35_000L, durationMs = 600_000L) // < 95% -> NOT watched
-        repo.upsertPlaybackProgress("v4", positionMs = 575_000L, durationMs = 600_000L) // >= 95% -> watched
+        repo.upsertPlaybackProgress("v3", positionMs = 570_000L, durationMs = 600_000L) // 95% -> still unwatched
+        repo.upsertPlaybackProgress("v4", positionMs = 599_000L, durationMs = 600_000L) // <=2s -> watched
         val updatedTracks = repo.getTracks(pid)
         val progressMap = repo.getAllPlaybackProgressMap()
         val pl = repo.getPlaylistById(pid)!!
@@ -420,18 +420,20 @@ class PlayerLogicAaaTest {
             nowMs = 1_000L + PlaybackController.SMART_REWIND_IDLE_THRESHOLD_MS + 1_000L,
         )
 
-        // Assert: Resume states stay independent, <=5000ms and >=95% thresholds respected, persistent keystore present
+        // Assert: Resume states stay independent, <=5000ms and <=2000ms-from-end thresholds respected, persistent keystore present
         assertEquals(120_000L, repo.getPlaylistResume(plA)!!.positionMs)
         assertEquals(4_500L, repo.getPlaylistResume(plB)!!.positionMs)
         assertFalse(shouldAutoResumeProgress(5_000L, 300_000L))
         assertTrue(shouldAutoResumeProgress(5_001L, 300_000L))
-        assertFalse(shouldAutoResumeProgress(285_000L, 300_000L)) // >=95%
+        assertTrue(shouldAutoResumeProgress(285_000L, 300_000L)) // 95% -> still resumes
+        assertFalse(shouldAutoResumeProgress(298_500L, 300_000L)) // <=2s from end
         assertEquals(113_000L, rewound.positionMs)
         assertFalse(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 30_001L, 300_000L, 500L, 0L, 0L), 300L, 100L))
-        assertFalse(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 284_999L, 300_000L, 500L, 0L, 0L), 300L, 100L))
-        assertTrue(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 285_000L, 300_000L, 500L, 0L, 0L), 300L, 100L)) // >=95%
-        assertFalse(isConsideredWatched(positionMs = 16_000L, durationMs = 20_000L)) // 80% short video NOT watched
-        assertTrue(isConsideredWatched(positionMs = 19_000L, durationMs = 20_000L)) // >=95% short video watched
+        assertFalse(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 285_000L, 300_000L, 500L, 0L, 0L), 300L, 100L)) // 95% NOT watched
+        assertTrue(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 299_000L, 300_000L, 500L, 0L, 0L), 300L, 100L)) // 100% / <=2s
+        assertFalse(isConsideredWatched(positionMs = 16_000L, durationMs = 20_000L))
+        assertFalse(isConsideredWatched(positionMs = 17_900L, durationMs = 20_000L))
+        assertTrue(isConsideredWatched(positionMs = 19_000L, durationMs = 20_000L)) // <=2s remaining
 
         // Assert release keystore integrity for Android persistent signature
         val projectRoot = File(".").absoluteFile.let { cur ->

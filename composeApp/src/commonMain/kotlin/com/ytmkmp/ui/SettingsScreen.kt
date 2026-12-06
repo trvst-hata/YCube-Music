@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Language
@@ -94,6 +95,8 @@ fun SettingsScreen(
     onCancelSleepTimer: () -> Unit,
     onOpenSleepTimerDialog: () -> Unit,
     showDesktopRemoteControl: Boolean = isDesktopSettingsEnvironment(),
+    showBatteryOptimizationSetting: Boolean = isAndroidBatteryOptimizationAvailable(),
+    onRequestUnrestrictedBackground: () -> Boolean = { requestIgnoreBatteryOptimizations() },
     onDesktopRemoteFeedback: ((String) -> Unit)? = null,
 ) {
     var selectedCategory by remember { mutableStateOf<SettingsCategory?>(null) }
@@ -144,6 +147,15 @@ fun SettingsScreen(
                         title = category.title,
                         onClick = { selectedCategory = category },
                     )
+                }
+                if (showBatteryOptimizationSetting) {
+                    item("unrestricted_background") {
+                        SettingsCategoryRow(
+                            icon = Icons.Outlined.BatteryChargingFull,
+                            title = "Chạy nền không giới hạn",
+                            onClick = { onRequestUnrestrictedBackground() },
+                        )
+                    }
                 }
             }
         }

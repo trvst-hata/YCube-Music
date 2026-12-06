@@ -3,11 +3,13 @@ package com.ytmkmp.player
 import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.api.PlaybackInfo
 import com.ytmkmp.api.StreamCipherResolver
+import com.ytmkmp.api.YouTubeHistoryItem
 import com.ytmkmp.auth.AuthSession
 import com.ytmkmp.auth.currentUnixMillis
 import com.ytmkmp.auth.currentUnixSeconds
 import com.ytmkmp.data.MarkPreviousWatchedResult
 import com.ytmkmp.data.PlaylistRepository
+import com.ytmkmp.data.findLatestWatchedTrackInPlaylist
 import com.ytmkmp.db.TrackEntity
 import com.ytmkmp.shuffle.ShuffleEngine
 import com.ytmkmp.shuffle.ShuffleRuleConfig
@@ -43,7 +45,7 @@ internal fun extractStreamExpirySeconds(streamUrl: String?, fallbackNowSeconds: 
 
 internal fun shouldAutoResumeProgress(positionMs: Long, durationMs: Long): Boolean {
     if (positionMs <= 5_000L || durationMs <= 0L) return false
-    return positionMs < (durationMs * 0.95).toLong()
+    return (durationMs - positionMs) > WATCHED_END_TOLERANCE_MS
 }
 
 data class ResumePositionResult(
@@ -287,6 +289,22 @@ class PlaybackController(
 
     fun updateShuffleRules(rules: ShuffleRuleConfig) {
         activeShuffleRules = rules
+    }
+
+    suspend fun restoreSavedAudioSettings() {
+        val saved = runCatching { repository.getAppPlaybackSession() }.getOrNull() ?: return
+        val savedSpeed = saved.playbackSpeed.toFloat().coerceIn(0.5f, 2.0f)
+        val savedPreGain = saved.preGainVolume.toFloat().coerceIn(PRE_GAIN_MIN, PRE_GAIN_MAX)
+        val savedRepeat = runCatching { RepeatMode.valueOf(saved.repeatMode) }.getOrDefault(RepeatMode.OFF)
+        engine.setPlaybackSpeed(savedSpeed)
+        _state.update {
+            it.copy(
+                playbackSpeed = savedSpeed,
+                preGainVolume = savedPreGain,
+                repeatMode = savedRepeat,
+            )
+        }
+        applyEffectiveEngineVolume()
     }
 
     /**
@@ -653,6 +671,7 @@ class PlaybackController(
         tracks: List<TrackEntity>,
         forceTrack: TrackEntity? = null,
         explicitStartPositionMs: Long? = null,
+        feHistoryOverride: List<YouTubeHistoryItem>? = null,
     ) {
         if (tracks.isEmpty()) return
         val pl = runCatching { repository.getPlaylistById(playlistId) }.getOrNull()
@@ -664,16 +683,23 @@ class PlaybackController(
             ?: pl?.cycleStartedAt?.takeIf { it > 0L }
             ?: clockMsProvider()
 
-        val hasResumeTarget = forceTrack == null &&
+        val feMatch = if (forceTrack == null) {
+            val feItems = feHistoryOverride
+                ?: runCatching { repository.getOrFetchFeHistory(activeSession, forceRefresh = false) }
+                    .getOrDefault(emptyList())
+            findLatestWatchedTrackInPlaylist(feItems, tracks)
+        } else {
+            null
+        }
+
+        val hasLocalResumeTarget = forceTrack == null &&
             resume != null &&
             resume.videoId.isNotBlank()
-        val resumePositionValid = hasResumeTarget &&
-            explicitStartPositionMs == null &&
-            shouldAutoResumeProgress(resume!!.positionMs, resume.durationMs)
 
         val targetTrack = when {
             forceTrack != null -> forceTrack
-            hasResumeTarget -> {
+            feMatch != null -> feMatch.first
+            hasLocalResumeTarget -> {
                 tracks.firstOrNull { it.videoId == resume!!.videoId }
                     ?: tracks.getOrNull(resume!!.trackIndex.toInt())
                     ?: tracks.first()
@@ -681,13 +707,39 @@ class PlaybackController(
             else -> tracks.first()
         }
 
+        val targetLocalProgress = if (explicitStartPositionMs == null) {
+            runCatching { repository.getPlaybackProgress(targetTrack.videoId) }.getOrNull()
+        } else {
+            null
+        }
+        val targetDurationMs = maxOf(
+            targetLocalProgress?.durationMs ?: 0L,
+            feMatch?.second?.durationMs ?: 0L,
+            targetTrack.durationSeconds.coerceAtLeast(0L) * 1000L,
+            if (resume?.videoId == targetTrack.videoId) resume.durationMs else 0L,
+        )
+        val candidatePosMs = when {
+            targetLocalProgress != null && targetLocalProgress.positionMs > 0L -> targetLocalProgress.positionMs
+            resume?.videoId == targetTrack.videoId && resume.positionMs > 0L -> resume.positionMs
+            feMatch != null && feMatch.second.watchedPositionMs > 0L -> feMatch.second.watchedPositionMs
+            else -> 0L
+        }
+        val candidateLastActivityAt = maxOf(
+            targetLocalProgress?.updatedAt ?: 0L,
+            if (resume?.videoId == targetTrack.videoId) resume.updatedAt else 0L,
+        ).takeIf { it > 0L } ?: clockMsProvider()
+
+        val resumePositionValid = explicitStartPositionMs == null &&
+            forceTrack == null &&
+            shouldAutoResumeProgress(candidatePosMs, targetDurationMs)
+
         val startMs = when {
             explicitStartPositionMs != null -> explicitStartPositionMs.coerceAtLeast(0L)
             resumePositionValid -> {
                 val smart = computeSmartResumePosition(
-                    positionMs = resume!!.positionMs,
-                    durationMs = resume.durationMs,
-                    lastActivityAtMs = resume.updatedAt,
+                    positionMs = candidatePosMs,
+                    durationMs = targetDurationMs,
+                    lastActivityAtMs = candidateLastActivityAt,
                     nowMs = clockMsProvider(),
                 )
                 if (smart.didRewind) {
@@ -699,13 +751,13 @@ class PlaybackController(
                             playlistId = playlistId,
                             videoId = targetTrack.videoId,
                             positionMs = smart.positionMs,
-                            detail = "from=${resume.positionMs}ms rewoundBy=${smart.rewoundByMs}ms",
+                            detail = "from=${candidatePosMs}ms rewoundBy=${smart.rewoundByMs}ms",
                         )
                     }
                 }
                 smart.positionMs
             }
-            else -> if (hasResumeTarget) 0L else null
+            else -> if (feMatch != null || hasLocalResumeTarget) 0L else null
         }
 
         activeCycleStartedAt = startedAt
@@ -725,6 +777,80 @@ class PlaybackController(
             completedCycles = completedCycles,
             cycleStartedAt = startedAt,
         )
+    }
+
+    /**
+     * Resolves the latest watched episode from [feHistoryOverride] / YouTube `FEhistory` ∩ [tracks]
+     * and stages it in the player in PAUSED state when opening a specific playlist.
+     */
+    suspend fun preparePlaylistResumePaused(
+        playlistId: String,
+        tracks: List<TrackEntity>,
+        feHistoryOverride: List<YouTubeHistoryItem>? = null,
+    ): Boolean {
+        if (tracks.isEmpty()) return false
+        val pl = runCatching { repository.getPlaylistById(playlistId) }.getOrNull()
+        val resume = runCatching { repository.getPlaylistResume(playlistId) }.getOrNull()
+        val cycle = maxOf(pl?.currentCycle?.toInt() ?: 1, resume?.currentCycle?.toInt() ?: 1)
+        val completedCycles = maxOf(pl?.completedCycles?.toInt() ?: 0, resume?.completedCycles?.toInt() ?: 0)
+        val startedAt = resume?.cycleStartedAt?.takeIf { it > 0L }
+            ?: pl?.cycleStartedAt?.takeIf { it > 0L }
+            ?: clockMsProvider()
+
+        val feItems = feHistoryOverride
+            ?: runCatching { repository.getOrFetchFeHistory(activeSession, forceRefresh = false) }
+                .getOrDefault(emptyList())
+        val feMatch = findLatestWatchedTrackInPlaylist(feItems, tracks)
+        val targetTrack = feMatch?.first
+            ?: resume?.videoId?.takeIf { it.isNotBlank() }?.let { vid -> tracks.firstOrNull { it.videoId == vid } }
+            ?: tracks.first()
+
+        val progress = runCatching { repository.getPlaybackProgress(targetTrack.videoId) }.getOrNull()
+        val durMs = maxOf(
+            progress?.durationMs ?: 0L,
+            feMatch?.second?.durationMs ?: 0L,
+            targetTrack.durationSeconds.coerceAtLeast(0L) * 1000L,
+            if (resume?.videoId == targetTrack.videoId) resume.durationMs else 0L,
+        ).coerceAtLeast(1_000L)
+        val rawPos = when {
+            progress != null && progress.positionMs > 0L -> progress.positionMs
+            resume?.videoId == targetTrack.videoId && resume.positionMs > 0L -> resume.positionMs
+            feMatch != null && feMatch.second.watchedPositionMs > 0L -> feMatch.second.watchedPositionMs
+            else -> 0L
+        }.coerceIn(0L, durMs)
+        val posMs = if (shouldAutoResumeProgress(rawPos, durMs)) rawPos else 0L
+
+        val queueTracks = tracks.map { it.toQueueTrack((++seqCounter).toString()) }
+        val idx = queueTracks.indexOfFirst { it.videoId == targetTrack.videoId }.takeIf { it >= 0 } ?: 0
+        val durSec = (durMs / 1000L).toInt().coerceAtLeast(1)
+
+        activeCycleStartedAt = startedAt
+        streamNeedsRecovery = true
+        _progress.value = PlaybackProgressState(
+            positionSeconds = (posMs / 1000L).toInt(),
+            durationSeconds = durSec,
+            positionMs = posMs,
+            durationMs = durMs,
+        )
+        _state.update { cur ->
+            cur.copy(
+                queue = queueTracks,
+                currentIndex = idx,
+                isPlaying = false,
+                isBuffering = false,
+                isLoadingStream = false,
+                streamResolved = false,
+                activePlaylistId = playlistId,
+                activeCycle = cycle,
+                activeCompletedCycles = completedCycles,
+                statusNote = if (posMs > 0L) {
+                    "Đã chọn tập gần nhất @ ${formatTimeMmSs((posMs / 1000L).toInt())}"
+                } else {
+                    "Sẵn sàng phát"
+                },
+            )
+        }
+        return true
     }
 
     /**
@@ -1965,6 +2091,7 @@ class PlaybackController(
         overridePositionMs: Long? = null,
         overrideDurationMs: Long? = null,
         reason: String? = null,
+        markCompleted: Boolean = false,
     ) {
         val snapshot = _state.value
         val prog = _progress.value
@@ -1991,7 +2118,8 @@ class PlaybackController(
             }
 
             var rolledResume: com.ytmkmp.db.PlaylistResumeState? = null
-            if (track.localTrackId >= 0L && !track.isPlayedInCycle && isConsideredWatched(posMs, durMs)) {
+            val completedNow = markCompleted || (reason == "TRACK_END" && isConsideredWatched(posMs, durMs))
+            if (track.localTrackId >= 0L && !track.isPlayedInCycle && completedNow) {
                 rolledResume = repository.markTrackWatchedAndCheckRolloverSync(playlistId, track.localTrackId, nowMs)
                 if (rolledResume != null) {
                     activeCycleStartedAt = rolledResume.cycleStartedAt
@@ -2259,7 +2387,7 @@ class PlaybackController(
         val endDur = prog.durationMs.takeIf { it > 0L } ?: (finished.durationSeconds.coerceAtLeast(1) * 1000L)
         val cycleBeforeFlush = cur.activeCycle
         flushWatchtimeOnPauseOrSwitch(state = "ended", overridePositionMs = endDur)
-        flushSnapshotSync(overridePositionMs = endDur, overrideDurationMs = endDur, reason = "TRACK_END")
+        flushSnapshotSync(overridePositionMs = endDur, overrideDurationMs = endDur, reason = "TRACK_END", markCompleted = true)
         val rolledOverDuringFlush = _state.value.activeCycle > cycleBeforeFlush
         runCatching { onProgressPersisted?.invoke() }
 

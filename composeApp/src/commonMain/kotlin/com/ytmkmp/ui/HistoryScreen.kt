@@ -25,17 +25,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -178,7 +175,6 @@ fun HistoryScreen(
     onDeleteHistoryItem: (String) -> Unit,
     onClearAllHistory: () -> Unit,
 ) {
-    var hideWatched by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var openMenuVideoId by remember { mutableStateOf<String?>(null) }
     var userPullRefreshing by remember { mutableStateOf(false) }
@@ -190,9 +186,8 @@ fun HistoryScreen(
     }
 
     val actualHistory = remember(historyItems) { historyItems.filter(::isActualWatchedHistoryItem) }
-    val watchedCount = remember(actualHistory) { actualHistory.count(::isHistoryItemWatched) }
-    val visibleItems = remember(actualHistory, hideWatched, searchQuery) {
-        filterUnifiedHistory(actualHistory, hideWatched, searchQuery)
+    val visibleItems = remember(actualHistory, searchQuery) {
+        filterUnifiedHistory(actualHistory, hideWatched = false, query = searchQuery)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -255,31 +250,6 @@ fun HistoryScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().wrapContentHeight(),
-                ) {
-                    FilterChip(
-                        selected = hideWatched,
-                        onClick = { hideWatched = !hideWatched },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (hideWatched) Icons.Default.VisibilityOff else Icons.Default.DoneAll,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = "Ẩn đã nghe ($watchedCount)",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                    )
-                }
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
@@ -309,8 +279,6 @@ fun HistoryScreen(
                         val emptyMsg = when {
                             searchQuery.isNotBlank() && actualHistory.isNotEmpty() ->
                                 "Không tìm thấy mục nào khớp \"$searchQuery\"."
-                            hideWatched && actualHistory.isNotEmpty() ->
-                                "Tất cả mục đều đã nghe xong."
                             !authenticated ->
                                 "Chưa có lịch sử phát. Đăng nhập để đồng bộ lịch sử YouTube theo thời gian thực."
                             else ->
@@ -344,21 +312,20 @@ fun HistoryScreen(
                             else -> 0f
                         }
                         val canResume = item.positionMs > 5_000L &&
-                            (item.durationMs <= 0L || item.positionMs < (item.durationMs * 0.95).toLong())
+                            (item.durationMs <= 0L || (item.durationMs - item.positionMs) > com.ytmkmp.player.WATCHED_END_TOLERANCE_MS)
                         val posLabel = formatMmSs((item.positionMs / 1000L).toInt())
                         val durLabel = if (item.durationMs > 0L) formatMmSs((item.durationMs / 1000L).toInt()) else "--:--"
                         val badge = when {
-                            watched && item.isWatchedOnYouTube != 0L && item.youtubePercentWatched > 0L ->
-                                "YT ${item.youtubePercentWatched}%"
-                            watched -> "Đã nghe hết"
                             canResume -> "PAUSED $posLabel"
-                            item.isWatchedOnYouTube != 0L -> "YT"
+                            watched && item.positionMs > 0L -> "Đã nghe hết"
                             else -> null
                         }
                         val subtitle = if (canResume) {
                             "${item.artist} • PAUSED $posLabel/$durLabel"
+                        } else if (durLabel != "--:--") {
+                            "${item.artist} • $durLabel"
                         } else {
-                            "${item.artist} • $posLabel/$durLabel"
+                            item.artist
                         }
 
                         val resolvedFallbackThumb = "https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg"
@@ -373,7 +340,7 @@ fun HistoryScreen(
                             progressRatio = ratio,
                             isWatched = watched,
                             badgeText = badge,
-                            badgeIsPrimary = item.isWatchedOnYouTube != 0L || canResume,
+                            badgeIsPrimary = canResume,
                             onClick = { onPlayHistoryItem(item, canResume) },
                             trailingContent = {
                                 Box {

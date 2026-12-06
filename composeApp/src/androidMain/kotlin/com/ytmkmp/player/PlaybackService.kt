@@ -2,13 +2,19 @@ package com.ytmkmp.player
 
 import android.app.AlarmManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
@@ -25,6 +31,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.ytmkmp.MainActivity
+import com.ytmkmp.ui.ImageMemoryCache
 import okhttp3.OkHttpClient
 import java.io.File
 
@@ -32,6 +39,60 @@ import java.io.File
 class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var exoPlayer: ExoPlayer? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var pausedKeepAliveUntilElapsedMs: Long = 0L
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                exoPlayer?.let { player ->
+                    player.playWhenReady = false
+                    player.pause()
+                }
+            }
+        }
+    }
+    private var noisyReceiverRegistered: Boolean = false
+
+    private val releaseLocksAfterPauseRunnable = Runnable {
+        if (exoPlayer?.isPlaying != true) {
+            pausedKeepAliveUntilElapsedMs = 0L
+            releasePlaybackLocks()
+        }
+    }
+
+    private fun ensurePlaybackLocks() {
+        val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (wakeLock == null && pm != null) {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "YCubeMusic::PlaybackWakeLock").apply {
+                setReferenceCounted(false)
+            }
+        }
+        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        if (wifiLock == null && wm != null) {
+            @Suppress("DEPRECATION")
+            wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "YCubeMusic::PlaybackWifiLock").apply {
+                setReferenceCounted(false)
+            }
+        }
+        runCatching {
+            wakeLock?.let { if (!it.isHeld) it.acquire(LOCK_TIMEOUT_MS) }
+        }
+        runCatching {
+            wifiLock?.let { if (!it.isHeld) it.acquire() }
+        }
+    }
+
+    private fun releasePlaybackLocks() {
+        mainHandler.removeCallbacks(releaseLocksAfterPauseRunnable)
+        runCatching {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        }
+        runCatching {
+            wifiLock?.let { if (it.isHeld) it.release() }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -92,13 +153,22 @@ class PlaybackService : MediaSessionService() {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) {
                     lastPausedElapsedMs = 0L
+                    pausedKeepAliveUntilElapsedMs = 0L
+                    mainHandler.removeCallbacks(releaseLocksAfterPauseRunnable)
+                    ensurePlaybackLocks()
                 } else if (player.mediaItemCount > 0) {
                     if (lastPausedElapsedMs <= 0L) {
                         lastPausedElapsedMs = SystemClock.elapsedRealtime()
                     }
+                    pausedKeepAliveUntilElapsedMs = SystemClock.elapsedRealtime() + PAUSE_KEEP_ALIVE_MS
+                    mainHandler.removeCallbacks(releaseLocksAfterPauseRunnable)
+                    mainHandler.postDelayed(releaseLocksAfterPauseRunnable, PAUSE_KEEP_ALIVE_MS)
                     val posMs = player.currentPosition.coerceAtLeast(0L)
                     val durMs = player.duration.takeIf { it > 0L } ?: 0L
                     runCatching { onSyncPersistState?.invoke(posMs, durMs, "SERVICE_PAUSED") }
+                } else {
+                    pausedKeepAliveUntilElapsedMs = 0L
+                    releasePlaybackLocks()
                 }
             }
 
@@ -252,9 +322,31 @@ class PlaybackService : MediaSessionService() {
             .setSessionActivity(sessionIntent)
             .build()
 
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                noisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            noisyReceiverRegistered = true
+        }
+
         if (sleepTimerEndElapsedMs > 0L) {
             scheduleHandlerCheck(applicationContext)
         }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        return START_STICKY
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        val withinPausedKeepAlive = session.player.mediaItemCount > 0 &&
+            pausedKeepAliveUntilElapsedMs > SystemClock.elapsedRealtime()
+        super.onUpdateNotification(session, startInForegroundRequired || withinPausedKeepAlive)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -264,15 +356,31 @@ class PlaybackService : MediaSessionService() {
         val durMs = exoPlayer?.duration?.takeIf { it > 0L } ?: 0L
         runCatching { onSyncPersistState?.invoke(posMs, durMs, "TASK_REMOVED") }
         val player = mediaSession?.player
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+        val keepRunning = player != null &&
+            player.mediaItemCount > 0 &&
+            (player.isPlaying || player.playWhenReady || pausedKeepAliveUntilElapsedMs > SystemClock.elapsedRealtime())
+        if (!keepRunning) {
             stopSelf()
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val posMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val durMs = exoPlayer?.duration?.takeIf { it > 0L } ?: 0L
+        runCatching { onSyncPersistState?.invoke(posMs, durMs, "TRIM_MEMORY_$level") }
+        ImageMemoryCache.clearRamOnly()
     }
 
     override fun onDestroy() {
         val posMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
         val durMs = exoPlayer?.duration?.takeIf { it > 0L } ?: 0L
         runCatching { onSyncPersistState?.invoke(posMs, durMs, "APP_DESTROY") }
+        if (noisyReceiverRegistered) {
+            runCatching { unregisterReceiver(noisyReceiver) }
+            noisyReceiverRegistered = false
+        }
+        releasePlaybackLocks()
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -289,6 +397,8 @@ class PlaybackService : MediaSessionService() {
     companion object {
         private const val SLEEP_ALARM_REQUEST_CODE = 4091
         private const val LONG_PAUSE_REFRESH_MS = 5L * 60_000L
+        private const val PAUSE_KEEP_ALIVE_MS = 10L * 60_000L
+        private const val LOCK_TIMEOUT_MS = 6L * 60L * 60_000L
 
         @Volatile
         private var activeInstance: PlaybackService? = null

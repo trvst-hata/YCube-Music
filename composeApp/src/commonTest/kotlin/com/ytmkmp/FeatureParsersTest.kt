@@ -120,7 +120,8 @@ class FeatureParsersTest {
     fun autoResumeProgressRuleMatchesBounds() {
         assertFalse(shouldAutoResumeProgress(positionMs = 4_500L, durationMs = 200_000L))
         assertTrue(shouldAutoResumeProgress(positionMs = 30_000L, durationMs = 200_000L))
-        assertFalse(shouldAutoResumeProgress(positionMs = 195_000L, durationMs = 200_000L))
+        assertTrue(shouldAutoResumeProgress(positionMs = 195_000L, durationMs = 200_000L)) // 5s left -> still resume
+        assertFalse(shouldAutoResumeProgress(positionMs = 198_500L, durationMs = 200_000L)) // <= 2s from end -> completed
     }
 
     @Test
