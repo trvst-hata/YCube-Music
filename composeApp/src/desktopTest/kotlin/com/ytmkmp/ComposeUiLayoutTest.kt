@@ -345,15 +345,33 @@ class ComposeUiLayoutTest {
         onNodeWithTag("playlist_search_toggle").assertIsDisplayed()
         onNodeWithTag("playlist_filter_toggle").assertIsDisplayed()
 
-        // Toggle Top-Bar search & multi-criteria filter panel cleanly
+        // Open flat Full-Screen Multi-Choice "Lọc nâng cao" overlay and verify live count + Reset + Apply
         onNodeWithTag("playlist_filter_toggle").performClick()
         waitForIdle()
-        onNodeWithTag("playlist_filter_panel").assertIsDisplayed()
+        onNodeWithTag("advanced_filter_overlay").assertIsDisplayed()
+        onNodeWithText("Lọc nâng cao").assertIsDisplayed()
+        onNodeWithText("Thời lượng (phút)").assertIsDisplayed()
         onNodeWithText("Nghệ sĩ").assertIsDisplayed()
-        onNodeWithText("Thời lượng").assertIsDisplayed()
-        onNodeWithText("Trạng thái").assertIsDisplayed()
-        onNodeWithTag("playlist_filter_toggle").performClick()
+        onNodeWithText("Kênh đăng tải").assertIsDisplayed()
+        onNodeWithText("Trạng thái nghe").assertIsDisplayed()
+        onNodeWithText("Xoá lọc").assertIsDisplayed()
+        onNodeWithText("Xem 3 kết quả").assertIsDisplayed()
+
+        onNodeWithText("Chưa nghe").performScrollTo().performClick()
         waitForIdle()
+        onNodeWithText("Xem 1 kết quả").assertIsDisplayed()
+
+        onNodeWithText("Đang nghe dở").performScrollTo().performClick()
+        waitForIdle()
+        onNodeWithText("Xem 2 kết quả").assertIsDisplayed()
+
+        onNodeWithTag("filter_reset_button").performClick()
+        waitForIdle()
+        onNodeWithText("Xem 3 kết quả").assertIsDisplayed()
+
+        onNodeWithTag("filter_apply_button").performClick()
+        waitForIdle()
+        onNodeWithTag("advanced_filter_overlay").assertDoesNotExist()
 
         // Assert Tier 2: Unwatched track #02 appears visually ABOVE watched track #01 (which moved to bottom)
         val ep2Bounds = onNodeWithText("Episode 2 - Unwatched Focus").getUnclippedBoundsInRoot()

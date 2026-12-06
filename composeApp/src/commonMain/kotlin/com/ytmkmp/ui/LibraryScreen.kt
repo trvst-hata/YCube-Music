@@ -24,22 +24,27 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
@@ -76,14 +81,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.ytmkmp.shuffle.ShuffleEngine
 import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.api.PlaylistPrivacy
@@ -196,6 +205,151 @@ fun extractPlaylistArtists(tracks: List<TrackEntity>): List<String> {
     return counts.entries
         .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
         .mapNotNull { displayByNorm[it.key] }
+}
+
+@Immutable
+data class FacetCount(
+    val label: String,
+    val count: Int,
+)
+
+@Immutable
+data class AdvancedPlaylistFilterState(
+    val minMinutesText: String = "",
+    val maxMinutesText: String = "",
+    val durationPresets: Set<PlaylistDurationFilter> = emptySet(),
+    val selectedArtists: Set<String> = emptySet(),
+    val selectedChannels: Set<String> = emptySet(),
+    val watchStatuses: Set<PlaylistWatchFilter> = emptySet(),
+) {
+    val minMinutes: Int? get() = minMinutesText.trim().toIntOrNull()?.coerceAtLeast(0)
+    val maxMinutes: Int? get() = maxMinutesText.trim().toIntOrNull()?.coerceAtLeast(0)
+
+    val effectiveDurationPresets: Set<PlaylistDurationFilter>
+        get() = durationPresets.filterNotTo(linkedSetOf()) { it == PlaylistDurationFilter.ALL }
+
+    val effectiveWatchStatuses: Set<PlaylistWatchFilter>
+        get() = watchStatuses.filterNotTo(linkedSetOf()) { it == PlaylistWatchFilter.ALL }
+
+    val hasAnyFilter: Boolean
+        get() = minMinutes != null ||
+            maxMinutes != null ||
+            effectiveDurationPresets.isNotEmpty() ||
+            selectedArtists.isNotEmpty() ||
+            selectedChannels.isNotEmpty() ||
+            effectiveWatchStatuses.isNotEmpty()
+}
+
+fun extractPlaylistArtistCounts(tracks: List<TrackEntity>): List<FacetCount> {
+    if (tracks.isEmpty()) return emptyList()
+    val counts = LinkedHashMap<String, Int>()
+    val displayByNorm = LinkedHashMap<String, String>()
+    for (track in tracks) {
+        val seenInTrack = HashSet<String>()
+        for (raw in ShuffleEngine.extractDisplayArtistTokens(track.artistName)) {
+            val clean = raw.trim()
+            val norm = clean.lowercase()
+            if (norm.isBlank() || norm == "unknown" || norm == "unknown artist") continue
+            if (seenInTrack.add(norm)) {
+                counts[norm] = (counts[norm] ?: 0) + 1
+                displayByNorm.putIfAbsent(norm, clean)
+            }
+        }
+    }
+    return counts.entries
+        .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+        .mapNotNull { entry -> displayByNorm[entry.key]?.let { FacetCount(it, entry.value) } }
+}
+
+fun extractPlaylistChannelCounts(tracks: List<TrackEntity>): List<FacetCount> {
+    if (tracks.isEmpty()) return emptyList()
+    val counts = LinkedHashMap<String, Int>()
+    val displayByNorm = LinkedHashMap<String, String>()
+    for (track in tracks) {
+        val clean = track.artistName.trim()
+        val norm = clean.lowercase()
+        if (norm.isBlank() || norm == "unknown" || norm == "unknown artist") continue
+        counts[norm] = (counts[norm] ?: 0) + 1
+        displayByNorm.putIfAbsent(norm, clean)
+    }
+    return counts.entries
+        .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+        .mapNotNull { entry -> displayByNorm[entry.key]?.let { FacetCount(it, entry.value) } }
+}
+
+fun filterPlaylistTracksAdvanced(
+    tracks: List<TrackEntity>,
+    query: String = "",
+    filter: AdvancedPlaylistFilterState = AdvancedPlaylistFilterState(),
+    trackProgressMap: Map<String, PlaybackProgress> = emptyMap(),
+    cycleStartedAtMs: Long = 0L,
+): List<PlaylistTrackEntry> {
+    var entries = filterPlaylistTracks(tracks, query)
+
+    val minSec = filter.minMinutes?.let { it.toLong() * 60L }
+    val maxSec = filter.maxMinutes?.let { it.toLong() * 60L }
+    if (minSec != null || maxSec != null) {
+        entries = entries.filter { entry ->
+            val sec = entry.track.durationSeconds
+            sec > 0L && (minSec == null || sec >= minSec) && (maxSec == null || sec <= maxSec)
+        }
+    }
+
+    val durPresets = filter.effectiveDurationPresets
+    if (durPresets.isNotEmpty()) {
+        entries = entries.filter { entry ->
+            val sec = entry.track.durationSeconds
+            durPresets.any { preset ->
+                when (preset) {
+                    PlaylistDurationFilter.ALL -> true
+                    PlaylistDurationFilter.SHORT -> sec in 1L until 300L
+                    PlaylistDurationFilter.MEDIUM -> sec in 300L..1800L
+                    PlaylistDurationFilter.LONG -> sec > 1800L
+                }
+            }
+        }
+    }
+
+    if (filter.selectedArtists.isNotEmpty()) {
+        val targetArtistTokens = filter.selectedArtists
+            .flatMap { ShuffleEngine.extractArtistTokens(it) }
+            .toSet()
+        entries = entries.filter { entry ->
+            val trackTokens = ShuffleEngine.extractArtistTokens(entry.track.artistName)
+            trackTokens.any { it in targetArtistTokens }
+        }
+    }
+
+    if (filter.selectedChannels.isNotEmpty()) {
+        val targetChannelsNorm = filter.selectedChannels.map { it.trim().lowercase() }.toSet()
+        entries = entries.filter { entry ->
+            entry.track.artistName.trim().lowercase() in targetChannelsNorm
+        }
+    }
+
+    val watches = filter.effectiveWatchStatuses
+    if (watches.isNotEmpty()) {
+        entries = entries.filter { entry ->
+            val t = entry.track
+            val prog = trackProgressMap[t.videoId]
+            val completed = isTrackPlayedInCurrentCycle(
+                isPlayedInCycleFlag = t.isPlayedInCycle,
+                progress = prog,
+                durationSeconds = t.durationSeconds,
+                cycleStartedAtMs = cycleStartedAtMs,
+            )
+            val posMs = prog?.positionMs ?: 0L
+            watches.any { w ->
+                when (w) {
+                    PlaylistWatchFilter.ALL -> true
+                    PlaylistWatchFilter.COMPLETED -> completed
+                    PlaylistWatchFilter.IN_PROGRESS -> !completed && posMs > 5_000L
+                    PlaylistWatchFilter.UNWATCHED -> !completed && posMs <= 5_000L
+                }
+            }
+        }
+    }
+    return entries
 }
 
 fun filterPlaylistTracksMulti(
@@ -675,43 +829,35 @@ private fun TrackListPane(
 ) {
     var inPlaylistQuery by remember(activeStats?.playlist?.id) { mutableStateOf("") }
     var searchExpanded by remember(activeStats?.playlist?.id) { mutableStateOf(false) }
-    var filterExpanded by remember(activeStats?.playlist?.id) { mutableStateOf(false) }
-    var selectedArtist by remember(activeStats?.playlist?.id) { mutableStateOf<String?>(null) }
-    var durationFilter by remember(activeStats?.playlist?.id) { mutableStateOf(PlaylistDurationFilter.ALL) }
-    var watchFilter by remember(activeStats?.playlist?.id) { mutableStateOf(PlaylistWatchFilter.ALL) }
+    var showFilterOverlay by remember(activeStats?.playlist?.id) { mutableStateOf(false) }
+    var appliedFilter by remember(activeStats?.playlist?.id) { mutableStateOf(AdvancedPlaylistFilterState()) }
     var overflowMenuOpen by remember(activeStats?.playlist?.id) { mutableStateOf(false) }
     var openTrackMenuId by remember(activeStats?.playlist?.id) { mutableStateOf<Long?>(null) }
 
     val cycleStartedAt = activeStats?.resumeState?.cycleStartedAt?.takeIf { it > 0L }
         ?: activeStats?.playlist?.cycleStartedAt
         ?: 0L
-    val artistOptions = remember(tracks) { extractPlaylistArtists(tracks) }
-    val hasActiveFilter = inPlaylistQuery.isNotBlank() ||
-        selectedArtist != null ||
-        durationFilter != PlaylistDurationFilter.ALL ||
-        watchFilter != PlaylistWatchFilter.ALL
+    val artistFacets = remember(tracks) { extractPlaylistArtistCounts(tracks) }
+    val channelFacets = remember(tracks) { extractPlaylistChannelCounts(tracks) }
+    val hasActiveFilter = inPlaylistQuery.isNotBlank() || appliedFilter.hasAnyFilter
 
     val filteredEntries = remember(
         tracks,
         inPlaylistQuery,
-        selectedArtist,
-        durationFilter,
-        watchFilter,
+        appliedFilter,
         trackProgressMap,
         cycleStartedAt,
     ) {
-        filterPlaylistTracksMulti(
+        filterPlaylistTracksAdvanced(
             tracks = tracks,
             query = inPlaylistQuery,
-            selectedArtist = selectedArtist,
-            durationFilter = durationFilter,
-            watchFilter = watchFilter,
+            filter = appliedFilter,
             trackProgressMap = trackProgressMap,
             cycleStartedAtMs = cycleStartedAt,
         )
     }
-    val visibleEntries = remember(filteredEntries, watchFilter, trackProgressMap, cycleStartedAt) {
-        if (watchFilter == PlaylistWatchFilter.ALL) {
+    val visibleEntries = remember(filteredEntries, appliedFilter, trackProgressMap, cycleStartedAt) {
+        if (appliedFilter.effectiveWatchStatuses.isEmpty()) {
             orderPlaylistEntriesWatchedLast(
                 entries = filteredEntries,
                 trackProgressMap = trackProgressMap,
@@ -720,6 +866,23 @@ private fun TrackListPane(
         } else {
             filteredEntries
         }
+    }
+
+    if (showFilterOverlay) {
+        AdvancedFilterFullScreenOverlay(
+            tracks = tracks,
+            inPlaylistQuery = inPlaylistQuery,
+            initialFilter = appliedFilter,
+            artistFacets = artistFacets,
+            channelFacets = channelFacets,
+            trackProgressMap = trackProgressMap,
+            cycleStartedAtMs = cycleStartedAt,
+            onDismiss = { showFilterOverlay = false },
+            onApply = { nextFilter ->
+                appliedFilter = nextFilter
+                showFilterOverlay = false
+            },
+        )
     }
 
     Box(modifier = modifier) {
@@ -850,14 +1013,14 @@ private fun TrackListPane(
                             )
                         }
                         IconButton(
-                            onClick = { filterExpanded = !filterExpanded },
+                            onClick = { showFilterOverlay = true },
                             modifier = Modifier.size(36.dp).testTag("playlist_filter_toggle"),
                         ) {
                             Icon(
                                 Icons.Default.FilterList,
                                 contentDescription = "Bộ lọc nâng cao",
-                                tint = if (filterExpanded || selectedArtist != null || durationFilter != PlaylistDurationFilter.ALL || watchFilter != PlaylistWatchFilter.ALL) {
-                                    MaterialTheme.colorScheme.primary
+                                tint = if (appliedFilter.hasAnyFilter) {
+                                    Color(0xFF2EE573)
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
@@ -927,131 +1090,6 @@ private fun TrackListPane(
                                     onClick = {
                                         overflowMenuOpen = false
                                         onRequestDeletePlaylist()
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (filterExpanded && tracks.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("playlist_filter_panel"),
-                    ) {
-                        if (artistOptions.isNotEmpty()) {
-                            val artistTabs = listOf<String?>(null) + artistOptions
-                            val selectedArtistIdx = artistTabs.indexOf(selectedArtist).coerceAtLeast(0)
-                            Text(
-                                text = "Nghệ sĩ",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            ScrollableTabRow(
-                                selectedTabIndex = selectedArtistIdx,
-                                edgePadding = 0.dp,
-                                containerColor = MaterialTheme.colorScheme.surface,
-                                contentColor = MaterialTheme.colorScheme.primary,
-                                indicator = { tabPositions ->
-                                    if (selectedArtistIdx in tabPositions.indices) {
-                                        TabRowDefaults.SecondaryIndicator(
-                                            modifier = Modifier.tabIndicatorOffset(tabPositions[selectedArtistIdx]),
-                                            height = 2.dp,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
-                                },
-                                divider = {},
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                artistTabs.forEach { artistOpt ->
-                                    Tab(
-                                        selected = selectedArtist == artistOpt,
-                                        onClick = { selectedArtist = artistOpt },
-                                        text = {
-                                            Text(
-                                                text = artistOpt ?: "Tất cả",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                maxLines = 1,
-                                            )
-                                        },
-                                    )
-                                }
-                            }
-                        }
-
-                        val durIdx = PlaylistDurationFilter.entries.indexOf(durationFilter).coerceAtLeast(0)
-                        Text(
-                            text = "Thời lượng",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        ScrollableTabRow(
-                            selectedTabIndex = durIdx,
-                            edgePadding = 0.dp,
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            contentColor = MaterialTheme.colorScheme.primary,
-                            indicator = { tabPositions ->
-                                if (durIdx in tabPositions.indices) {
-                                    TabRowDefaults.SecondaryIndicator(
-                                        modifier = Modifier.tabIndicatorOffset(tabPositions[durIdx]),
-                                        height = 2.dp,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                            },
-                            divider = {},
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            PlaylistDurationFilter.entries.forEach { d ->
-                                Tab(
-                                    selected = durationFilter == d,
-                                    onClick = { durationFilter = d },
-                                    text = {
-                                        Text(
-                                            text = d.label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            maxLines = 1,
-                                        )
-                                    },
-                                )
-                            }
-                        }
-
-                        val watchIdx = PlaylistWatchFilter.entries.indexOf(watchFilter).coerceAtLeast(0)
-                        Text(
-                            text = "Trạng thái",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        ScrollableTabRow(
-                            selectedTabIndex = watchIdx,
-                            edgePadding = 0.dp,
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            contentColor = MaterialTheme.colorScheme.primary,
-                            indicator = { tabPositions ->
-                                if (watchIdx in tabPositions.indices) {
-                                    TabRowDefaults.SecondaryIndicator(
-                                        modifier = Modifier.tabIndicatorOffset(tabPositions[watchIdx]),
-                                        height = 2.dp,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                            },
-                            divider = {},
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            PlaylistWatchFilter.entries.forEach { w ->
-                                Tab(
-                                    selected = watchFilter == w,
-                                    onClick = { watchFilter = w },
-                                    text = {
-                                        Text(
-                                            text = w.label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            maxLines = 1,
-                                        )
                                     },
                                 )
                             }
@@ -1155,9 +1193,7 @@ private fun TrackListPane(
                         OutlinedButton(
                             onClick = {
                                 inPlaylistQuery = ""
-                                selectedArtist = null
-                                durationFilter = PlaylistDurationFilter.ALL
-                                watchFilter = PlaylistWatchFilter.ALL
+                                appliedFilter = AdvancedPlaylistFilterState()
                             },
                         ) {
                             Text("Xóa bộ lọc")
@@ -1746,4 +1782,536 @@ private fun ImportPlaylistUrlDialog(
             TextButton(onClick = onDismiss) { Text("Đóng") }
         },
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AdvancedFilterFullScreenOverlay(
+    tracks: List<TrackEntity>,
+    inPlaylistQuery: String,
+    initialFilter: AdvancedPlaylistFilterState,
+    artistFacets: List<FacetCount>,
+    channelFacets: List<FacetCount>,
+    trackProgressMap: Map<String, PlaybackProgress>,
+    cycleStartedAtMs: Long,
+    onDismiss: () -> Unit,
+    onApply: (AdvancedPlaylistFilterState) -> Unit,
+) {
+    val bgDark = Color(0xFF0B0F14)
+    val inputBg = Color(0xFF151B23)
+    val borderSubtle = Color(0xFF2A3441)
+    val accentGreen = Color(0xFF2EE573)
+    val tagShape = RoundedCornerShape(6.dp)
+
+    var draft by remember(initialFilter) { mutableStateOf(initialFilter) }
+    var durationSectionOpen by remember { mutableStateOf(true) }
+    var artistSectionOpen by remember { mutableStateOf(true) }
+    var channelSectionOpen by remember { mutableStateOf(true) }
+    var watchSectionOpen by remember { mutableStateOf(true) }
+    var artistSearchQuery by remember { mutableStateOf("") }
+    var channelSearchQuery by remember { mutableStateOf("") }
+
+    val draftMatchCount = remember(tracks, inPlaylistQuery, draft, trackProgressMap, cycleStartedAtMs) {
+        filterPlaylistTracksAdvanced(
+            tracks = tracks,
+            query = inPlaylistQuery,
+            filter = draft,
+            trackProgressMap = trackProgressMap,
+            cycleStartedAtMs = cycleStartedAtMs,
+        ).size
+    }
+
+    val filteredArtists = remember(artistFacets, artistSearchQuery) {
+        val q = artistSearchQuery.trim()
+        if (q.isEmpty()) artistFacets else artistFacets.filter { it.label.contains(q, ignoreCase = true) }
+    }
+    val filteredChannels = remember(channelFacets, channelSearchQuery) {
+        val q = channelSearchQuery.trim()
+        if (q.isEmpty()) channelFacets else channelFacets.filter { it.label.contains(q, ignoreCase = true) }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(bgDark)
+                .testTag("advanced_filter_overlay"),
+        ) {
+            // Flat Top Bar
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(bgDark)
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+            ) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(40.dp).testTag("filter_close_button"),
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Đóng bộ lọc",
+                        tint = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+                Text(
+                    text = "Lọc nâng cao",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                )
+                Spacer(modifier = Modifier.width(40.dp))
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = borderSubtle)
+
+            // Vertically scrollable multi-choice filter groups
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                // 1. Thời lượng (phút)
+                CollapsibleFilterSectionHeader(
+                    title = "Thời lượng (phút)",
+                    expanded = durationSectionOpen,
+                    onToggle = { durationSectionOpen = !durationSectionOpen },
+                )
+                if (durationSectionOpen) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            FlatNumericField(
+                                value = draft.minMinutesText,
+                                onValueChange = { raw ->
+                                    val digits = raw.filter { it.isDigit() }.take(4)
+                                    draft = draft.copy(minMinutesText = digits)
+                                },
+                                placeholder = "Từ (phút)",
+                                modifier = Modifier.weight(1f).testTag("filter_min_minutes"),
+                            )
+                            Text(
+                                text = "–",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlatNumericField(
+                                value = draft.maxMinutesText,
+                                onValueChange = { raw ->
+                                    val digits = raw.filter { it.isDigit() }.take(4)
+                                    draft = draft.copy(maxMinutesText = digits)
+                                },
+                                placeholder = "Đến (phút)",
+                                modifier = Modifier.weight(1f).testTag("filter_max_minutes"),
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            listOf(
+                                PlaylistDurationFilter.SHORT,
+                                PlaylistDurationFilter.MEDIUM,
+                                PlaylistDurationFilter.LONG,
+                            ).forEach { preset ->
+                                val selected = preset in draft.durationPresets
+                                FlatMultiChoiceChip(
+                                    label = preset.label,
+                                    selected = selected,
+                                    accentGreen = accentGreen,
+                                    inputBg = inputBg,
+                                    borderSubtle = borderSubtle,
+                                    shape = tagShape,
+                                    onClick = {
+                                        val next = draft.durationPresets.toMutableSet()
+                                        if (!next.add(preset)) next.remove(preset)
+                                        draft = draft.copy(durationPresets = next)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = borderSubtle)
+
+                // 2. Nghệ sĩ (Multi-choice)
+                CollapsibleFilterSectionHeader(
+                    title = "Nghệ sĩ",
+                    expanded = artistSectionOpen,
+                    onToggle = { artistSectionOpen = !artistSectionOpen },
+                )
+                if (artistSectionOpen) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        if (artistFacets.size > 6) {
+                            FlatSearchQueryField(
+                                value = artistSearchQuery,
+                                onValueChange = { artistSearchQuery = it },
+                                placeholder = "Tìm nhanh nghệ sĩ...",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (filteredArtists.isEmpty()) {
+                            Text(
+                                text = "Không có nghệ sĩ phù hợp.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                filteredArtists.forEach { facet ->
+                                    val selected = facet.label in draft.selectedArtists
+                                    FlatMultiChoiceChip(
+                                        label = "${facet.label} (${facet.count})",
+                                        selected = selected,
+                                        accentGreen = accentGreen,
+                                        inputBg = inputBg,
+                                        borderSubtle = borderSubtle,
+                                        shape = tagShape,
+                                        onClick = {
+                                            val next = draft.selectedArtists.toMutableSet()
+                                            if (!next.add(facet.label)) next.remove(facet.label)
+                                            draft = draft.copy(selectedArtists = next)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = borderSubtle)
+
+                // 3. Kênh đăng tải (Multi-choice)
+                CollapsibleFilterSectionHeader(
+                    title = "Kênh đăng tải",
+                    expanded = channelSectionOpen,
+                    onToggle = { channelSectionOpen = !channelSectionOpen },
+                )
+                if (channelSectionOpen) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        if (channelFacets.size > 6) {
+                            FlatSearchQueryField(
+                                value = channelSearchQuery,
+                                onValueChange = { channelSearchQuery = it },
+                                placeholder = "Tìm nhanh kênh đăng tải...",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (filteredChannels.isEmpty()) {
+                            Text(
+                                text = "Không có kênh phù hợp.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                filteredChannels.forEach { facet ->
+                                    val selected = facet.label in draft.selectedChannels
+                                    FlatMultiChoiceChip(
+                                        label = "${facet.label} (${facet.count})",
+                                        selected = selected,
+                                        accentGreen = accentGreen,
+                                        inputBg = inputBg,
+                                        borderSubtle = borderSubtle,
+                                        shape = tagShape,
+                                        onClick = {
+                                            val next = draft.selectedChannels.toMutableSet()
+                                            if (!next.add(facet.label)) next.remove(facet.label)
+                                            draft = draft.copy(selectedChannels = next)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = borderSubtle)
+
+                // 4. Trạng thái nghe (Multi-choice)
+                CollapsibleFilterSectionHeader(
+                    title = "Trạng thái nghe",
+                    expanded = watchSectionOpen,
+                    onToggle = { watchSectionOpen = !watchSectionOpen },
+                )
+                if (watchSectionOpen) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        listOf(
+                            PlaylistWatchFilter.UNWATCHED,
+                            PlaylistWatchFilter.IN_PROGRESS,
+                            PlaylistWatchFilter.COMPLETED,
+                        ).forEach { status ->
+                            val selected = status in draft.watchStatuses
+                            FlatMultiChoiceChip(
+                                label = status.label,
+                                selected = selected,
+                                accentGreen = accentGreen,
+                                inputBg = inputBg,
+                                borderSubtle = borderSubtle,
+                                shape = tagShape,
+                                onClick = {
+                                    val next = draft.watchStatuses.toMutableSet()
+                                    if (!next.add(status)) next.remove(status)
+                                    draft = draft.copy(watchStatuses = next)
+                                },
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+
+            // Fixed Flat Bottom Action Bar
+            HorizontalDivider(thickness = 0.5.dp, color = borderSubtle)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(bgDark)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(tagShape)
+                        .background(bgDark)
+                        .border(1.dp, borderSubtle, tagShape)
+                        .clickable { draft = AdvancedPlaylistFilterState() }
+                        .testTag("filter_reset_button"),
+                ) {
+                    Text(
+                        text = "Xoá lọc",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                    )
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(2f)
+                        .height(44.dp)
+                        .clip(tagShape)
+                        .background(accentGreen)
+                        .clickable { onApply(draft) }
+                        .testTag("filter_apply_button"),
+                ) {
+                    Text(
+                        text = "Xem $draftMatchCount kết quả",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = bgDark,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleFilterSectionHeader(
+    title: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Icon(
+            imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+            contentDescription = if (expanded) "Thu gọn" else "Mở rộng",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun FlatMultiChoiceChip(
+    label: String,
+    selected: Boolean,
+    accentGreen: Color,
+    inputBg: Color,
+    borderSubtle: Color,
+    shape: RoundedCornerShape,
+    onClick: () -> Unit,
+) {
+    val bg = if (selected) accentGreen.copy(alpha = 0.15f) else inputBg
+    val borderColor = if (selected) accentGreen else borderSubtle
+    val borderWidth = if (selected) 1.dp else 0.5.dp
+    val textColor = if (selected) accentGreen else MaterialTheme.colorScheme.onBackground
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .clip(shape)
+            .background(bg)
+            .border(borderWidth, borderColor, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun FlatNumericField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = modifier
+            .height(40.dp)
+            .clip(shape)
+            .background(Color(0xFF151B23))
+            .border(0.5.dp, Color(0xFF2A3441), shape)
+            .padding(horizontal = 12.dp),
+    ) {
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                color = MaterialTheme.colorScheme.onBackground,
+            ),
+            cursorBrush = SolidColor(Color(0xFF2EE573)),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Number,
+                imeAction = ImeAction.Done,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+            decorationBox = { innerTextField ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    innerTextField()
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun FlatSearchQueryField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = modifier
+            .height(36.dp)
+            .clip(shape)
+            .background(Color(0xFF151B23))
+            .border(0.5.dp, Color(0xFF2A3441), shape)
+            .padding(horizontal = 10.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(
+                Icons.Default.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall.copy(
+                    color = MaterialTheme.colorScheme.onBackground,
+                ),
+                cursorBrush = SolidColor(Color(0xFF2EE573)),
+                modifier = Modifier.weight(1f),
+                decorationBox = { innerTextField ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (value.isEmpty()) {
+                            Text(
+                                text = placeholder,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                        innerTextField()
+                    }
+                },
+            )
+            if (value.isNotEmpty()) {
+                Icon(
+                    Icons.Default.Clear,
+                    contentDescription = "Xóa",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp).clickable { onValueChange("") },
+                )
+            }
+        }
+    }
 }

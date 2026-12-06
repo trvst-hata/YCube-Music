@@ -23,10 +23,14 @@ import com.ytmkmp.player.computeSmartResumePosition
 import com.ytmkmp.player.isConsideredWatched
 import com.ytmkmp.player.isTrackPlayedInCurrentCycle
 import com.ytmkmp.player.shouldAutoResumeProgress
+import com.ytmkmp.ui.AdvancedPlaylistFilterState
 import com.ytmkmp.ui.PlaylistDurationFilter
 import com.ytmkmp.ui.PlaylistWatchFilter
+import com.ytmkmp.ui.extractPlaylistArtistCounts
 import com.ytmkmp.ui.extractPlaylistArtists
+import com.ytmkmp.ui.extractPlaylistChannelCounts
 import com.ytmkmp.ui.filterPlaylistTracks
+import com.ytmkmp.ui.filterPlaylistTracksAdvanced
 import com.ytmkmp.ui.filterPlaylistTracksMulti
 import com.ytmkmp.ui.orderPlaylistEntriesWatchedLast
 import io.ktor.client.HttpClient
@@ -814,5 +818,60 @@ class PlayerLogicAaaTest {
             listOf("f_3"),
             filterPlaylistTracksMulti(tracks, watchFilter = PlaylistWatchFilter.COMPLETED, trackProgressMap = progressMap).map { it.track.videoId },
         )
+    }
+
+    @Test
+    fun advancedMultiChoiceFilterCombinesMultipleArtistsRangeChannelsAndWatchStatus() {
+        val t1 = TrackEntity(1L, "PL_ADV", "a1", null, "Bài 1", "Hoàng Dũng", "4:00", 240L, 0L, 0L, 0L, 0L)
+        val t2 = TrackEntity(2L, "PL_ADV", "a2", null, "Bài 2", "Hoàng Dũng feat. Grey D", "12:00", 720L, 1L, 0L, 0L, 0L)
+        val t3 = TrackEntity(3L, "PL_ADV", "a3", null, "Bài 3", "Cậu Phát", "25:00", 1500L, 2L, 0L, 0L, 0L)
+        val t4 = TrackEntity(4L, "PL_ADV", "a4", null, "Bài 4", "Cậu Phát", "45:00", 2700L, 3L, 1L, 1L, 9000L)
+        val t5 = TrackEntity(5L, "PL_ADV", "a5", null, "Bài 5", "Đen Vâu", "10:00", 600L, 4L, 0L, 0L, 0L)
+
+        val tracks = listOf(t1, t2, t3, t4, t5)
+        val progressMap = mapOf(
+            "a2" to PlaybackProgress("a2", 120_000L, 720_000L, 16L, 0L, 5000L),
+            "a4" to PlaybackProgress("a4", 2_700_000L, 2_700_000L, 100L, 1L, 9000L),
+        )
+
+        // Artist facets split collab tokens and count accurately
+        val artistCounts = extractPlaylistArtistCounts(tracks)
+        assertEquals("Cậu Phát", artistCounts[0].label)
+        assertEquals(2, artistCounts[0].count)
+        assertEquals("Hoàng Dũng", artistCounts[1].label)
+        assertEquals(2, artistCounts[1].count)
+
+        // Channel facets count exact distinct channel names
+        val channelCounts = extractPlaylistChannelCounts(tracks)
+        assertEquals("Cậu Phát", channelCounts.first().label)
+        assertEquals(2, channelCounts.first().count)
+        assertTrue(channelCounts.any { it.label == "Hoàng Dũng feat. Grey D" && it.count == 1 })
+
+        // Multi-choice Artist (OR across Hoàng Dũng + Cậu Phát) + Min/Max 5..30 minutes + Watch Status (Unwatched + InProgress)
+        val combinedFilter = AdvancedPlaylistFilterState(
+            minMinutesText = "5",
+            maxMinutesText = "30",
+            selectedArtists = setOf("Hoàng Dũng", "Cậu Phát"),
+            watchStatuses = setOf(PlaylistWatchFilter.UNWATCHED, PlaylistWatchFilter.IN_PROGRESS),
+        )
+        val combinedRes = filterPlaylistTracksAdvanced(
+            tracks = tracks,
+            filter = combinedFilter,
+            trackProgressMap = progressMap,
+        )
+        // t1 rejected (<5m), t4 rejected (>30m & completed), t5 rejected (artist), leaving t2 (12m, in-progress) & t3 (25m, unwatched)
+        assertEquals(listOf("a2", "a3"), combinedRes.map { it.track.videoId })
+
+        // Multi-choice Channels + Duration presets OR (< 5 phút + > 30 phút)
+        val channelAndPresetFilter = AdvancedPlaylistFilterState(
+            durationPresets = setOf(PlaylistDurationFilter.SHORT, PlaylistDurationFilter.LONG),
+            selectedChannels = setOf("Hoàng Dũng", "Cậu Phát"),
+        )
+        val presetRes = filterPlaylistTracksAdvanced(
+            tracks = tracks,
+            filter = channelAndPresetFilter,
+            trackProgressMap = progressMap,
+        )
+        assertEquals(listOf("a1", "a4"), presetRes.map { it.track.videoId })
     }
 }
