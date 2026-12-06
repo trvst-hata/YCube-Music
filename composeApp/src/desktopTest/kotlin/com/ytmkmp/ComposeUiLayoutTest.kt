@@ -205,9 +205,11 @@ class ComposeUiLayoutTest {
             }
         }
 
-        // Act & Assert: Portrait 360x800dp (Global Resume card "Nghe tiếp" removed)
-        onNodeWithText("Trang chủ").assertIsDisplayed()
+        // Act & Assert: Portrait 360x800dp ("Nghe gần đây" removed, Top-Bar Search button present)
+        onNodeWithText("YCube Music").assertIsDisplayed()
+        onNodeWithTag("home_search_button").assertIsDisplayed()
         onNodeWithText("Nghe tiếp").assertDoesNotExist()
+        onNodeWithText("Nghe gần đây").assertDoesNotExist()
         onNodeWithText("Ambient Synthwave Session").assertIsDisplayed()
         val portraitBounds = onNodeWithTag("viewport").getUnclippedBoundsInRoot()
         assertTrue(portraitBounds.right - portraitBounds.left <= 360.dp)
@@ -215,7 +217,8 @@ class ComposeUiLayoutTest {
         // Act & Assert: Landscape 1280x800dp
         viewportWidthDp = 1280
         waitForIdle()
-        onNodeWithText("Late Night Jazz Mix").assertIsDisplayed()
+        onNodeWithText("Ambient Synthwave Session").assertIsDisplayed()
+        onNodeWithText("Late Night Jazz Mix").assertDoesNotExist()
         val landscapeBounds = onNodeWithTag("viewport").getUnclippedBoundsInRoot()
         assertTrue(landscapeBounds.right - landscapeBounds.left <= 1280.dp)
     }
@@ -241,7 +244,7 @@ class ComposeUiLayoutTest {
                         playlists = listOf(sampleStats()),
                         trackProgressMap = progress,
                         selectedTracks = emptyMap(),
-                        recentQueries = emptyList(),
+                        recentQueries = listOf("hoang dung"),
                         suggestions = emptyList(),
                         searching = false,
                         loadingMore = false,
@@ -259,21 +262,23 @@ class ComposeUiLayoutTest {
                         onAddToPlaylist = { _, _ -> },
                         onEnqueueTrack = {},
                         onPlayRemoteTrack = {},
+                        onBack = {},
                         onClonePlaylist = { _, _ -> },
                     )
                 }
             }
         }
 
-        // Assert initial render
+        // Assert flat Search bar + Back button + 4 YouTube filter tabs (zero "Ẩn đã nghe" toggle)
+        onNodeWithTag("search_back_button").assertIsDisplayed()
+        onNodeWithTag("search_input_field").assertIsDisplayed()
+        onNodeWithTag("search_filter_row").assertIsDisplayed()
+        onNodeWithText("Tất cả").assertIsDisplayed()
+        onNodeWithText("Bài hát").assertIsDisplayed()
+        onNodeWithText("Video").assertIsDisplayed()
+        onNodeWithText("Playlist").assertIsDisplayed()
+        onNodeWithText("Ẩn đã nghe").assertDoesNotExist()
         onNodeWithText("Episode 1 - Already Listened").assertIsDisplayed()
-        onNodeWithText("Fresh Unwatched Tech Talk").assertIsDisplayed()
-
-        // Act: Scroll horizontal LazyRow to "Ẩn đã nghe" chip and click -> Episode 1 hides while Fresh Unwatched remains
-        onNodeWithTag("search_filter_row").performScrollToNode(hasText("Ẩn đã nghe"))
-        onNodeWithText("Ẩn đã nghe").performClick()
-        waitForIdle()
-        onNodeWithText("Episode 1 - Already Listened").assertDoesNotExist()
         onNodeWithText("Fresh Unwatched Tech Talk").assertIsDisplayed()
         val bounds = onNodeWithTag("search_viewport").getUnclippedBoundsInRoot()
         assertTrue(bounds.right - bounds.left <= 360.dp)
@@ -322,10 +327,12 @@ class ComposeUiLayoutTest {
             }
         }
 
-        // Assert Tier 1 (Master Vertical Playlist List): compact toolbar + vertical playlist card, no track list yet
-        onNodeWithText("Tìm / Import Playlist").assertIsDisplayed()
+        // Assert Tier 1 (Master Vertical Playlist List): flat edge-to-edge ScrollableTabRow + flat playlist row
+        onNodeWithTag("library_tier1_tabs").assertIsDisplayed()
+        onNodeWithText("Tất cả playlist").assertIsDisplayed()
+        onNodeWithText("Tìm / Import").assertIsDisplayed()
         onNodeWithText("Tạo mới").assertIsDisplayed()
-        onNodeWithText("Đồng bộ YT").assertIsDisplayed()
+        onNodeWithText("Đồng bộ").assertIsDisplayed()
         onNodeWithText("Daily Mix Podcast").assertIsDisplayed()
         onNodeWithText("Đã lưu YT").assertIsDisplayed()
         onNodeWithText("Episode 3 - Deep Dive Architecture").assertDoesNotExist()
@@ -334,6 +341,18 @@ class ComposeUiLayoutTest {
         onNodeWithText("Daily Mix Podcast").performClick()
         waitForIdle()
         onNodeWithContentDescription("Quay lại danh sách playlist").assertIsDisplayed()
+        onNodeWithTag("playlist_search_toggle").assertIsDisplayed()
+        onNodeWithTag("playlist_filter_toggle").assertIsDisplayed()
+
+        // Toggle Top-Bar search & multi-criteria filter panel cleanly
+        onNodeWithTag("playlist_filter_toggle").performClick()
+        waitForIdle()
+        onNodeWithTag("playlist_filter_panel").assertIsDisplayed()
+        onNodeWithText("Nghệ sĩ").assertIsDisplayed()
+        onNodeWithText("Thời lượng").assertIsDisplayed()
+        onNodeWithText("Trạng thái").assertIsDisplayed()
+        onNodeWithTag("playlist_filter_toggle").performClick()
+        waitForIdle()
 
         // Assert Tier 2: Unwatched track #02 appears visually ABOVE watched track #01 (which moved to bottom)
         val ep2Bounds = onNodeWithText("Episode 2 - Unwatched Focus").getUnclippedBoundsInRoot()
@@ -452,8 +471,8 @@ class ComposeUiLayoutTest {
         onNodeWithText("Local Only Row").assertDoesNotExist()
         onNodeWithText("Paused On YouTube Talk").assertIsDisplayed()
         onNodeWithText("Watched On YouTube Talk").assertIsDisplayed()
-        onNodeWithText("PAUSED 00:12").assertIsDisplayed()
-        onNodeWithText("Đã nghe hết").assertIsDisplayed()
+        onNodeWithText("Creator A • PAUSED 00:12/05:00").assertIsDisplayed()
+        onNodeWithText("Creator B • 05:00").assertIsDisplayed()
 
         // Act: Search query filters cleanly in exact order
         onNodeWithText("Lọc lịch sử...").performTextInput("Paused")

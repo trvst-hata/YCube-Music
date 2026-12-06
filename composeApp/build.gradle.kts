@@ -116,8 +116,8 @@ android {
         applicationId = "com.ytmkmp.player"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 31
-        versionName = "1.0.25"
+        versionCode = 32
+        versionName = "1.0.26"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -218,7 +218,7 @@ compose.desktop {
                 TargetFormat.Deb,
             )
             packageName = "YCubeMusic"
-            packageVersion = "1.0.25"
+            packageVersion = "1.0.26"
             description = "YCube Music — Standalone YouTube Music Smart Playlist & Player"
             vendor = "YCube"
 

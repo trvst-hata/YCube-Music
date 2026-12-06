@@ -139,4 +139,74 @@ class ShuffleEngineTest {
         assertEquals(setOf("v3", "v4"), result.orderedTracks.take(2).map { it.videoId }.toSet())
         assertEquals(setOf("v1", "v2"), result.orderedTracks.drop(2).map { it.videoId }.toSet())
     }
+
+    @Test
+    fun oneShotCoordinateShuffleSixtyTracksProducesZeroAdjacentSameArtistAcrossSeeds() {
+        var nextId = 1L
+        val pool = buildList {
+            for (i in 1..20) {
+                add(track(nextId++, "Cậu Phát"))
+            }
+            for (i in 1..20) {
+                add(track(nextId++, "Hoàng Dũng"))
+            }
+            for (i in 1..20) {
+                val artIdx = ((i - 1) % 10) + 1
+                add(track(nextId++, "Artist $artIdx"))
+            }
+        }
+        val expectedIds = pool.map { it.videoId }.toSet()
+
+        for (seed in 1L..10L) {
+            val result = ShuffleEngine.planShuffle(
+                tracks = pool,
+                recentVideoIds = emptyList(),
+                rules = ShuffleRuleConfig(avoidSameArtistAdjacent = true, cycleEnabled = true),
+                rng = Random(seed),
+            )
+            assertEquals(60, result.orderedTracks.size)
+            assertEquals(expectedIds, result.orderedTracks.map { it.videoId }.toSet())
+            assertEquals(
+                0,
+                ShuffleEngine.countAdjacentSameArtist(result.orderedTracks),
+                "Seed $seed produced adjacent same-artist pair",
+            )
+        }
+    }
+
+    @Test
+    fun splitsCollabArtistsAndPreventsAdjacentSharedArtistSpacing() {
+        assertEquals(
+            listOf("Hoàng Dũng", "Grey D"),
+            ShuffleEngine.extractDisplayArtistTokens("Hoàng Dũng feat. Grey D"),
+        )
+        assertEquals(
+            listOf("Cậu Phát", "Minh", "Trúc"),
+            ShuffleEngine.extractDisplayArtistTokens("Cậu Phát, Minh x Trúc"),
+        )
+        assertTrue(ShuffleEngine.sharesArtist("Hoàng Dũng", "Hoàng Dũng feat. Grey D"))
+        assertTrue(ShuffleEngine.sharesArtist("Grey D", "Hoàng Dũng ft. Grey D"))
+        assertTrue(ShuffleEngine.sharesArtist("A & B", "B & C"))
+        assertFalse(ShuffleEngine.sharesArtist("Sơn Tùng", "Hoàng Dũng"))
+
+        val collabTracks = listOf(
+            track(1L, "Hoàng Dũng"),
+            track(2L, "Hoàng Dũng feat. Grey D"),
+            track(3L, "Grey D"),
+            track(4L, "Cậu Phát & Hoàng Dũng"),
+            track(5L, "Đen Vâu"),
+            track(6L, "Vũ"),
+            track(7L, "Mỹ Tâm"),
+            track(8L, "Hà Anh Tuấn"),
+        )
+        for (seed in 1L..5L) {
+            val res = ShuffleEngine.planShuffle(
+                tracks = collabTracks,
+                recentVideoIds = emptyList(),
+                rules = ShuffleRuleConfig(avoidSameArtistAdjacent = true, cycleEnabled = false),
+                rng = Random(seed),
+            )
+            assertEquals(0, ShuffleEngine.countAdjacentSameArtist(res.orderedTracks))
+        }
+    }
 }

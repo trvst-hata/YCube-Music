@@ -163,6 +163,7 @@ expect class PlatformAudioEngine {
     var onSleepTimerExpired: (() -> Unit)?
     var onStreamPlaybackFailed: ((String) -> Unit)?
     var onPlayRequestedWhenIdle: (() -> Unit)?
+    var onServiceStartedRestoreQueue: (() -> Unit)?
 
     fun refreshPlaybackState()
 

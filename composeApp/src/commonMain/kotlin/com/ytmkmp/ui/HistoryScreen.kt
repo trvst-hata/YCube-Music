@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -172,6 +173,7 @@ fun HistoryScreen(
     syncingYouTubeHistory: Boolean,
     onRefreshHistory: () -> Unit = {},
     onPlayHistoryItem: (PlaybackHistory, resumeFromSaved: Boolean) -> Unit,
+    onPlayHistoryQueue: ((List<PlaybackHistory>, Int, Boolean) -> Unit)? = null,
     onDeleteHistoryItem: (String) -> Unit,
     onClearAllHistory: () -> Unit,
 ) {
@@ -302,8 +304,7 @@ fun HistoryScreen(
                     contentPadding = PaddingValues(vertical = 4.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(visibleItems, key = { it.videoId }, contentType = { "playback_history_row" }) { item ->
-                        val watched = isHistoryItemWatched(item)
+                    itemsIndexed(visibleItems, key = { _, it -> it.videoId }, contentType = { _, _ -> "playback_history_row" }) { index, item ->
                         val ratio = when {
                             item.durationMs > 0L && item.positionMs > 0L ->
                                 (item.positionMs.toFloat() / item.durationMs.toFloat()).coerceIn(0f, 1f)
@@ -314,18 +315,12 @@ fun HistoryScreen(
                         val canResume = item.positionMs > 5_000L &&
                             (item.durationMs <= 0L || (item.durationMs - item.positionMs) > com.ytmkmp.player.WATCHED_END_TOLERANCE_MS)
                         val posLabel = formatMmSs((item.positionMs / 1000L).toInt())
-                        val durLabel = if (item.durationMs > 0L) formatMmSs((item.durationMs / 1000L).toInt()) else "--:--"
-                        val badge = when {
-                            canResume -> "PAUSED $posLabel"
-                            watched && item.positionMs > 0L -> "Đã nghe hết"
-                            else -> null
-                        }
-                        val subtitle = if (canResume) {
-                            "${item.artist} • PAUSED $posLabel/$durLabel"
-                        } else if (durLabel != "--:--") {
-                            "${item.artist} • $durLabel"
-                        } else {
-                            item.artist
+                        val durLabel = if (item.durationMs > 0L) formatMmSs((item.durationMs / 1000L).toInt()) else ""
+                        val subtitle = when {
+                            canResume && durLabel.isNotBlank() -> "${item.artist} • PAUSED $posLabel/$durLabel"
+                            canResume -> "${item.artist} • PAUSED $posLabel"
+                            durLabel.isNotBlank() -> "${item.artist} • $durLabel"
+                            else -> item.artist
                         }
 
                         val resolvedFallbackThumb = "https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg"
@@ -338,10 +333,13 @@ fun HistoryScreen(
                             thumbnailUrl = resolvedThumb,
                             fallbackThumbnailUrl = resolvedFallbackThumb,
                             progressRatio = ratio,
-                            isWatched = watched,
-                            badgeText = badge,
+                            isWatched = false,
+                            badgeText = null,
                             badgeIsPrimary = canResume,
-                            onClick = { onPlayHistoryItem(item, canResume) },
+                            onClick = {
+                                onPlayHistoryQueue?.invoke(visibleItems, index, canResume)
+                                    ?: onPlayHistoryItem(item, canResume)
+                            },
                             trailingContent = {
                                 Box {
                                     IconButton(

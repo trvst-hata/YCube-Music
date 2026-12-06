@@ -13,6 +13,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -1364,36 +1365,95 @@ class InnerTubeClient(
     }
 
     suspend fun fetchHomeRecommendations(session: AuthSession?): List<RemoteTrack> {
-        val body = buildJsonObject { put("browseId", "FEmusic_home") }
-        val root = postEndpointOptionalAuth(session, "browse", body)
-        val out = mutableListOf<RemoteTrack>()
-        val seen = mutableSetOf<String>()
+        return fetchHomeFeedPage(session = session).tracks.take(20)
+    }
 
-        for (renderer in root.findAllByKey("musicResponsiveListItemRenderer")) {
-            val t = renderer.objOrNull()?.let(::parseListItemTrack) ?: continue
-            if (seen.add(t.videoId)) out += t
-        }
-        for (renderer in root.findAllByKey("musicTwoRowItemRenderer")) {
-            val obj = renderer.objOrNull() ?: continue
-            val vid = obj["navigationEndpoint"].objOrNull()
-                ?.get("watchEndpoint").objOrNull()
-                ?.get("videoId").strOrNull() ?: continue
-            if (!seen.add(vid)) continue
-            val title = obj["title"].objOrNull()?.extractRunsText() ?: continue
-            val subtitle = obj["subtitle"].objOrNull()?.extractRunsText() ?: "YouTube Music"
-            val thumb = obj["thumbnailRenderer"].objOrNull()
-                ?.findAllByKey("url")?.lastOrNull().strOrNull()
-                ?.let { if (it.startsWith("//")) "https:$it" else it }
-            out += RemoteTrack(
-                videoId = vid,
-                title = title,
-                artistName = subtitle,
-                duration = "3:30",
-                durationSeconds = 210,
-                thumbnailUrl = thumb,
+    suspend fun fetchHomeFeedPage(
+        session: AuthSession?,
+        continuationToken: String? = null,
+        preferBrowseId: String = "FEwhat_to_watch",
+    ): HomeFeedPage {
+        val cont = continuationToken?.trim()?.takeIf { it.isNotEmpty() }
+        if (cont != null) {
+            val useWww = preferBrowseId == "FEwhat_to_watch"
+            val root = postEndpointOptionalAuth(
+                session = session,
+                endpoint = "browse",
+                body = buildJsonObject { put("continuation", cont) },
+                continuation = ContinuationRef(cont, isCommand = true),
+                context = if (useWww) InnerTubeJson.buildWebContext() else InnerTubeJson.buildContext(),
+                baseApi = if (useWww) WWW_BASE_API else BASE_API,
             )
+            return parseHomeFeedPage(root, browseIdUsed = preferBrowseId)
         }
-        return out.take(20)
+
+        val tryOrder = if (preferBrowseId == "FEmusic_home") {
+            listOf("FEmusic_home" to false, "FEwhat_to_watch" to true)
+        } else {
+            listOf("FEwhat_to_watch" to true, "FEmusic_home" to false)
+        }
+        var lastError: Throwable? = null
+        for ((browseId, useWww) in tryOrder) {
+            try {
+                val root = postEndpointOptionalAuth(
+                    session = session,
+                    endpoint = "browse",
+                    body = buildJsonObject { put("browseId", browseId) },
+                    context = if (useWww) InnerTubeJson.buildWebContext() else InnerTubeJson.buildContext(),
+                    baseApi = if (useWww) WWW_BASE_API else BASE_API,
+                )
+                val parsed = parseHomeFeedPage(root, browseIdUsed = browseId)
+                if (parsed.tracks.isNotEmpty()) {
+                    return parsed
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastError = t
+            }
+        }
+        if (lastError != null) throw lastError
+        return HomeFeedPage(browseIdUsed = preferBrowseId)
+    }
+
+    suspend fun fetchUpNextTracks(
+        session: AuthSession?,
+        videoId: String,
+        playlistId: String? = null,
+        limit: Int = 20,
+    ): List<RemoteTrack> {
+        val cleanId = videoId.trim()
+        if (cleanId.isEmpty()) return emptyList()
+        val resolvedPlaylistId = playlistId?.trim()?.takeIf { it.isNotEmpty() } ?: "RDAMVM$cleanId"
+        val body = buildJsonObject {
+            put("videoId", cleanId)
+            put("playlistId", resolvedPlaylistId)
+            put("isAudioOnly", false)
+        }
+        val ytmRoot = try {
+            postEndpointOptionalAuth(
+                session = session,
+                endpoint = "next",
+                body = body,
+                context = InnerTubeJson.buildContext(),
+                baseApi = BASE_API,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+        val ytmTracks = ytmRoot?.let { parseUpNextTracksFromRoot(it, cleanId, limit) }.orEmpty()
+        if (ytmTracks.isNotEmpty()) return ytmTracks
+
+        val wwwRoot = postEndpointOptionalAuth(
+            session = session,
+            endpoint = "next",
+            body = buildJsonObject { put("videoId", cleanId) },
+            context = InnerTubeJson.buildWebContext(),
+            baseApi = WWW_BASE_API,
+        )
+        return parseUpNextTracksFromRoot(wwwRoot, cleanId, limit)
     }
 
     suspend fun fetchLyrics(session: AuthSession?, videoId: String): LyricsResult {
@@ -2090,6 +2150,214 @@ class InnerTubeClient(
                 return ContinuationRef(token = cmdToken, isCommand = true)
             }
             return null
+        }
+
+        private val durationRegex = Regex("""^\d{1,2}(:\d{2}){1,2}$""")
+
+        internal fun parseHomeFeedPage(
+            root: JsonObject,
+            browseIdUsed: String = "FEwhat_to_watch",
+        ): HomeFeedPage {
+            val out = mutableListOf<RemoteTrack>()
+            val seen = mutableSetOf<String>()
+
+            fun appendTrack(track: RemoteTrack?) {
+                if (track == null || track.videoId.isBlank()) return
+                if (!seen.add(track.videoId)) return
+                val cleanDuration = if (track.duration == "--:--" || track.duration == "LIVE") {
+                    if (track.duration == "LIVE") "LIVE" else ""
+                } else {
+                    track.duration
+                }
+                val cleanSeconds = if (cleanDuration.isBlank()) 0 else track.durationSeconds.coerceAtLeast(0)
+                out += track.copy(
+                    duration = cleanDuration,
+                    durationSeconds = cleanSeconds,
+                )
+            }
+
+            for (renderer in root.findAllByKey("videoRenderer") +
+                root.findAllByKey("compactVideoRenderer") +
+                root.findAllByKey("gridVideoRenderer")) {
+                val obj = renderer.objOrNull() ?: continue
+                appendTrack(parseHomeVideoRenderer(obj))
+            }
+
+            for (renderer in root.findAllByKey("lockupViewModel")) {
+                val obj = renderer.objOrNull() ?: continue
+                appendTrack(parseHomeLockupVideo(obj))
+            }
+
+            for (renderer in root.findAllByKey("musicResponsiveListItemRenderer")) {
+                val obj = renderer.objOrNull() ?: continue
+                appendTrack(parseListItemTrack(obj))
+            }
+
+            for (renderer in root.findAllByKey("musicTwoRowItemRenderer")) {
+                val obj = renderer.objOrNull() ?: continue
+                val vid = obj["navigationEndpoint"].objOrNull()
+                    ?.get("watchEndpoint").objOrNull()?.get("videoId").strOrNull()
+                    ?: continue
+                val title = obj["title"].objOrNull()?.extractRunsText()?.takeIf { it.isNotBlank() } ?: continue
+                val subtitle = obj["subtitle"].objOrNull()?.extractRunsText()?.trim().orEmpty()
+                val badgeDuration = obj.findAllByKey("thumbnailOverlayBadgeViewModel")
+                    .flatMap { it.objOrNull()?.get("thumbnailBadges").arrOrNull().orEmpty() }
+                    .firstNotNullOfOrNull { badge ->
+                        badge.objOrNull()?.get("thumbnailBadgeViewModel")?.objOrNull()?.get("text")
+                            ?.strOrNull()?.trim()?.takeIf { durationRegex.matches(it) }
+                    }
+                    ?: obj["subtitle"].objOrNull()?.get("runs")?.arrOrNull().orEmpty()
+                        .mapNotNull { it.objOrNull()?.get("text").strOrNull()?.trim() }
+                        .lastOrNull { durationRegex.matches(it) }
+                    ?: ""
+                val durSec = if (badgeDuration.isNotBlank()) InnerTubeJson.parseDurationSeconds(badgeDuration) else 0
+                val thumb = obj["thumbnailRenderer"].objOrNull()
+                    ?.findAllByKey("url")?.lastOrNull().strOrNull()
+                    ?.let { if (it.startsWith("//")) "https:$it" else it }
+                appendTrack(
+                    RemoteTrack(
+                        videoId = vid,
+                        title = title,
+                        artistName = subtitle.ifBlank { "YouTube Music" },
+                        duration = badgeDuration,
+                        durationSeconds = durSec,
+                        thumbnailUrl = thumb,
+                    ),
+                )
+            }
+
+            val continuationToken = extractNextContinuation(root)?.token
+            return HomeFeedPage(
+                tracks = out,
+                continuationToken = continuationToken,
+                browseIdUsed = browseIdUsed,
+            )
+        }
+
+        private fun parseHomeVideoRenderer(obj: JsonObject): RemoteTrack? {
+            val videoId = obj["videoId"].strOrNull()?.takeIf { it.isNotBlank() } ?: return null
+            val title = obj["title"].objOrNull()?.let { t ->
+                t["simpleText"].strOrNull() ?: t.extractRunsText()
+            }?.takeIf { it.isNotBlank() } ?: return null
+            val channel = obj["ownerText"].objOrNull()?.extractRunsText()
+                ?: obj["shortBylineText"].objOrNull()?.extractRunsText()
+                ?: obj["longBylineText"].objOrNull()?.extractRunsText()
+                ?: "YouTube"
+            val views = obj["shortViewCountText"].objOrNull()?.let { v ->
+                v["simpleText"].strOrNull() ?: v.extractRunsText()
+            }?.takeIf { it.isNotBlank() }
+                ?: obj["viewCountText"].objOrNull()?.let { v ->
+                    v["simpleText"].strOrNull() ?: v.extractRunsText()
+                }?.takeIf { it.isNotBlank() }
+            val subtitle = listOfNotNull(channel.takeIf { it.isNotBlank() }, views).joinToString(" • ")
+            val lengthText = obj["lengthText"].objOrNull()?.let { l ->
+                l["simpleText"].strOrNull() ?: l.extractRunsText()
+            }?.trim().orEmpty()
+            val durSec = if (lengthText.isNotBlank()) InnerTubeJson.parseDurationSeconds(lengthText) else 0
+            val thumb = obj["thumbnail"].objOrNull()
+                ?.findAllByKey("url")?.lastOrNull().strOrNull()
+                ?.let { if (it.startsWith("//")) "https:$it" else it }
+                ?.takeIf { it.isNotBlank() }
+                ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            return RemoteTrack(
+                videoId = videoId,
+                title = title,
+                artistName = subtitle.ifBlank { "YouTube" },
+                duration = lengthText,
+                durationSeconds = durSec,
+                thumbnailUrl = thumb,
+            )
+        }
+
+        private fun parseHomeLockupVideo(obj: JsonObject): RemoteTrack? {
+            val contentType = obj["contentType"].strOrNull().orEmpty()
+            if (contentType.isNotBlank() && contentType.contains("PLAYLIST", ignoreCase = true)) {
+                return null
+            }
+            val videoId = obj["contentId"].strOrNull()?.takeIf { it.isNotBlank() }
+                ?: obj.findAllByKey("watchEndpoint").firstOrNull()?.objOrNull()?.get("videoId").strOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                ?: return null
+            val lockupMeta = obj["metadata"].objOrNull()?.get("lockupMetadataViewModel")?.objOrNull() ?: return null
+            val title = lockupMeta["title"].objOrNull()?.get("content").strOrNull()?.takeIf { it.isNotBlank() }
+                ?: return null
+            val rows = lockupMeta["metadata"].objOrNull()
+                ?.get("contentMetadataViewModel").objOrNull()
+                ?.get("metadataRows").arrOrNull()
+                .orEmpty()
+            val parts = rows.flatMap { row ->
+                row.objOrNull()?.get("metadataParts").arrOrNull().orEmpty()
+                    .mapNotNull { it.objOrNull()?.get("text").objOrNull()?.get("content").strOrNull()?.trim() }
+                    .filter { it.isNotBlank() }
+            }
+            val subtitle = parts.take(2).joinToString(" • ").ifBlank { "YouTube" }
+            val durationText = obj.findAllByKey("thumbnailOverlayBadgeViewModel")
+                .flatMap { it.objOrNull()?.get("thumbnailBadges").arrOrNull().orEmpty() }
+                .firstNotNullOfOrNull { badge ->
+                    badge.objOrNull()?.get("thumbnailBadgeViewModel")?.objOrNull()?.get("text")
+                        ?.strOrNull()?.trim()?.takeIf { durationRegex.matches(it) }
+                }.orEmpty()
+            val durSec = if (durationText.isNotBlank()) InnerTubeJson.parseDurationSeconds(durationText) else 0
+            val thumb = obj["contentImage"].objOrNull()
+                ?.findAllByKey("url")?.lastOrNull().strOrNull()
+                ?.let { if (it.startsWith("//")) "https:$it" else it }
+                ?.takeIf { it.isNotBlank() }
+                ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            return RemoteTrack(
+                videoId = videoId,
+                title = title,
+                artistName = subtitle,
+                duration = durationText,
+                durationSeconds = durSec,
+                thumbnailUrl = thumb,
+            )
+        }
+
+        internal fun parseUpNextTracksFromRoot(
+            root: JsonObject,
+            seedVideoId: String,
+            limit: Int = 20,
+        ): List<RemoteTrack> {
+            val out = mutableListOf<RemoteTrack>()
+            val seen = hashSetOf(seedVideoId)
+            for (panelNode in root.findAllByKey("playlistPanelVideoRenderer")) {
+                val obj = panelNode.objOrNull() ?: continue
+                val vid = obj["videoId"].strOrNull()?.takeIf { it.isNotBlank() }
+                    ?: obj.findAllByKey("watchEndpoint").firstOrNull()?.objOrNull()?.get("videoId").strOrNull()
+                    ?: continue
+                if (!seen.add(vid)) continue
+                val title = obj["title"].objOrNull()?.let { t ->
+                    t["simpleText"].strOrNull() ?: t.extractRunsText()
+                }?.takeIf { it.isNotBlank() } ?: continue
+                val artist = obj["longBylineText"].objOrNull()?.extractRunsText()
+                    ?: obj["shortBylineText"].objOrNull()?.extractRunsText()
+                    ?: "YouTube Music"
+                val lengthText = obj["lengthText"].objOrNull()?.let { l ->
+                    l["simpleText"].strOrNull() ?: l.extractRunsText()
+                }?.trim().orEmpty()
+                val durSec = if (lengthText.isNotBlank()) InnerTubeJson.parseDurationSeconds(lengthText) else 0
+                val thumb = obj["thumbnail"].objOrNull()
+                    ?.findAllByKey("url")?.lastOrNull().strOrNull()
+                    ?.let { if (it.startsWith("//")) "https:$it" else it }
+                out += RemoteTrack(
+                    videoId = vid,
+                    title = title,
+                    artistName = artist,
+                    duration = lengthText,
+                    durationSeconds = durSec,
+                    thumbnailUrl = thumb,
+                )
+                if (out.size >= limit) return out
+            }
+            if (out.isEmpty()) {
+                for (item in parseHomeFeedPage(root, browseIdUsed = "next").tracks) {
+                    if (seen.add(item.videoId)) {
+                        out += item
+                        if (out.size >= limit) break
+                    }
+                }
+            }
+            return out
         }
 
         internal fun computeWatchedPositionMs(percentDurationWatched: Int?, durationMs: Long): Long {

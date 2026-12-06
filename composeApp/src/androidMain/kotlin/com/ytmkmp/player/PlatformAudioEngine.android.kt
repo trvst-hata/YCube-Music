@@ -66,7 +66,14 @@ actual class PlatformAudioEngine(
     private val _activeController = MutableStateFlow<MediaController?>(null)
     internal val activeController: StateFlow<MediaController?> = _activeController.asStateFlow()
 
+    private val trackEndedCallbackRef: () -> Unit = { onTrackEnded?.invoke() }
+    private val serviceRestoreCallbackRef: () -> Unit = { onServiceStartedRestoreQueue?.invoke() }
+
     actual var onTrackEnded: (() -> Unit)? = null
+        set(value) {
+            field = value
+            PlaybackService.onTrackEndedAction = if (value != null) trackEndedCallbackRef else null
+        }
     actual var onMediaNextRequested: (() -> Unit)? = null
         set(value) {
             field = value
@@ -87,6 +94,11 @@ actual class PlatformAudioEngine(
         set(value) {
             field = value
             PlaybackService.onPlayWhenIdleAction = if (value != null) playWhenIdleCallbackRef else null
+        }
+    actual var onServiceStartedRestoreQueue: (() -> Unit)? = null
+        set(value) {
+            field = value
+            PlaybackService.onServiceRestoreQueueAction = if (value != null) serviceRestoreCallbackRef else null
         }
 
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -490,6 +502,12 @@ actual class PlatformAudioEngine(
 
     actual fun release() {
         positionTickerJob?.cancel()
+        if (PlaybackService.onTrackEndedAction === trackEndedCallbackRef) {
+            PlaybackService.onTrackEndedAction = null
+        }
+        if (PlaybackService.onServiceRestoreQueueAction === serviceRestoreCallbackRef) {
+            PlaybackService.onServiceRestoreQueueAction = null
+        }
         if (PlaybackService.onNextAction === nextCallbackRef) {
             PlaybackService.onNextAction = null
         }

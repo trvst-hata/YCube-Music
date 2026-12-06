@@ -13,14 +13,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -29,13 +31,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,38 +53,87 @@ import com.ytmkmp.db.PlaybackHistory
 fun HomeScreen(
     authenticated: Boolean,
     loadingHome: Boolean,
-    playlists: List<PlaylistStats>,
+    playlists: List<PlaylistStats> = emptyList(),
     recommendations: List<RemoteTrack>,
-    recentHistory: List<PlaybackHistory>,
-    onResumePlaylist: (PlaylistStats) -> Unit,
+    recentHistory: List<PlaybackHistory> = emptyList(),
+    loadingMore: Boolean = false,
+    hasMore: Boolean = false,
+    onLoadMore: () -> Unit = {},
+    onOpenSearch: () -> Unit = {},
+    onResumePlaylist: (PlaylistStats) -> Unit = {},
     onPlayRemoteTrack: (RemoteTrack) -> Unit,
+    onPlayQueue: (List<RemoteTrack>, Int) -> Unit = { list, idx ->
+        list.getOrNull(idx)?.let(onPlayRemoteTrack)
+    },
     onEnqueueRemoteTrack: (RemoteTrack) -> Unit,
-    onPlayHistoryItem: (PlaybackHistory) -> Unit,
+    onPlayHistoryItem: (PlaybackHistory) -> Unit = {},
     onRefreshRecommendations: () -> Unit,
-    onOpenCreatePlaylist: () -> Unit,
+    onOpenCreatePlaylist: () -> Unit = {},
     onOpenAuth: () -> Unit,
 ) {
+    // Keep unused legacy callbacks cleanly referenced without unused warnings when signature is shared
+    @Suppress("UNUSED_VARIABLE")
+    val keepCompatRefs = playlists.size + recentHistory.size +
+        onResumePlaylist.hashCode() + onPlayHistoryItem.hashCode() + onOpenCreatePlaylist.hashCode()
+
     var openRecommendationMenuId by remember { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
+
+    val reachedEnd by remember(recommendations.size, hasMore, loadingMore, loadingHome) {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 0 && lastVisible >= total - 4
+        }
+    }
+
+    LaunchedEffect(reachedEnd, hasMore, loadingMore, loadingHome) {
+        if (reachedEnd && hasMore && !loadingMore && !loadingHome) {
+            onLoadMore()
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Compact 1-row Header
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
-                .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
             Text(
-                text = "Trang chủ",
-                style = MaterialTheme.typography.titleLarge,
+                text = "YCube Music",
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            IconButton(
+                onClick = onOpenSearch,
+                modifier = Modifier.size(38.dp).testTag("home_search_button"),
+            ) {
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = "Tìm kiếm",
+                    tint = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+            IconButton(
+                onClick = onRefreshRecommendations,
+                modifier = Modifier.size(38.dp),
+            ) {
+                Icon(
+                    Icons.Default.Refresh,
+                    contentDescription = "Làm mới",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (!authenticated) {
-                IconButton(onClick = onOpenAuth) {
+                IconButton(
+                    onClick = onOpenAuth,
+                    modifier = Modifier.size(38.dp),
+                ) {
                     Icon(
                         Icons.Default.AccountCircle,
                         contentDescription = "Đăng nhập",
@@ -86,45 +141,48 @@ fun HomeScreen(
                     )
                 }
             }
-            IconButton(onClick = onRefreshRecommendations, enabled = !loadingHome) {
-                Icon(Icons.Default.Refresh, contentDescription = "Làm mới gợi ý")
-            }
-            IconButton(onClick = onOpenCreatePlaylist) {
-                Icon(Icons.Default.Add, contentDescription = "Tạo Playlist", tint = MaterialTheme.colorScheme.primary)
-            }
         }
-        if (loadingHome) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+        if (loadingHome && recommendations.isEmpty()) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
-        } else {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         }
 
-        LazyColumn(
-            contentPadding = PaddingValues(vertical = 8.dp),
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        ) {
-            // Quick Recommendations Section
-            item(key = "rec_header") {
-                Text(
-                    text = "Gợi ý",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                )
-            }
-
-            if (recommendations.isEmpty() && !loadingHome) {
-                item(key = "rec_empty") {
+        if (!loadingHome && recommendations.isEmpty()) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.fillMaxSize().padding(24.dp),
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = if (authenticated) "Chưa có gợi ý. Bấm Làm mới để tải." else "Đăng nhập để tải gợi ý YouTube Music.",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = if (authenticated) {
+                            "Chưa tải được đề xuất trang chủ."
+                        } else {
+                            "Đăng nhập hoặc thử làm mới để xem đề xuất YouTube."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TextButton(onClick = onRefreshRecommendations) {
+                        Text("Thử tải lại")
+                    }
                 }
-            } else {
-                items(recommendations, key = { "rec_${it.videoId}" }, contentType = { "home_track" }) { track ->
-                    val subtitle = if (track.duration.isNotBlank()) {
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(bottom = 16.dp),
+                modifier = Modifier.fillMaxSize().testTag("home_feed_list"),
+            ) {
+                itemsIndexed(
+                    items = recommendations,
+                    key = { _, track -> "home_rec_${track.videoId}" },
+                    contentType = { _, _ -> "home_recommendation_row" },
+                ) { index, track ->
+                    val fallbackThumb = "https://i.ytimg.com/vi/${track.videoId}/hqdefault.jpg"
+                    val resolvedThumb = track.thumbnailUrl?.takeIf { it.isNotBlank() } ?: fallbackThumb
+                    val subtitle = if (track.duration.isNotBlank() && track.duration != "--:--") {
                         "${track.artistName} • ${track.duration}"
                     } else {
                         track.artistName
@@ -132,9 +190,12 @@ fun HomeScreen(
                     MediaTrackRow(
                         title = track.title,
                         subtitle = subtitle,
-                        thumbnailUrl = track.thumbnailUrl,
-                        fallbackThumbnailUrl = "https://i.ytimg.com/vi/${track.videoId}/hqdefault.jpg",
-                        onClick = { onPlayRemoteTrack(track) },
+                        thumbnailUrl = resolvedThumb,
+                        fallbackThumbnailUrl = fallbackThumb,
+                        progressRatio = 0f,
+                        isWatched = false,
+                        badgeText = null,
+                        onClick = { onPlayQueue(recommendations, index) },
                         trailingContent = {
                             Box {
                                 IconButton(
@@ -153,15 +214,26 @@ fun HomeScreen(
                                     onDismissRequest = { openRecommendationMenuId = null },
                                 ) {
                                     DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.PlayArrow,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        },
                                         text = { Text("Phát ngay") },
                                         onClick = {
                                             openRecommendationMenuId = null
-                                            onPlayRemoteTrack(track)
+                                            onPlayQueue(recommendations, index)
                                         },
                                     )
                                     DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.AutoMirrored.Filled.QueueMusic,
+                                                contentDescription = null,
+                                            )
+                                        },
                                         text = { Text("Thêm vào hàng đợi") },
                                         onClick = {
                                             openRecommendationMenuId = null
@@ -172,48 +244,18 @@ fun HomeScreen(
                             }
                         },
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                 }
-            }
 
-            // Recent History Section
-            if (recentHistory.isNotEmpty()) {
-                item(key = "hist_header") {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Nghe gần đây",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                    )
-                }
-                items(recentHistory.take(10), key = { "hist_${it.videoId}" }, contentType = { "home_history" }) { item ->
-                    val watched = isHistoryItemWatched(item)
-                    val ratio = when {
-                        item.durationMs > 0L && item.positionMs > 0L ->
-                            (item.positionMs.toFloat() / item.durationMs.toFloat()).coerceIn(0f, 1f)
-                        item.youtubePercentWatched > 0L ->
-                            (item.youtubePercentWatched.toFloat() / 100f).coerceIn(0f, 1f)
-                        else -> 0f
+                if (loadingMore) {
+                    item(key = "home_load_more", contentType = "home_load_more") {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                        ) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                        }
                     }
-                    val durLabel = if (item.durationMs > 0L) formatMmSs((item.durationMs / 1000L).toInt()) else "--:--"
-                    val badge = when {
-                        item.isWatchedOnYouTube != 0L && item.youtubePercentWatched > 0L -> "YT ${item.youtubePercentWatched}%"
-                        item.isWatchedOnYouTube != 0L -> "YT"
-                        else -> null
-                    }
-                    val fallbackThumb = "https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg"
-                    MediaTrackRow(
-                        title = item.title,
-                        subtitle = "${item.artist} • $durLabel",
-                        thumbnailUrl = item.thumbnailUrl?.takeIf { it.isNotBlank() } ?: fallbackThumb,
-                        fallbackThumbnailUrl = fallbackThumb,
-                        progressRatio = ratio,
-                        isWatched = watched,
-                        badgeText = badge,
-                        onClick = { onPlayHistoryItem(item) },
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                 }
             }
         }

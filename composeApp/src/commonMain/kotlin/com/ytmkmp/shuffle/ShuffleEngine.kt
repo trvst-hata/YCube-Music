@@ -117,7 +117,7 @@ object ShuffleEngine {
             val result = mutableListOf<ShuffleTrackCandidate>()
             for ((_, tierTracks) in tiers) {
                 val orderedTier = if (rules.avoidSameArtistAdjacent) {
-                    spaceArtistsWithHeap(tierTracks, rng)
+                    coordinateShuffleWithWindowRepair(tierTracks, rng)
                 } else {
                     fisherYates(tierTracks, rng)
                 }
@@ -125,7 +125,7 @@ object ShuffleEngine {
             }
             result
         } else if (rules.avoidSameArtistAdjacent) {
-            spaceArtistsWithHeap(pool, rng)
+            coordinateShuffleWithWindowRepair(pool, rng)
         } else {
             fisherYates(pool, rng)
         }
@@ -189,11 +189,176 @@ object ShuffleEngine {
         return ordered
     }
 
+    private val artistSplitRegex = Regex(
+        """\s*(?:,|&|;|\||×|\bfeat(?:uring)?\.?(?=\s|$)|\bft\.?(?=\s|$))\s*|\s+x\s+""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun extractDisplayArtistTokens(artistName: String): List<String> {
+        val raw = artistName.trim()
+        if (raw.isEmpty()) return emptyList()
+        return raw.split(artistSplitRegex)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .ifEmpty { listOf(raw) }
+    }
+
+    fun extractArtistTokens(artistName: String): Set<String> {
+        val tokens = extractDisplayArtistTokens(artistName)
+            .map { normalizeArtist(it) }
+            .filter { it.isNotBlank() && it != "unknown" }
+            .toSet()
+        return tokens.ifEmpty { setOf(normalizeArtist(artistName)) }
+    }
+
+    fun primaryArtist(artistName: String): String {
+        return extractArtistTokens(artistName).firstOrNull() ?: normalizeArtist(artistName)
+    }
+
+    fun sharesArtist(artistA: String, artistB: String): Boolean {
+        val a = extractArtistTokens(artistA)
+        val b = extractArtistTokens(artistB)
+        return a.any { it in b }
+    }
+
+    fun sharesArtist(a: ShuffleTrackCandidate, b: ShuffleTrackCandidate): Boolean {
+        return sharesArtist(a.artistName, b.artistName)
+    }
+
+    fun coordinateShuffleWithWindowRepair(
+        tracks: List<ShuffleTrackCandidate>,
+        rng: Random = Random.Default,
+    ): List<ShuffleTrackCandidate> {
+        if (tracks.size <= 1) return tracks.toList()
+        val tokenCache = HashMap<String, Set<String>>(tracks.size * 2)
+        fun tokensOf(track: ShuffleTrackCandidate): Set<String> =
+            tokenCache.getOrPut(track.artistName) { extractArtistTokens(track.artistName) }
+
+        val grouped = tracks.groupBy { primaryArtist(it.artistName) }
+        val uniqueArtists = grouped.size
+        val windowK = minOf(5, maxOf(1, uniqueArtists - 1))
+
+        // Step 1 & 2: Intra-group Fisher-Yates + Weighted Coordinate Distribution in [i/M, (i+1)/M)
+        data class CoordinatedTrack(val track: ShuffleTrackCandidate, val coordinate: Double)
+        val coordinated = ArrayList<CoordinatedTrack>(tracks.size)
+        for ((_, groupTracks) in grouped) {
+            val shuffledGroup = fisherYates(groupTracks, rng)
+            val m = shuffledGroup.size
+            for (i in 0 until m) {
+                val coord = (i + rng.nextDouble()) / m.toDouble()
+                coordinated += CoordinatedTrack(shuffledGroup[i], coord)
+            }
+        }
+        coordinated.sortBy { it.coordinate }
+        val result = coordinated.map { it.track }.toMutableList()
+        val n = result.size
+
+        fun hasConflictInWindow(candidate: ShuffleTrackCandidate, pos: Int, list: List<ShuffleTrackCandidate>): Boolean {
+            val candTokens = tokensOf(candidate)
+            val start = maxOf(0, pos - windowK)
+            for (w in start until pos) {
+                if (tokensOf(list[w]).any { it in candTokens }) return true
+            }
+            return false
+        }
+
+        fun createsOscillationAt(candidate: ShuffleTrackCandidate, pos: Int, list: List<ShuffleTrackCandidate>): Boolean {
+            if (pos < 3) return false
+            val tCand = tokensOf(candidate)
+            val tMinus1 = tokensOf(list[pos - 1])
+            val tMinus2 = tokensOf(list[pos - 2])
+            val tMinus3 = tokensOf(list[pos - 3])
+            // A -> B -> A -> B pattern: pos-3 == pos-1 != pos-2 == candidate
+            return tMinus1.any { it in tMinus3 } &&
+                tCand.any { it in tMinus2 } &&
+                tCand.none { it in tMinus1 }
+        }
+
+        fun isAdjacentConflictAt(candidate: ShuffleTrackCandidate, pos: Int, list: List<ShuffleTrackCandidate>): Boolean {
+            val candTokens = tokensOf(candidate)
+            if (pos > 0 && tokensOf(list[pos - 1]).any { it in candTokens }) return true
+            if (pos + 1 < list.size && tokensOf(list[pos + 1]).any { it in candTokens }) return true
+            return false
+        }
+
+        fun lastSeenDistance(candidate: ShuffleTrackCandidate, pos: Int, list: List<ShuffleTrackCandidate>): Int {
+            val candTokens = tokensOf(candidate)
+            for (back in (pos - 1) downTo 0) {
+                if (tokensOf(list[back]).any { it in candTokens }) return pos - back
+            }
+            return Int.MAX_VALUE
+        }
+
+        // Step 3: Forward Sliding Window + Anti-Alternation Repair
+        for (idx in 1 until n) {
+            val current = result[idx]
+            val windowConflict = hasConflictInWindow(current, idx, result)
+            val oscillation = createsOscillationAt(current, idx, result)
+            if (!windowConflict && !oscillation) continue
+
+            var bestJ = -1
+            var bestScore = Int.MIN_VALUE
+            for (j in (idx + 1) until n) {
+                val cand = result[j]
+                val candWindowConflict = hasConflictInWindow(cand, idx, result)
+                val candOscillation = createsOscillationAt(cand, idx, result)
+                val candAdjacent = tokensOf(cand).any { it in tokensOf(result[idx - 1]) }
+                // Check destination quality when moving `current` to index j
+                val destBeforeConflict = tokensOf(current).any { it in tokensOf(result[j - 1]) }
+                val destAfterConflict = (j + 1 < n) && tokensOf(current).any { it in tokensOf(result[j + 1]) }
+
+                val score = when {
+                    !candWindowConflict && !candOscillation && !destBeforeConflict && !destAfterConflict -> 10_000
+                    !candWindowConflict && !candOscillation -> 5_000
+                    !candAdjacent && !candOscillation && !destBeforeConflict && !destAfterConflict -> 2_000 + minOf(100, lastSeenDistance(cand, idx, result))
+                    !candAdjacent && !destBeforeConflict && !destAfterConflict -> 1_000 + minOf(100, lastSeenDistance(cand, idx, result))
+                    !candAdjacent -> 500 + minOf(100, lastSeenDistance(cand, idx, result))
+                    else -> Int.MIN_VALUE
+                }
+                if (score > bestScore) {
+                    bestScore = score
+                    bestJ = j
+                    if (score == 10_000) break
+                }
+            }
+            if (bestJ > idx && bestScore > Int.MIN_VALUE) {
+                val tmp = result[idx]
+                result[idx] = result[bestJ]
+                result[bestJ] = tmp
+            }
+        }
+
+        // Targeted adjacency + A->B->A->B cleanup pass across any position if needed
+        for (idx in 1 until n) {
+            val needsAdjFix = tokensOf(result[idx]).any { it in tokensOf(result[idx - 1]) }
+            val needsOscFix = createsOscillationAt(result[idx], idx, result)
+            if (!needsAdjFix && !needsOscFix) continue
+            for (p in 0 until n) {
+                if (p == idx || p == idx - 1) continue
+                val a = result[idx]
+                val b = result[p]
+                // Temporarily evaluate swap without mutating yet
+                val adjAtIdxBad = (tokensOf(b).any { it in tokensOf(result[idx - 1]) }) ||
+                    (idx + 1 < n && p != idx + 1 && tokensOf(b).any { it in tokensOf(result[idx + 1]) })
+                if (adjAtIdxBad) continue
+                val adjAtPBad = (p > 0 && p - 1 != idx && tokensOf(a).any { it in tokensOf(result[p - 1]) }) ||
+                    (p + 1 < n && p + 1 != idx && tokensOf(a).any { it in tokensOf(result[p + 1]) })
+                if (adjAtPBad) continue
+                if (needsOscFix && createsOscillationAt(b, idx, result)) continue
+                result[idx] = b
+                result[p] = a
+                break
+            }
+        }
+
+        return result
+    }
+
     fun countAdjacentSameArtist(tracks: List<ShuffleTrackCandidate>): Int {
         if (tracks.size < 2) return 0
         var count = 0
         for (i in 0 until tracks.lastIndex) {
-            if (normalizeArtist(tracks[i].artistName) == normalizeArtist(tracks[i + 1].artistName)) {
+            if (sharesArtist(tracks[i], tracks[i + 1])) {
                 count++
             }
         }

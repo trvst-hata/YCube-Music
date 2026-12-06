@@ -95,6 +95,7 @@ actual class PlatformAudioEngine {
     actual var onSleepTimerExpired: (() -> Unit)? = null
     actual var onStreamPlaybackFailed: ((String) -> Unit)? = null
     actual var onPlayRequestedWhenIdle: (() -> Unit)? = null
+    actual var onServiceStartedRestoreQueue: (() -> Unit)? = null
     @Volatile
     private var currentMediaId: String? = null
     private var sleepTimerJob: Job? = null

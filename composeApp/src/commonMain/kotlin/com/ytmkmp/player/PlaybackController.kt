@@ -2,6 +2,7 @@ package com.ytmkmp.player
 
 import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.api.PlaybackInfo
+import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.api.StreamCipherResolver
 import com.ytmkmp.api.YouTubeHistoryItem
 import com.ytmkmp.auth.AuthSession
@@ -91,6 +92,7 @@ class PlaybackController(
     private val clockMsProvider: () -> Long = { currentUnixMillis() },
     private val streamResolverOverride: (suspend (AuthSession?, String, Boolean) -> PlaybackInfo)? = null,
     private val onTrackPlaybackStabilized: ((QueueTrack) -> Unit)? = null,
+    private val upNextResolverOverride: (suspend (AuthSession?, String, String?, Int) -> List<RemoteTrack>)? = null,
 ) {
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
@@ -116,7 +118,8 @@ class PlaybackController(
     private var activeShuffleRules: ShuffleRuleConfig = ShuffleRuleConfig()
     private var activeCycleStartedAt: Long = 0L
     private var sleepFadeScale: Float = 1.0f
-    private var playJob: Job? = null
+    private var loadTrackJob: Job? = null
+    private var upNextJob: Job? = null
     private var prefetchJob: Job? = null
     private var chaptersJob: Job? = null
     private var progressSaveJob: Job? = null
@@ -141,6 +144,7 @@ class PlaybackController(
 
     private val streamCache = LinkedHashMap<String, CachedStreamEntry>(64, 0.75f, true)
     private val inFlightFetches = mutableMapOf<String, Deferred<PlaybackInfo>>()
+    private val previousTracksStack = ArrayDeque<QueueTrack>()
     private val sessionJson = Json { ignoreUnknownKeys = true }
 
     init {
@@ -161,6 +165,9 @@ class PlaybackController(
         }
         engine.onPlayRequestedWhenIdle = {
             scope.launch { recoverOrResumeFromIdle() }
+        }
+        engine.onServiceStartedRestoreQueue = {
+            scope.launch { restoreQueueFromSqliteForService() }
         }
 
         scope.launch {
@@ -313,6 +320,11 @@ class PlaybackController(
      * Falls back seamlessly to the latest [PlaylistResumeState] or [PlaybackHistory] if
      * [AppPlaybackSession] is absent.
      */
+    suspend fun restoreQueueFromSqliteForService(): Boolean {
+        if (_state.value.queue.isNotEmpty()) return false
+        return restoreColdStartSession()
+    }
+
     suspend fun restoreColdStartSession(): Boolean {
         val saved = runCatching { repository.getAppPlaybackSession() }.getOrNull()
         val savedSpeed = saved?.playbackSpeed?.toFloat()?.coerceIn(0.5f, 2.0f) ?: 1.0f
@@ -977,6 +989,101 @@ class PlaybackController(
             }
             playAtIndex(idx, explicitStartMs = adjustedStartMs)
         }
+        if (_state.value.queue.size == 1 && !track.isDemoTrack &&
+            (streamResolverOverride == null || upNextResolverOverride != null)
+        ) {
+            launchAutoUpNext(seedTrack = track, playlistId = resolvedPlaylistId)
+        }
+        flushSnapshotAsync(reason = "QUEUE_UPDATE")
+    }
+
+    fun playQueue(
+        tracks: List<QueueTrack>,
+        startIndex: Int = 0,
+        explicitStartMs: Long? = null,
+        autoFetchUpNext: Boolean = true,
+    ) {
+        if (tracks.isEmpty()) return
+        val normalized = tracks.mapIndexed { idx, t ->
+            if (t.queueKey.isBlank()) {
+                t.copy(queueKey = "q_${++seqCounter}_${idx}_${t.videoId}")
+            } else {
+                t
+            }
+        }
+        val safeStart = startIndex.coerceIn(0, normalized.lastIndex)
+        val firstTrack = normalized[safeStart]
+        val isStandalone = firstTrack.playlistId == "REMOTE" ||
+            firstTrack.playlistId == "SINGLE" ||
+            firstTrack.playlistId.startsWith("HIST_")
+        val resolvedPlaylistId = if (isStandalone) null else firstTrack.playlistId
+        previousTracksStack.clear()
+        upNextJob?.cancel()
+        _state.update {
+            it.copy(
+                queue = normalized,
+                currentIndex = safeStart,
+                activePlaylistId = resolvedPlaylistId,
+            )
+        }
+        flushSnapshotAsync(reason = "QUEUE_SET")
+        playAtIndex(safeStart, explicitStartMs = explicitStartMs, recordPrevious = false)
+        if (autoFetchUpNext && normalized.size == 1 && !firstTrack.isDemoTrack &&
+            (streamResolverOverride == null || upNextResolverOverride != null)
+        ) {
+            launchAutoUpNext(seedTrack = firstTrack, playlistId = resolvedPlaylistId)
+        }
+    }
+
+    private fun pushPreviousTrack(track: QueueTrack) {
+        if (track.videoId.isBlank()) return
+        if (previousTracksStack.lastOrNull()?.videoId == track.videoId) return
+        if (previousTracksStack.size >= 50) {
+            previousTracksStack.removeFirst()
+        }
+        previousTracksStack.addLast(track)
+    }
+
+    private fun launchAutoUpNext(seedTrack: QueueTrack, playlistId: String?) {
+        upNextJob?.cancel()
+        upNextJob = scope.launch {
+            val remoteTracks = runCatching {
+                upNextResolverOverride?.invoke(activeSession, seedTrack.videoId, playlistId, 20)
+                    ?: repository.fetchUpNextTracks(activeSession, seedTrack.videoId, playlistId, 20)
+            }.getOrNull().orEmpty()
+            if (remoteTracks.isEmpty()) return@launch
+            var updatedQueue = false
+            _state.update { cur ->
+                val activeId = cur.currentTrack?.videoId
+                if (activeId != seedTrack.videoId && cur.queue.none { it.videoId == seedTrack.videoId }) {
+                    return@update cur
+                }
+                val existingIds = cur.queue.map { it.videoId }.toHashSet()
+                val appended = remoteTracks.filter { it.videoId !in existingIds }.map { remote ->
+                    QueueTrack(
+                        queueKey = "upnext_${++seqCounter}_${remote.videoId}",
+                        localTrackId = -1L,
+                        playlistId = "REMOTE",
+                        videoId = remote.videoId,
+                        setVideoId = remote.setVideoId,
+                        title = remote.title,
+                        artistName = remote.artistName,
+                        duration = remote.duration,
+                        durationSeconds = remote.durationSeconds,
+                        thumbnailUrl = remote.thumbnailUrl,
+                    )
+                }
+                if (appended.isEmpty()) {
+                    cur
+                } else {
+                    updatedQueue = true
+                    cur.copy(queue = cur.queue + appended)
+                }
+            }
+            if (updatedQueue) {
+                flushSnapshotAsync(reason = "UP_NEXT_APPENDED")
+            }
+        }
     }
 
     fun enqueueTrack(track: QueueTrack) {
@@ -1000,9 +1107,14 @@ class PlaybackController(
         explicitStartMs: Long? = null,
         forceFreshStream: Boolean = false,
         flushPrevious: Boolean = true,
+        recordPrevious: Boolean = true,
     ) {
         val track = _state.value.queue.getOrNull(index) ?: return
         val curBefore = _state.value
+        val previousTrackBeforeSwitch = curBefore.currentTrack
+        if (recordPrevious && previousTrackBeforeSwitch != null && previousTrackBeforeSwitch.videoId != track.videoId) {
+            pushPreviousTrack(previousTrackBeforeSwitch)
+        }
         val snapBefore = engine.liveSnapshot.value
         val cacheKeyBefore = "${track.videoId}:${curBefore.videoMode}"
         val cachedEntry = streamCache[cacheKeyBefore]
@@ -1056,7 +1168,7 @@ class PlaybackController(
         if (!forceFreshStream) {
             streamRecoveryRetries = 0
         }
-        playJob?.cancel()
+        loadTrackJob?.cancel()
         chaptersJob?.cancel()
         demoTimerJob?.cancel()
         progressSaveJob?.cancel()
@@ -1133,7 +1245,7 @@ class PlaybackController(
             return
         }
 
-        playJob = scope.launch {
+        loadTrackJob = scope.launch {
             var result = runCatching {
                 resolvePlaybackInfoCached(track.videoId, wantVideo, forceRefresh = forceFreshStream)
             }
@@ -1822,6 +1934,8 @@ class PlaybackController(
         return result
     }
 
+    fun skipToNext() = next()
+
     fun next() {
         flushSnapshotAsync()
         val cur = _state.value
@@ -1843,20 +1957,38 @@ class PlaybackController(
         }
     }
 
+    fun skipToPrevious() = previous()
+
     fun previous() {
         flushSnapshotAsync()
         val cur = _state.value
         if (cur.queue.isEmpty()) return
-        if (_progress.value.positionSeconds > 4) {
-            seekTo(0)
+        val popped = if (previousTracksStack.isNotEmpty()) previousTracksStack.removeLast() else null
+        if (popped != null) {
+            val foundIdx = cur.queue.indexOfFirst { it.queueKey == popped.queueKey }
+                .takeIf { it >= 0 }
+                ?: cur.queue.indexOfFirst { it.videoId == popped.videoId }
+            if (foundIdx >= 0) {
+                playAtIndex(foundIdx, explicitStartMs = 0L, recordPrevious = false)
+                return
+            }
+            val insertAt = cur.currentIndex.coerceIn(0, cur.queue.size)
+            val newQueue = cur.queue.toMutableList().apply { add(insertAt, popped) }
+            _state.update { it.copy(queue = newQueue, currentIndex = insertAt) }
+            flushSnapshotAsync(reason = "PREV_RESTORED")
+            playAtIndex(insertAt, explicitStartMs = 0L, recordPrevious = false)
             return
         }
         val prevIdx = when {
             cur.currentIndex > 0 -> cur.currentIndex - 1
-            cur.repeatMode == RepeatMode.ALL -> cur.queue.lastIndex
-            else -> 0
+            cur.repeatMode == RepeatMode.ALL && cur.queue.size > 1 -> cur.queue.lastIndex
+            else -> -1
         }
-        playAtIndex(prevIdx)
+        if (prevIdx >= 0) {
+            playAtIndex(prevIdx, explicitStartMs = 0L, recordPrevious = false)
+        } else {
+            seekTo(0)
+        }
     }
 
     fun cycleRepeatMode() {
@@ -2159,7 +2291,7 @@ class PlaybackController(
             }
 
             val queueJson = runCatching {
-                sessionJson.encodeToString(snapshot.queue.take(200))
+                sessionJson.encodeToString(snapshot.queue.take(2000))
             }.getOrDefault("[]")
             repository.saveAppPlaybackSessionSync(
                 playlistId = playlistId,
@@ -2190,7 +2322,8 @@ class PlaybackController(
 
     fun release() {
         flushSnapshotSync(reason = "APP_RELEASE")
-        playJob?.cancel()
+        loadTrackJob?.cancel()
+        upNextJob?.cancel()
         prefetchJob?.cancel()
         chaptersJob?.cancel()
         progressSaveJob?.cancel()

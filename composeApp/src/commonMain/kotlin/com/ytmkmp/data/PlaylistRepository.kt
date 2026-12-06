@@ -647,6 +647,28 @@ class PlaylistRepository(
     suspend fun fetchHomeRecommendations(session: AuthSession?): List<RemoteTrack> =
         client.fetchHomeRecommendations(session)
 
+    suspend fun fetchHomeFeedPage(
+        session: AuthSession?,
+        continuationToken: String? = null,
+        preferBrowseId: String = "FEwhat_to_watch",
+    ) = client.fetchHomeFeedPage(
+        session = session,
+        continuationToken = continuationToken,
+        preferBrowseId = preferBrowseId,
+    )
+
+    suspend fun fetchUpNextTracks(
+        session: AuthSession?,
+        videoId: String,
+        playlistId: String? = null,
+        limit: Int = 20,
+    ): List<RemoteTrack> = client.fetchUpNextTracks(
+        session = session,
+        videoId = videoId,
+        playlistId = playlistId,
+        limit = limit,
+    )
+
     suspend fun fetchLyrics(session: AuthSession?, videoId: String): LyricsResult =
         client.fetchLyrics(session, videoId)
 

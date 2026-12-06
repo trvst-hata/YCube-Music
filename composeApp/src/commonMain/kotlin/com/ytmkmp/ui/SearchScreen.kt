@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -43,15 +45,17 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,9 +67,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,7 +84,6 @@ import com.ytmkmp.api.SearchFilter
 import com.ytmkmp.api.SearchResponse
 import com.ytmkmp.data.PlaylistStats
 import com.ytmkmp.db.PlaybackProgress
-import com.ytmkmp.player.isConsideredWatched
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -104,32 +112,25 @@ fun SearchScreen(
     onAddToPlaylist: (String, RemoteTrack) -> Unit,
     onEnqueueTrack: (RemoteTrack) -> Unit,
     onPlayRemoteTrack: (RemoteTrack) -> Unit,
+    onPlayRemoteQueue: ((List<RemoteTrack>, Int) -> Unit)? = null,
+    onBack: (() -> Unit)? = null,
     onClonePlaylist: (RemoteBrowseItem, saveToYouTubeAccount: Boolean) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(SearchFilter.ALL) }
-    var hideWatched by remember { mutableStateOf(false) }
     var showReviewDialog by remember { mutableStateOf(false) }
     var showSuggestionsBox by remember { mutableStateOf(false) }
     val selectedList = selectedTracks.values.toList()
+    val focusRequester = remember { FocusRequester() }
 
-    fun isRemoteTrackWatched(t: RemoteTrack): Boolean {
-        val prog = trackProgressMap[t.videoId] ?: return false
-        val effDur = prog.durationMs.takeIf { it > 0L } ?: (t.durationSeconds.coerceAtLeast(0) * 1000L)
-        return isConsideredWatched(
-            positionMs = prog.positionMs,
-            durationMs = effDur,
-            youtubePercentWatched = prog.youtubePercentWatched,
-            isWatchedOnYouTube = prog.isWatchedOnYouTube != 0L,
-        )
+    LaunchedEffect(onBack) {
+        if (onBack != null) {
+            runCatching { focusRequester.requestFocus() }
+        }
     }
 
-    val visibleSearchTracks = remember(response.tracks, hideWatched, trackProgressMap) {
-        if (hideWatched) response.tracks.filterNot(::isRemoteTrackWatched) else response.tracks
-    }
-    val visibleBrowseTracks = remember(browseDetailTracks, hideWatched, trackProgressMap) {
-        if (hideWatched) browseDetailTracks.filterNot(::isRemoteTrackWatched) else browseDetailTracks
-    }
+    val visibleSearchTracks = response.tracks
+    val visibleBrowseTracks = browseDetailTracks
 
     fun submitSearch(targetQuery: String) {
         val clean = targetQuery.trim()
@@ -183,22 +184,82 @@ fun SearchScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = {
-                        query = it
-                        onQueryChange(it)
-                        showSuggestionsBox = true
-                    },
-                    placeholder = { Text("Tìm bài hát, video, podcast...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    trailingIcon = {
+                if (onBack != null) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.size(40.dp).testTag("search_back_button"),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Quay lại",
+                            tint = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
+                }
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .background(Color(0xFF151B23), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        BasicTextField(
+                            value = query,
+                            onValueChange = {
+                                query = it
+                                onQueryChange(it)
+                                showSuggestionsBox = true
+                            },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onBackground,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    if (!searching && query.isNotBlank()) {
+                                        submitSearch(query)
+                                    }
+                                },
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(focusRequester)
+                                .onFocusChanged { focusState ->
+                                    if (focusState.isFocused) {
+                                        showSuggestionsBox = true
+                                    }
+                                }
+                                .testTag("search_input_field"),
+                            decorationBox = { innerTextField ->
+                                Box(contentAlignment = Alignment.CenterStart) {
+                                    if (query.isEmpty()) {
+                                        Text(
+                                            text = "Tìm bài hát, video, playlist...",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            },
+                        )
                         if (query.isNotEmpty()) {
                             IconButton(
                                 onClick = {
@@ -206,112 +267,93 @@ fun SearchScreen(
                                     onQueryChange("")
                                     showSuggestionsBox = true
                                 },
+                                modifier = Modifier.size(28.dp),
                             ) {
-                                Icon(Icons.Default.Clear, contentDescription = "Xóa")
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(
-                        onSearch = {
-                            if (!searching && query.isNotBlank()) {
-                                submitSearch(query)
-                            }
-                        },
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .onFocusChanged { focusState ->
-                            if (focusState.isFocused) {
-                                showSuggestionsBox = true
-                            }
-                        },
-                )
-                Button(
-                    onClick = { submitSearch(query) },
-                    enabled = !searching && query.isNotBlank(),
-                ) {
-                    Text("Tìm")
-                }
-            }
-
-            // Live YouTube Autocomplete + SQLite Recent Search History panel
-            val hasDropdownEntries = if (query.isBlank()) recentQueries.isNotEmpty() else suggestions.isNotEmpty()
-            if (showSuggestionsBox && hasDropdownEntries && browseDetailTitle == null) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = MaterialTheme.shapes.small,
-                    tonalElevation = 2.dp,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
-                ) {
-                    LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                        if (query.isBlank()) {
-                            items(recentQueries, key = { "hist_q_$it" }, contentType = { "recent_query" }) { histQ ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { submitSearch(histQ) }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Default.History,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Spacer(modifier = Modifier.padding(horizontal = 6.dp))
-                                    Text(
-                                        text = histQ,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    IconButton(onClick = { onDeleteRecentQuery(histQ) }) {
-                                        Icon(Icons.Default.Close, contentDescription = "Xóa lịch sử")
-                                    }
-                                }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                            }
-                        } else {
-                            items(suggestions, key = { "sug_$it" }, contentType = { "autocomplete_suggestion" }) { sug ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { submitSearch(sug) }
-                                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Default.Search,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                    Spacer(modifier = Modifier.padding(horizontal = 6.dp))
-                                    Text(
-                                        text = sug,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                                Icon(
+                                    Icons.Default.Clear,
+                                    contentDescription = "Xóa",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                         }
                     }
                 }
+                IconButton(
+                    onClick = { submitSearch(query) },
+                    enabled = !searching && query.isNotBlank(),
+                    modifier = Modifier.size(40.dp).testTag("search_submit_button"),
+                ) {
+                    Icon(
+                        Icons.Default.Search,
+                        contentDescription = "Tìm",
+                        tint = if (!searching && query.isNotBlank()) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.testTag("search_filter_row"),
+            // Live YouTube Autocomplete dropdown when typing
+            if (showSuggestionsBox && query.isNotBlank() && suggestions.isNotEmpty() && browseDetailTitle == null) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .testTag("search_autocomplete_list"),
+                ) {
+                    items(suggestions, key = { "sug_$it" }, contentType = { "autocomplete_suggestion" }) { sug ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { submitSearch(sug) }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = sug,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    }
+                }
+            }
+
+            // Flat YouTube ScrollableTabRow filter tabs
+            val selectedTabIdx = SearchFilter.entries.indexOf(filter).coerceAtLeast(0)
+            ScrollableTabRow(
+                selectedTabIndex = selectedTabIdx,
+                edgePadding = 16.dp,
+                containerColor = MaterialTheme.colorScheme.background,
+                contentColor = MaterialTheme.colorScheme.primary,
+                indicator = { tabPositions ->
+                    if (selectedTabIdx in tabPositions.indices) {
+                        TabRowDefaults.SecondaryIndicator(
+                            modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTabIdx]),
+                            height = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                },
+                divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)) },
+                modifier = Modifier.fillMaxWidth().testTag("search_filter_row"),
             ) {
-                items(SearchFilter.entries, key = { it.name }, contentType = { "search_filter_chip" }) { f ->
-                    FilterChip(
+                SearchFilter.entries.forEach { f ->
+                    val tabLabel = if (f == SearchFilter.VIDEOS) "Video" else f.label
+                    Tab(
                         selected = filter == f,
                         onClick = {
                             filter = f
@@ -319,30 +361,28 @@ fun SearchScreen(
                                 submitSearch(query)
                             }
                         },
-                        label = { Text(f.label) },
-                    )
-                }
-                item(key = "hide_watched_chip", contentType = { "search_filter_chip" }) {
-                    FilterChip(
-                        selected = hideWatched,
-                        onClick = { hideWatched = !hideWatched },
-                        label = { Text("Ẩn đã nghe", maxLines = 1) },
+                        text = {
+                            Text(
+                                text = tabLabel,
+                                maxLines = 1,
+                                fontWeight = if (filter == f) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        },
+                        selectedContentColor = MaterialTheme.colorScheme.primary,
+                        unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
 
             if (searching) {
-                Spacer(modifier = Modifier.height(6.dp))
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
             }
-
-            Spacer(modifier = Modifier.height(6.dp))
 
             if (browseDetailTitle != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                 ) {
                     IconButton(onClick = onCloseBrowseDetail) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Quay lại")
@@ -360,11 +400,62 @@ fun SearchScreen(
                     trackProgressMap = trackProgressMap,
                     selectedVideoIds = selectedTracks.keys,
                     onToggleSelect = onToggleSelectTrack,
-                    onPlay = onPlayRemoteTrack,
+                    onPlay = { idx, track ->
+                        onPlayRemoteQueue?.invoke(visibleBrowseTracks, idx) ?: onPlayRemoteTrack(track)
+                    },
                     onEnqueue = onEnqueueTrack,
                     onAddToPlaylist = onAddToPlaylist,
                     modifier = Modifier.fillMaxSize(),
                 )
+            } else if (query.isBlank() && response.tracks.isEmpty() && response.browseItems.isEmpty() && !searching) {
+                if (recentQueries.isEmpty()) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Text(
+                            text = "Nhập từ khóa để tìm bài hát, video hoặc playlist.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxSize().testTag("search_history_list")) {
+                        items(recentQueries, key = { "hist_q_$it" }, contentType = { "recent_query" }) { histQ ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { submitSearch(histQ) }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.History,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = histQ,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = { onDeleteRecentQuery(histQ) },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Xóa lịch sử",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                        }
+                    }
+                }
             } else if (filter == SearchFilter.PLAYLIST) {
                 if (response.browseItems.isEmpty() && !searching) {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
@@ -437,14 +528,20 @@ fun SearchScreen(
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                         }
                     }
-                    items(visibleSearchTracks, key = { "tr_${it.videoId}" }, contentType = { "search_track_row" }) { track ->
+                    itemsIndexed(
+                        visibleSearchTracks,
+                        key = { _, it -> "tr_${it.videoId}" },
+                        contentType = { _, _ -> "search_track_row" },
+                    ) { index, track ->
                         TrackSearchRow(
                             track = track,
-                            progress = trackProgressMap[track.videoId],
                             playlists = playlists,
                             isChecked = track.videoId in selectedTracks.keys,
                             onToggleSelect = { onToggleSelectTrack(track) },
-                            onPlay = { onPlayRemoteTrack(track) },
+                            onPlay = {
+                                onPlayRemoteQueue?.invoke(visibleSearchTracks, index)
+                                    ?: onPlayRemoteTrack(track)
+                            },
                             onEnqueue = { onEnqueueTrack(track) },
                             onAddToPlaylist = { pid -> onAddToPlaylist(pid, track) },
                         )
@@ -591,23 +688,24 @@ private fun TrackSearchResultList(
     trackProgressMap: Map<String, PlaybackProgress>,
     selectedVideoIds: Set<String>,
     onToggleSelect: (RemoteTrack) -> Unit,
-    onPlay: (RemoteTrack) -> Unit,
+    onPlay: (Int, RemoteTrack) -> Unit,
     onEnqueue: (RemoteTrack) -> Unit,
     onAddToPlaylist: (String, RemoteTrack) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    @Suppress("UNUSED_VARIABLE")
+    val keepProgressMapRef = trackProgressMap.size
     LazyColumn(
         contentPadding = PaddingValues(bottom = 12.dp),
         modifier = modifier,
     ) {
-        items(tracks, key = { it.videoId }, contentType = { "browse_track_row" }) { track ->
+        itemsIndexed(tracks, key = { _, it -> it.videoId }, contentType = { _, _ -> "browse_track_row" }) { index, track ->
             TrackSearchRow(
                 track = track,
-                progress = trackProgressMap[track.videoId],
                 playlists = playlists,
                 isChecked = track.videoId in selectedVideoIds,
                 onToggleSelect = { onToggleSelect(track) },
-                onPlay = { onPlay(track) },
+                onPlay = { onPlay(index, track) },
                 onEnqueue = { onEnqueue(track) },
                 onAddToPlaylist = { pid -> onAddToPlaylist(pid, track) },
             )
@@ -619,7 +717,6 @@ private fun TrackSearchResultList(
 @Composable
 private fun TrackSearchRow(
     track: RemoteTrack,
-    progress: PlaybackProgress?,
     playlists: List<PlaylistStats>,
     isChecked: Boolean,
     onToggleSelect: () -> Unit,
@@ -629,42 +726,20 @@ private fun TrackSearchRow(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var playlistPickerOpen by remember { mutableStateOf(false) }
-    val effDurMs = progress?.durationMs?.takeIf { it > 0L } ?: (track.durationSeconds.coerceAtLeast(0) * 1000L)
-    val isWatched = progress != null && isConsideredWatched(
-        positionMs = progress.positionMs,
-        durationMs = effDurMs,
-        youtubePercentWatched = progress.youtubePercentWatched,
-        isWatchedOnYouTube = progress.isWatchedOnYouTube != 0L,
-    )
-    val watchedRatio = when {
-        progress != null && effDurMs > 0L && progress.positionMs > 0L ->
-            (progress.positionMs.toFloat() / effDurMs.toFloat()).coerceIn(0f, 1f)
-        progress != null && progress.youtubePercentWatched > 0L ->
-            (progress.youtubePercentWatched.toFloat() / 100f).coerceIn(0f, 1f)
-        else -> 0f
-    }
-    val subtitle = if (track.duration.isNotBlank()) {
+    val subtitle = if (track.duration.isNotBlank() && track.duration != "--:--") {
         "${track.artistName} • ${track.duration}"
     } else {
         track.artistName
-    }
-    val badgeText = when {
-        progress != null && progress.isWatchedOnYouTube != 0L && progress.youtubePercentWatched > 0L ->
-            "YT ${progress.youtubePercentWatched}%"
-        progress != null && progress.isWatchedOnYouTube != 0L -> "YT"
-        isWatched -> "Đã nghe"
-        progress != null && progress.positionMs > 5_000L -> formatMmSs((progress.positionMs / 1000L).toInt())
-        else -> null
     }
 
     MediaTrackRow(
         title = track.title,
         subtitle = subtitle,
         thumbnailUrl = track.thumbnailUrl,
-        progressRatio = watchedRatio,
-        isWatched = isWatched,
+        progressRatio = 0f,
+        isWatched = false,
         isSelected = isChecked,
-        badgeText = badgeText,
+        badgeText = null,
         badgeIsPrimary = true,
         onClick = onPlay,
         leadingContent = {

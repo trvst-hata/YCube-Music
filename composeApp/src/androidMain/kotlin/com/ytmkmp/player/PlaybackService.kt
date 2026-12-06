@@ -182,6 +182,7 @@ class PlaybackService : MediaSessionService() {
                         player.pause()
                     }
                     runCatching { onSyncPersistState?.invoke(posMs, durMs, "SERVICE_ENDED") }
+                    runCatching { onTrackEndedAction?.invoke() }
                 }
             }
 
@@ -305,6 +306,14 @@ class PlaybackService : MediaSessionService() {
             override fun seekToPreviousMediaItem() {
                 onPreviousAction?.invoke() ?: super.seekToPreviousMediaItem()
             }
+
+            override fun hasNextMediaItem(): Boolean = player.mediaItemCount > 0 || onNextAction != null
+
+            override fun hasPreviousMediaItem(): Boolean = player.mediaItemCount > 0 || onPreviousAction != null
+
+            override fun getNextMediaItemIndex(): Int = if (player.mediaItemCount > 0) 0 else C.INDEX_UNSET
+
+            override fun getPreviousMediaItemIndex(): Int = if (player.mediaItemCount > 0) 0 else C.INDEX_UNSET
         }
 
         val sessionIntent = PendingIntent.getActivity(
@@ -334,6 +343,13 @@ class PlaybackService : MediaSessionService() {
 
         if (sleepTimerEndElapsedMs > 0L) {
             scheduleHandlerCheck(applicationContext)
+        }
+        if (player.mediaItemCount == 0) {
+            mainHandler.post {
+                if (exoPlayer?.mediaItemCount == 0) {
+                    runCatching { onServiceRestoreQueueAction?.invoke() }
+                }
+            }
         }
     }
 
@@ -440,6 +456,12 @@ class PlaybackService : MediaSessionService() {
 
         @Volatile
         var onPreviousAction: (() -> Unit)? = null
+
+        @Volatile
+        var onTrackEndedAction: (() -> Unit)? = null
+
+        @Volatile
+        var onServiceRestoreQueueAction: (() -> Unit)? = null
 
         @Volatile
         var onSleepTimerExpired: (() -> Unit)? = null

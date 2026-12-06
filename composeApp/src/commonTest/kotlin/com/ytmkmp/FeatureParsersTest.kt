@@ -555,4 +555,153 @@ class FeatureParsersTest {
         ).jsonObject
         assertEquals(0L, InnerTubeClient.extractPlaybackStartMs(zeroStart))
     }
+
+    @Test
+    fun parsesHomeFeedWithoutFakeThreeThirtyAndExtractsChannelViewsAndContinuation() {
+        val homePayload = json.parseToJsonElement(
+            """
+            {
+              "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                  "tabs": [
+                    {
+                      "tabRenderer": {
+                        "content": {
+                          "richGridRenderer": {
+                            "contents": [
+                              {
+                                "richItemRenderer": {
+                                  "content": {
+                                    "videoRenderer": {
+                                      "videoId": "home_v1",
+                                      "title": { "runs": [{ "text": "Podcast Kinh Tế Tập 12" }] },
+                                      "ownerText": { "runs": [{ "text": "Spiderum" }] },
+                                      "shortViewCountText": { "simpleText": "140K views" },
+                                      "lengthText": { "simpleText": "28:15" }
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "richItemRenderer": {
+                                  "content": {
+                                    "lockupViewModel": {
+                                      "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                                      "contentId": "home_v2",
+                                      "metadata": {
+                                        "lockupMetadataViewModel": {
+                                          "title": { "content": "Mix Lofi Không Lời" },
+                                          "metadata": {
+                                            "contentMetadataViewModel": {
+                                              "metadataRows": [
+                                                { "metadataParts": [{ "text": { "content": "Lofi Radio" } }, { "text": { "content": "50K views" } }] }
+                                              ]
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "continuationItemRenderer": {
+                                  "continuationEndpoint": {
+                                    "continuationCommand": { "token": "HOME_PAGE_2_CONT" }
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        val page = InnerTubeClient.parseHomeFeedPage(homePayload, "FEwhat_to_watch")
+        assertEquals("HOME_PAGE_2_CONT", page.continuationToken)
+        assertEquals(2, page.tracks.size)
+
+        val first = page.tracks[0]
+        assertEquals("home_v1", first.videoId)
+        assertEquals("Spiderum • 140K views", first.artistName)
+        assertEquals("28:15", first.duration)
+        assertEquals(28 * 60 + 15, first.durationSeconds)
+
+        // Absent duration MUST remain empty / 0, NEVER hardcoded "3:30" or 210
+        val second = page.tracks[1]
+        assertEquals("home_v2", second.videoId)
+        assertEquals("Lofi Radio • 50K views", second.artistName)
+        assertEquals("", second.duration)
+        assertEquals(0, second.durationSeconds)
+        assertFalse(page.tracks.any { it.duration == "3:30" || it.durationSeconds == 210 })
+    }
+
+    @Test
+    fun parsesUpNextPanelTracksExcludingSeed() {
+        val nextPayload = json.parseToJsonElement(
+            """
+            {
+              "contents": {
+                "singleColumnMusicWatchNextResultsRenderer": {
+                  "tabbedRenderer": {
+                    "watchNextTabbedResultsRenderer": {
+                      "tabs": [
+                        {
+                          "tabRenderer": {
+                            "content": {
+                              "musicQueueRenderer": {
+                                "content": {
+                                  "playlistPanelRenderer": {
+                                    "contents": [
+                                      {
+                                        "playlistPanelVideoRenderer": {
+                                          "videoId": "seed_vid",
+                                          "title": { "runs": [{ "text": "Current Seed" }] },
+                                          "longBylineText": { "runs": [{ "text": "Hoàng Dũng" }] },
+                                          "lengthText": { "runs": [{ "text": "4:12" }] }
+                                        }
+                                      },
+                                      {
+                                        "playlistPanelVideoRenderer": {
+                                          "videoId": "upnext_1",
+                                          "title": { "runs": [{ "text": "Nàng Thơ" }] },
+                                          "longBylineText": { "runs": [{ "text": "Hoàng Dũng" }] },
+                                          "lengthText": { "runs": [{ "text": "4:14" }] }
+                                        }
+                                      },
+                                      {
+                                        "playlistPanelVideoRenderer": {
+                                          "videoId": "upnext_2",
+                                          "title": { "runs": [{ "text": "Đoạn Kết Mới" }] },
+                                          "shortBylineText": { "runs": [{ "text": "Hoàng Dũng" }] },
+                                          "lengthText": { "runs": [{ "text": "4:50" }] }
+                                        }
+                                      }
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        val upNext = InnerTubeClient.parseUpNextTracksFromRoot(nextPayload, seedVideoId = "seed_vid")
+        assertEquals(listOf("upnext_1", "upnext_2"), upNext.map { it.videoId })
+        assertEquals("4:14", upNext[0].duration)
+        assertEquals(254, upNext[0].durationSeconds)
+    }
 }

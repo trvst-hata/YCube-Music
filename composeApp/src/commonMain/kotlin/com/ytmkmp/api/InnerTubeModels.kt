@@ -143,6 +143,13 @@ data class RemoveTrackItem(
     val setVideoId: String,
 )
 
+@Immutable
+data class HomeFeedPage(
+    val tracks: List<RemoteTrack> = emptyList(),
+    val continuationToken: String? = null,
+    val browseIdUsed: String = "FEwhat_to_watch",
+)
+
 object InnerTubeJson {
     fun buildContext(
         hl: String = "en",

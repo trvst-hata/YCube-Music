@@ -20,7 +20,6 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -73,7 +72,9 @@ import com.ytmkmp.player.PlayerUiState
 import com.ytmkmp.player.QueueTrack
 import com.ytmkmp.player.shouldAutoResumeProgress
 import com.ytmkmp.player.toQueueTrack
+import com.ytmkmp.shuffle.ShuffleEngine
 import com.ytmkmp.shuffle.ShuffleRuleConfig
+import com.ytmkmp.shuffle.ShuffleTrackCandidate
 import com.ytmkmp.ui.CreatePlaylistScreen
 import com.ytmkmp.ui.HistoryScreen
 import com.ytmkmp.ui.HomeScreen
@@ -93,7 +94,6 @@ import kotlinx.coroutines.launch
 
 private enum class AppTab(val label: String) {
     HOME("Trang chủ"),
-    SEARCH("Tìm kiếm"),
     LIBRARY("Thư viện"),
     HISTORY("Lịch sử"),
     SETTINGS("Cài đặt"),
@@ -126,6 +126,7 @@ fun YtmKmpApp(
     var session by remember { mutableStateOf(authStorage.loadSession()) }
     var showAuthDialog by remember { mutableStateOf(false) }
     var activeTab by remember { mutableStateOf(AppTab.HOME) }
+    var showSearchScreen by remember { mutableStateOf(false) }
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var showNowPlaying by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
@@ -138,7 +139,10 @@ fun YtmKmpApp(
     var busy by remember { mutableStateOf(false) }
 
     var homeRecommendations by remember { mutableStateOf<List<RemoteTrack>>(emptyList()) }
+    var homeContinuationToken by remember { mutableStateOf<String?>(null) }
+    var homeBrowseIdUsed by remember { mutableStateOf("FEwhat_to_watch") }
     var loadingHome by remember { mutableStateOf(false) }
+    var loadingMoreHome by remember { mutableStateOf(false) }
 
     var searchResponse by remember { mutableStateOf(SearchResponse()) }
     var searchQueryDraft by remember { mutableStateOf("") }
@@ -278,12 +282,39 @@ fun YtmKmpApp(
     fun loadHomeFeed() {
         scope.launch {
             loadingHome = true
-            runCatching { repository.fetchHomeRecommendations(session) }
-                .onSuccess { homeRecommendations = it }
+            runCatching { repository.fetchHomeFeedPage(session) }
+                .onSuccess { page ->
+                    homeRecommendations = page.tracks
+                    homeContinuationToken = page.continuationToken
+                    homeBrowseIdUsed = page.browseIdUsed
+                }
                 .onFailure {
                     if (session != null) showMessage("Không tải được gợi ý: ${it.message}")
                 }
             loadingHome = false
+        }
+    }
+
+    fun loadMoreHomeFeed() {
+        val token = homeContinuationToken ?: return
+        if (loadingMoreHome || loadingHome) return
+        scope.launch {
+            loadingMoreHome = true
+            runCatching {
+                repository.fetchHomeFeedPage(
+                    session = session,
+                    continuationToken = token,
+                    preferBrowseId = homeBrowseIdUsed,
+                )
+            }.onSuccess { page ->
+                if (page.tracks.isNotEmpty()) {
+                    homeRecommendations = (homeRecommendations + page.tracks).distinctBy { it.videoId }
+                }
+                homeContinuationToken = page.continuationToken?.takeUnless { it == token }
+            }.onFailure {
+                homeContinuationToken = null
+            }
+            loadingMoreHome = false
         }
     }
 
@@ -376,8 +407,8 @@ fun YtmKmpApp(
             videoId = vid,
             title = "Recap Verification Track ($vid)",
             artistName = "YouTube Music",
-            duration = "3:30",
-            durationSeconds = 210,
+            duration = "",
+            durationSeconds = 0,
         )
         controller.playSingleTrack(rt.toQueueTrack())
     }
@@ -469,15 +500,15 @@ fun YtmKmpApp(
                                     AppTab.entries.forEach { tab ->
                                         val icon = when (tab) {
                                             AppTab.HOME -> Icons.Default.Home
-                                            AppTab.SEARCH -> Icons.Default.Search
                                             AppTab.LIBRARY -> Icons.Default.LibraryMusic
                                             AppTab.HISTORY -> Icons.Default.History
                                             AppTab.SETTINGS -> Icons.Default.Settings
                                         }
                                         NavigationBarItem(
-                                            selected = !showCreatePlaylist && activeTab == tab,
+                                            selected = !showCreatePlaylist && !showSearchScreen && activeTab == tab,
                                             onClick = {
                                                 showCreatePlaylist = false
+                                                showSearchScreen = false
                                                 activeTab = tab
                                             },
                                             icon = { Icon(icon, contentDescription = tab.label) },
@@ -496,15 +527,15 @@ fun YtmKmpApp(
                             AppTab.entries.forEach { tab ->
                                 val icon = when (tab) {
                                     AppTab.HOME -> Icons.Default.Home
-                                    AppTab.SEARCH -> Icons.Default.Search
                                     AppTab.LIBRARY -> Icons.Default.LibraryMusic
                                     AppTab.HISTORY -> Icons.Default.History
                                     AppTab.SETTINGS -> Icons.Default.Settings
                                 }
                                 NavigationRailItem(
-                                    selected = !showCreatePlaylist && activeTab == tab,
+                                    selected = !showCreatePlaylist && !showSearchScreen && activeTab == tab,
                                     onClick = {
                                         showCreatePlaylist = false
+                                        showSearchScreen = false
                                         activeTab = tab
                                     },
                                     icon = { Icon(icon, contentDescription = tab.label) },
@@ -616,6 +647,149 @@ fun YtmKmpApp(
                                     onRequireAuth = { showAuthDialog = true },
                                 )
                             }
+                        } else if (showSearchScreen) {
+                            SearchScreen(
+                                response = searchResponse,
+                                browseDetailTitle = browseDetailTitle,
+                                browseDetailTracks = browseDetailTracks,
+                                playlists = playlists,
+                                trackProgressMap = trackProgressMap,
+                                selectedTracks = batchSelectedTracks,
+                                recentQueries = recentSearchQueries,
+                                suggestions = autocompleteSuggestions,
+                                searching = searching,
+                                loadingMore = loadingMoreSearch,
+                                authenticated = session != null,
+                                onQueryChange = { draft -> searchQueryDraft = draft },
+                                onSearch = { q, filter ->
+                                    submittedSearchQuery = q
+                                    scope.launch {
+                                        searching = true
+                                        runCatching {
+                                            repository.saveSearchQuery(q)
+                                            recentSearchQueries = repository.getRecentSearchQueries()
+                                            repository.searchCatalog(session, q, filter)
+                                        }.onSuccess { searchResponse = it }
+                                            .onFailure { err -> showMessage("Tìm kiếm lỗi: ${err.message}") }
+                                        searching = false
+                                    }
+                                },
+                                onLoadMore = { filter ->
+                                    val token = searchResponse.nextContinuation
+                                    if (token != null && !loadingMoreSearch && !searching) {
+                                        scope.launch {
+                                            loadingMoreSearch = true
+                                            runCatching {
+                                                repository.searchCatalog(
+                                                    session = session,
+                                                    query = submittedSearchQuery,
+                                                    filter = filter,
+                                                    continuationToken = token,
+                                                )
+                                            }.onSuccess { more ->
+                                                val mergedTracks = (searchResponse.tracks + more.tracks).distinctBy { it.videoId }
+                                                val mergedBrowse = (searchResponse.browseItems + more.browseItems)
+                                                    .distinctBy { it.browseId.removePrefix("VL") }
+                                                searchResponse = SearchResponse(
+                                                    tracks = mergedTracks,
+                                                    browseItems = mergedBrowse,
+                                                    nextContinuation = more.nextContinuation,
+                                                )
+                                            }.onFailure { err ->
+                                                showMessage("Tải thêm lỗi: ${err.message}")
+                                            }
+                                            loadingMoreSearch = false
+                                        }
+                                    }
+                                },
+                                onDeleteRecentQuery = { target ->
+                                    scope.launch {
+                                        repository.deleteSearchQuery(target)
+                                        recentSearchQueries = repository.getRecentSearchQueries()
+                                    }
+                                },
+                                onOpenBrowseItem = { item ->
+                                    scope.launch {
+                                        searching = true
+                                        runCatching { repository.fetchBrowseTracks(session, item.browseId) }
+                                            .onSuccess { (title, list) ->
+                                                browseDetailTitle = title
+                                                browseDetailTracks = list
+                                            }
+                                            .onFailure { err -> showMessage("Không mở được: ${err.message}") }
+                                        searching = false
+                                    }
+                                },
+                                onCloseBrowseDetail = {
+                                    browseDetailTitle = null
+                                    browseDetailTracks = emptyList()
+                                },
+                                onToggleSelectTrack = { track ->
+                                    val next = LinkedHashMap(batchSelectedTracks)
+                                    if (track.videoId in next) next.remove(track.videoId) else next[track.videoId] = track
+                                    batchSelectedTracks = next
+                                },
+                                onRemoveSelectedTrack = { vid ->
+                                    val next = LinkedHashMap(batchSelectedTracks)
+                                    next.remove(vid)
+                                    batchSelectedTracks = next
+                                },
+                                onClearSelectedTracks = { batchSelectedTracks = linkedMapOf() },
+                                onOpenCreatePlaylistWithSelected = { showCreatePlaylist = true },
+                                onAddToPlaylist = { targetId, remoteTrack ->
+                                    val activeSession = session
+                                    if (activeSession == null) {
+                                        showAuthDialog = true
+                                    } else {
+                                        scope.launch {
+                                            runCatching {
+                                                repository.addRemoteTrackToPlaylist(activeSession, targetId, remoteTrack)
+                                            }.onSuccess {
+                                                refreshLocalState()
+                                                showMessage("Đã thêm '${remoteTrack.title}' vào playlist.")
+                                            }.onFailure { err ->
+                                                showMessage("Thêm bài lỗi: ${err.message}")
+                                            }
+                                        }
+                                    }
+                                },
+                                onEnqueueTrack = { rt ->
+                                    controller.enqueueTrack(rt.toQueueTrack())
+                                },
+                                onPlayRemoteTrack = { rt ->
+                                    controller.playQueue(listOf(rt.toQueueTrack()), startIndex = 0)
+                                    if (playerState.videoMode) {
+                                        showNowPlaying = true
+                                    }
+                                },
+                                onPlayRemoteQueue = { list, idx ->
+                                    controller.playQueue(list.map { it.toQueueTrack() }, startIndex = idx)
+                                    if (playerState.videoMode) {
+                                        showNowPlaying = true
+                                    }
+                                },
+                                onBack = { showSearchScreen = false },
+                                onClonePlaylist = { item, saveToAccount ->
+                                    scope.launch {
+                                        searching = true
+                                        runCatching {
+                                            repository.importPlaylistFromUrl(
+                                                session = session,
+                                                urlOrId = item.browseId,
+                                                saveToYouTubeAccount = saveToAccount,
+                                                customTitle = item.title,
+                                            )
+                                        }.onSuccess { (newId, title, count) ->
+                                            refreshLocalState(newId)
+                                            val dest = if (saveToAccount) "tài khoản YouTube Music & SQLite" else "SQLite cục bộ"
+                                            showMessage("Đã lưu '$title' ($count bài) vào $dest.")
+                                        }.onFailure { err ->
+                                            showMessage("Clone playlist lỗi: ${err.message}")
+                                        }
+                                        searching = false
+                                    }
+                                },
+                            )
                         } else {
                             when (activeTab) {
                                 AppTab.HOME -> HomeScreen(
@@ -624,6 +798,10 @@ fun YtmKmpApp(
                                     playlists = playlists,
                                     recommendations = homeRecommendations,
                                     recentHistory = recentHistory,
+                                    loadingMore = loadingMoreHome,
+                                    hasMore = homeContinuationToken != null,
+                                    onLoadMore = ::loadMoreHomeFeed,
+                                    onOpenSearch = { showSearchScreen = true },
                                     onResumePlaylist = { stats ->
                                         scope.launch {
                                             val plTracks = repository.getTracks(stats.playlist.id)
@@ -639,7 +817,13 @@ fun YtmKmpApp(
                                         }
                                     },
                                     onPlayRemoteTrack = { rt ->
-                                        controller.playSingleTrack(rt.toQueueTrack())
+                                        controller.playQueue(listOf(rt.toQueueTrack()), startIndex = 0)
+                                        if (playerState.videoMode) {
+                                            showNowPlaying = true
+                                        }
+                                    },
+                                    onPlayQueue = { list, idx ->
+                                        controller.playQueue(list.map { it.toQueueTrack() }, startIndex = idx)
                                         if (playerState.videoMode) {
                                             showNowPlaying = true
                                         }
@@ -650,162 +834,28 @@ fun YtmKmpApp(
                                     onPlayHistoryItem = { hist ->
                                         val canResume = shouldAutoResumeProgress(hist.positionMs, hist.durationMs)
                                         val startMs = if (canResume) hist.positionMs else 0L
-                                        controller.playSingleTrack(
-                                            QueueTrack(
-                                                queueKey = "hist_${hist.videoId}",
-                                                localTrackId = -1L,
-                                                playlistId = "REMOTE",
-                                                videoId = hist.videoId,
-                                                setVideoId = null,
-                                                title = hist.title,
-                                                artistName = hist.artist,
-                                                duration = formatHistoryDuration(hist.durationMs),
-                                                durationSeconds = (hist.durationMs / 1000L).toInt(),
-                                                thumbnailUrl = hist.thumbnailUrl,
+                                        controller.playQueue(
+                                            tracks = listOf(
+                                                QueueTrack(
+                                                    queueKey = "hist_${hist.videoId}",
+                                                    localTrackId = -1L,
+                                                    playlistId = "REMOTE",
+                                                    videoId = hist.videoId,
+                                                    setVideoId = null,
+                                                    title = hist.title,
+                                                    artistName = hist.artist,
+                                                    duration = formatHistoryDuration(hist.durationMs),
+                                                    durationSeconds = (hist.durationMs / 1000L).toInt(),
+                                                    thumbnailUrl = hist.thumbnailUrl,
+                                                ),
                                             ),
-                                            startPositionMs = startMs,
-                                            lastActivityAtMs = hist.lastPlayedAt,
+                                            startIndex = 0,
+                                            explicitStartMs = startMs,
                                         )
                                     },
                                     onRefreshRecommendations = ::loadHomeFeed,
                                     onOpenCreatePlaylist = { showCreatePlaylist = true },
                                     onOpenAuth = { showAuthDialog = true },
-                                )
-
-                                AppTab.SEARCH -> SearchScreen(
-                                    response = searchResponse,
-                                    browseDetailTitle = browseDetailTitle,
-                                    browseDetailTracks = browseDetailTracks,
-                                    playlists = playlists,
-                                    trackProgressMap = trackProgressMap,
-                                    selectedTracks = batchSelectedTracks,
-                                    recentQueries = recentSearchQueries,
-                                    suggestions = autocompleteSuggestions,
-                                    searching = searching,
-                                    loadingMore = loadingMoreSearch,
-                                    authenticated = session != null,
-                                    onQueryChange = { draft -> searchQueryDraft = draft },
-                                    onSearch = { q, filter ->
-                                        submittedSearchQuery = q
-                                        scope.launch {
-                                            searching = true
-                                            runCatching {
-                                                repository.saveSearchQuery(q)
-                                                recentSearchQueries = repository.getRecentSearchQueries()
-                                                repository.searchCatalog(session, q, filter)
-                                            }.onSuccess { searchResponse = it }
-                                                .onFailure { err -> showMessage("Tìm kiếm lỗi: ${err.message}") }
-                                            searching = false
-                                        }
-                                    },
-                                    onLoadMore = { filter ->
-                                        val token = searchResponse.nextContinuation
-                                        if (token != null && !loadingMoreSearch && !searching) {
-                                            scope.launch {
-                                                loadingMoreSearch = true
-                                                runCatching {
-                                                    repository.searchCatalog(
-                                                        session = session,
-                                                        query = submittedSearchQuery,
-                                                        filter = filter,
-                                                        continuationToken = token,
-                                                    )
-                                                }.onSuccess { more ->
-                                                    val mergedTracks = (searchResponse.tracks + more.tracks).distinctBy { it.videoId }
-                                                    val mergedBrowse = (searchResponse.browseItems + more.browseItems)
-                                                        .distinctBy { it.browseId.removePrefix("VL") }
-                                                    searchResponse = SearchResponse(
-                                                        tracks = mergedTracks,
-                                                        browseItems = mergedBrowse,
-                                                        nextContinuation = more.nextContinuation,
-                                                    )
-                                                }.onFailure { err ->
-                                                    showMessage("Tải thêm lỗi: ${err.message}")
-                                                }
-                                                loadingMoreSearch = false
-                                            }
-                                        }
-                                    },
-                                    onDeleteRecentQuery = { target ->
-                                        scope.launch {
-                                            repository.deleteSearchQuery(target)
-                                            recentSearchQueries = repository.getRecentSearchQueries()
-                                        }
-                                    },
-                                    onOpenBrowseItem = { item ->
-                                        scope.launch {
-                                            searching = true
-                                            runCatching { repository.fetchBrowseTracks(session, item.browseId) }
-                                                .onSuccess { (title, list) ->
-                                                    browseDetailTitle = title
-                                                    browseDetailTracks = list
-                                                }
-                                                .onFailure { err -> showMessage("Không mở được: ${err.message}") }
-                                            searching = false
-                                        }
-                                    },
-                                    onCloseBrowseDetail = {
-                                        browseDetailTitle = null
-                                        browseDetailTracks = emptyList()
-                                    },
-                                    onToggleSelectTrack = { track ->
-                                        val next = LinkedHashMap(batchSelectedTracks)
-                                        if (track.videoId in next) next.remove(track.videoId) else next[track.videoId] = track
-                                        batchSelectedTracks = next
-                                    },
-                                    onRemoveSelectedTrack = { vid ->
-                                        val next = LinkedHashMap(batchSelectedTracks)
-                                        next.remove(vid)
-                                        batchSelectedTracks = next
-                                    },
-                                    onClearSelectedTracks = { batchSelectedTracks = linkedMapOf() },
-                                    onOpenCreatePlaylistWithSelected = { showCreatePlaylist = true },
-                                    onAddToPlaylist = { targetId, remoteTrack ->
-                                        val activeSession = session
-                                        if (activeSession == null) {
-                                            showAuthDialog = true
-                                        } else {
-                                            scope.launch {
-                                                runCatching {
-                                                    repository.addRemoteTrackToPlaylist(activeSession, targetId, remoteTrack)
-                                                }.onSuccess {
-                                                    refreshLocalState()
-                                                    showMessage("Đã thêm '${remoteTrack.title}' vào playlist.")
-                                                }.onFailure { err ->
-                                                    showMessage("Thêm bài lỗi: ${err.message}")
-                                                }
-                                            }
-                                        }
-                                    },
-                                    onEnqueueTrack = { rt ->
-                                        controller.enqueueTrack(rt.toQueueTrack())
-                                    },
-                                    onPlayRemoteTrack = { rt ->
-                                        controller.playSingleTrack(rt.toQueueTrack())
-                                        if (playerState.videoMode) {
-                                            showNowPlaying = true
-                                        }
-                                    },
-                                    onClonePlaylist = { item, saveToAccount ->
-                                        scope.launch {
-                                            searching = true
-                                            runCatching {
-                                                repository.importPlaylistFromUrl(
-                                                    session = session,
-                                                    urlOrId = item.browseId,
-                                                    saveToYouTubeAccount = saveToAccount,
-                                                    customTitle = item.title,
-                                                )
-                                            }.onSuccess { (newId, title, count) ->
-                                                refreshLocalState(newId)
-                                                val dest = if (saveToAccount) "tài khoản YouTube Music & SQLite" else "SQLite cục bộ"
-                                                showMessage("Đã lưu '$title' ($count bài) vào $dest.")
-                                            }.onFailure { err ->
-                                                showMessage("Clone playlist lỗi: ${err.message}")
-                                            }
-                                            searching = false
-                                        }
-                                    },
                                 )
 
                                 AppTab.LIBRARY -> LibraryScreen(
@@ -884,6 +934,36 @@ fun YtmKmpApp(
                                                     showMessage("Shuffle lỗi: ${err.message}")
                                                 }
                                             busy = false
+                                        }
+                                    },
+                                    onPlayFilteredTracks = { filteredTracks, shuffle ->
+                                        if (filteredTracks.isNotEmpty()) {
+                                            val orderedTracks = if (shuffle) {
+                                                val candidates = filteredTracks.map {
+                                                    ShuffleTrackCandidate(
+                                                        id = it.id,
+                                                        videoId = it.videoId,
+                                                        setVideoId = it.setVideoId,
+                                                        artistName = it.artistName,
+                                                        isPlayedInCycle = it.isPlayedInCycle != 0L,
+                                                        playCount = it.playCount,
+                                                        position = it.position,
+                                                    )
+                                                }
+                                                val byId = filteredTracks.associateBy { it.id }
+                                                ShuffleEngine.planShuffle(candidates, emptyList(), shuffleRules)
+                                                    .orderedTracks
+                                                    .mapNotNull { byId[it.id] }
+                                            } else {
+                                                filteredTracks
+                                            }
+                                            val queue = orderedTracks.mapIndexed { idx, t ->
+                                                t.toQueueTrack("flt_${idx}_${t.videoId}")
+                                            }
+                                            controller.playQueue(queue, startIndex = 0)
+                                            if (playerState.videoMode) {
+                                                showNowPlaying = true
+                                            }
                                         }
                                     },
                                     onResumePlaylist = { stats ->
@@ -1016,21 +1096,47 @@ fun YtmKmpApp(
                                     onRefreshHistory = { syncYouTubeHistory(notifyUser = false, force = true) },
                                     onPlayHistoryItem = { hist, resumeFromSaved ->
                                         val startMs = if (resumeFromSaved) hist.positionMs else 0L
-                                        controller.playSingleTrack(
+                                        controller.playQueue(
+                                            tracks = listOf(
+                                                QueueTrack(
+                                                    queueKey = "hist_${hist.videoId}",
+                                                    localTrackId = -1L,
+                                                    playlistId = "REMOTE",
+                                                    videoId = hist.videoId,
+                                                    setVideoId = null,
+                                                    title = hist.title,
+                                                    artistName = hist.artist,
+                                                    duration = formatHistoryDuration(hist.durationMs),
+                                                    durationSeconds = (hist.durationMs / 1000L).toInt(),
+                                                    thumbnailUrl = hist.thumbnailUrl,
+                                                ),
+                                            ),
+                                            startIndex = 0,
+                                            explicitStartMs = startMs,
+                                        )
+                                        showNowPlaying = true
+                                    },
+                                    onPlayHistoryQueue = { items, index, resumeFromSaved ->
+                                        val target = items.getOrNull(index)
+                                        val startMs = if (resumeFromSaved && target != null) target.positionMs else 0L
+                                        val queue = items.map { h ->
                                             QueueTrack(
-                                                queueKey = "hist_${hist.videoId}",
+                                                queueKey = "hist_${h.videoId}",
                                                 localTrackId = -1L,
                                                 playlistId = "REMOTE",
-                                                videoId = hist.videoId,
+                                                videoId = h.videoId,
                                                 setVideoId = null,
-                                                title = hist.title,
-                                                artistName = hist.artist,
-                                                duration = formatHistoryDuration(hist.durationMs),
-                                                durationSeconds = (hist.durationMs / 1000L).toInt(),
-                                                thumbnailUrl = hist.thumbnailUrl,
-                                            ),
-                                            startPositionMs = startMs,
-                                            lastActivityAtMs = hist.lastPlayedAt,
+                                                title = h.title,
+                                                artistName = h.artist,
+                                                duration = formatHistoryDuration(h.durationMs),
+                                                durationSeconds = (h.durationMs / 1000L).toInt(),
+                                                thumbnailUrl = h.thumbnailUrl,
+                                            )
+                                        }
+                                        controller.playQueue(
+                                            tracks = queue,
+                                            startIndex = index,
+                                            explicitStartMs = startMs,
                                         )
                                         showNowPlaying = true
                                     },

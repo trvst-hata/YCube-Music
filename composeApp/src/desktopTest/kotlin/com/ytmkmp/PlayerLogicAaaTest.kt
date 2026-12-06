@@ -23,7 +23,11 @@ import com.ytmkmp.player.computeSmartResumePosition
 import com.ytmkmp.player.isConsideredWatched
 import com.ytmkmp.player.isTrackPlayedInCurrentCycle
 import com.ytmkmp.player.shouldAutoResumeProgress
+import com.ytmkmp.ui.PlaylistDurationFilter
+import com.ytmkmp.ui.PlaylistWatchFilter
+import com.ytmkmp.ui.extractPlaylistArtists
 import com.ytmkmp.ui.filterPlaylistTracks
+import com.ytmkmp.ui.filterPlaylistTracksMulti
 import com.ytmkmp.ui.orderPlaylistEntriesWatchedLast
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -768,5 +772,47 @@ class PlayerLogicAaaTest {
         assertFalse(gradleKts.contains("abiFilters"))
         assertTrue(gradleKts.contains("isEnable = false"))
         assertTrue(File(projectRoot, "keystore/ycube-release.jks").isFile)
+    }
+
+    @Test
+    fun multiCriteriaPlaylistFilterFiltersArtistDurationAndCompletionStatus() {
+        val tShortUnwatched = TrackEntity(1L, "PL_F", "f_1", null, "Short Solo", "Hoàng Dũng", "3:20", 200L, 0L, 0L, 0L, 0L)
+        val tMediumProgress = TrackEntity(2L, "PL_F", "f_2", null, "Collab Mid", "Hoàng Dũng feat. Grey D", "12:00", 720L, 1L, 0L, 0L, 0L)
+        val tLongDone = TrackEntity(3L, "PL_F", "f_3", null, "Long Story Completed", "Cậu Phát", "45:00", 2700L, 2L, 1L, 1L, 9000L)
+
+        val tracks = listOf(tShortUnwatched, tMediumProgress, tLongDone)
+        val progressMap = mapOf(
+            "f_2" to PlaybackProgress("f_2", 180_000L, 720_000L, 25L, 0L, 5000L),
+            "f_3" to PlaybackProgress("f_3", 2_700_000L, 2_700_000L, 100L, 1L, 9000L),
+        )
+
+        val artists = extractPlaylistArtists(tracks)
+        assertEquals("Hoàng Dũng", artists.first())
+        assertTrue("Grey D" in artists)
+        assertTrue("Cậu Phát" in artists)
+
+        val greyDMatches = filterPlaylistTracksMulti(
+            tracks = tracks,
+            selectedArtist = "Grey D",
+            trackProgressMap = progressMap,
+        )
+        assertEquals(listOf("f_2"), greyDMatches.map { it.track.videoId })
+
+        assertEquals(listOf("f_1"), filterPlaylistTracksMulti(tracks, durationFilter = PlaylistDurationFilter.SHORT).map { it.track.videoId })
+        assertEquals(listOf("f_2"), filterPlaylistTracksMulti(tracks, durationFilter = PlaylistDurationFilter.MEDIUM).map { it.track.videoId })
+        assertEquals(listOf("f_3"), filterPlaylistTracksMulti(tracks, durationFilter = PlaylistDurationFilter.LONG).map { it.track.videoId })
+
+        assertEquals(
+            listOf("f_1"),
+            filterPlaylistTracksMulti(tracks, watchFilter = PlaylistWatchFilter.UNWATCHED, trackProgressMap = progressMap).map { it.track.videoId },
+        )
+        assertEquals(
+            listOf("f_2"),
+            filterPlaylistTracksMulti(tracks, watchFilter = PlaylistWatchFilter.IN_PROGRESS, trackProgressMap = progressMap).map { it.track.videoId },
+        )
+        assertEquals(
+            listOf("f_3"),
+            filterPlaylistTracksMulti(tracks, watchFilter = PlaylistWatchFilter.COMPLETED, trackProgressMap = progressMap).map { it.track.videoId },
+        )
     }
 }

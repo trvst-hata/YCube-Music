@@ -2055,4 +2055,88 @@ class PlaylistRepositoryTest {
         assertEquals(listOf("m1", "w1", "shared"), combined.map { it.videoId })
         assertEquals(90, combined.first { it.videoId == "shared" }.percentDurationWatched)
     }
+
+    @Test
+    fun playQueuePersistsToSqliteAutoAppendsUpNextAndSkipToPreviousNeverResetsAfter15Seconds() = runBlocking {
+        val repo = createInMemoryRepo()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PlaybackController(
+            engine = PlatformAudioEngine(),
+            repository = repo,
+            scope = scope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+            streamResolverOverride = { _, vid, _ ->
+                if (vid == "t2") {
+                    kotlinx.coroutines.delay(250L)
+                }
+                PlaybackInfo(
+                    videoId = vid,
+                    title = "Track $vid",
+                    artistName = "Artist",
+                    streamUrl = "http://127.0.0.1:9/$vid.m4a?expire=9999999999",
+                    durationSeconds = 300,
+                )
+            },
+            upNextResolverOverride = { _, seedVid, _, _ ->
+                if (seedVid == "solo_1") {
+                    listOf(
+                        RemoteTrack("up_1", null, "Auto UpNext 1", "Up Artist", "3:15", 195),
+                        RemoteTrack("up_2", null, "Auto UpNext 2", "Up Artist", "4:10", 250),
+                    )
+                } else {
+                    emptyList()
+                }
+            },
+        )
+
+        // 1. Single track via playQueue auto-fetches Up Next & persists queue to SQLite
+        val solo = RemoteTrack("solo_1", null, "Solo Seed", "Artist A", "3:40", 220).toQueueTrack()
+        controller.playQueue(listOf(solo), startIndex = 0)
+        kotlinx.coroutines.delay(60L)
+        assertEquals(listOf("solo_1", "up_1", "up_2"), controller.state.value.queue.map { it.videoId })
+
+        val freshController = PlaybackController(
+            engine = PlatformAudioEngine(),
+            repository = repo,
+            scope = scope,
+            onNotify = {},
+            onTrackCompletedInPlaylist = {},
+        )
+        assertTrue(freshController.restoreQueueFromSqliteForService())
+        assertEquals(listOf("solo_1", "up_1", "up_2"), freshController.state.value.queue.map { it.videoId })
+        freshController.release()
+
+        // 2. skipToPrevious() after 15 seconds MUST return to previous track, NOT reset to 00:00
+        val qTracks = listOf("t1", "t2", "t3").map { vid ->
+            RemoteTrack(vid, null, "Song $vid", "Artist", "5:00", 300).toQueueTrack()
+        }
+        controller.playQueue(qTracks, startIndex = 0)
+        kotlinx.coroutines.delay(40L)
+        controller.skipToNext() // starts t2 (250ms stream resolve)
+        assertEquals("t2", controller.state.value.currentTrack?.videoId)
+        controller.skipToNext() // rapid tap cancels t2 loadTrackJob and resolves t3 cleanly!
+        kotlinx.coroutines.delay(300L)
+        assertEquals("t3", controller.state.value.currentTrack?.videoId)
+
+        // Advance past 15s -> skipToPrevious() MUST jump back to t2 (not reset t3 to 0s)
+        controller.seekToMs(15_000L)
+        controller.skipToPrevious()
+        assertEquals("t2", controller.state.value.currentTrack?.videoId)
+        kotlinx.coroutines.delay(280L)
+
+        // Step back once more -> lands on t1
+        controller.seekToMs(20_000L)
+        controller.skipToPrevious()
+        assertEquals("t1", controller.state.value.currentTrack?.videoId)
+
+        // At head with empty stack -> skipToPrevious() stays on t1 and seeks to 0
+        controller.seekToMs(15_000L)
+        controller.skipToPrevious()
+        assertEquals("t1", controller.state.value.currentTrack?.videoId)
+        assertEquals(0L, controller.progress.value.positionMs)
+
+        controller.release()
+        scope.cancel()
+    }
 }
