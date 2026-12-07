@@ -121,13 +121,23 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background),
         ) {
-            Text(
-                text = "Cài đặt",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(LumenColors.Canvas)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                YCubeBrandTitle()
+                Text(
+                    text = "Cài đặt",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = LumenColors.TextMuted,
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = LumenColors.Border)
             LazyColumn(
                 contentPadding = PaddingValues(vertical = 4.dp),
                 modifier = Modifier.weight(1f).fillMaxWidth(),

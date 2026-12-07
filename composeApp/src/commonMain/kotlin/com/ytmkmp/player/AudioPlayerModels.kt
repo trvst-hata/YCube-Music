@@ -10,9 +10,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 
 val SUPPORTED_PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
-const val PRE_GAIN_MIN = 0.02f
+const val PRE_GAIN_MIN = 0.0f
 const val PRE_GAIN_MAX = 1.0f
-val PRE_GAIN_PRESETS = listOf(0.05f, 0.15f, 0.30f, 1.0f)
+val PRE_GAIN_PRESETS = listOf(0.15f, 0.30f, 0.60f, 1.0f)
 
 enum class RepeatMode(val label: String, val shortLabel: String) {
     OFF("Không lặp (hết danh sách sẽ dừng)", "Tắt lặp"),
@@ -122,7 +122,7 @@ data class PlayerUiState(
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
-    val volume: Float = 0.85f,
+    val volume: Float = 1.0f,
     val preGainVolume: Float = 1.0f,
     val playbackSpeed: Float = 1.0f,
     val activePlaylistId: String? = null,

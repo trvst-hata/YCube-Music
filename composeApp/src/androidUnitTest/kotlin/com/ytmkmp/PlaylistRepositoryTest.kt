@@ -265,7 +265,7 @@ class PlaylistRepositoryTest {
         val tracks = repo.getTracks("DEMO_FOCUS")
 
         assertEquals(listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f), SUPPORTED_PLAYBACK_SPEEDS)
-        assertEquals(listOf(0.05f, 0.15f, 0.30f, 1.0f), PRE_GAIN_PRESETS)
+        assertEquals(listOf(0.15f, 0.30f, 0.60f, 1.0f), PRE_GAIN_PRESETS)
 
         val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val engine1 = PlatformAudioEngine()
@@ -305,14 +305,14 @@ class PlaylistRepositoryTest {
         assertFalse(controller2.state.value.isPlaying)
         assertEquals(1.5f, controller2.state.value.playbackSpeed)
         assertEquals(0.15f, controller2.state.value.preGainVolume, 0.001f)
-        assertEquals(0.85f * 0.15f, engine2.volume.value, 0.001f)
+        assertEquals(1.0f * 0.15f, engine2.volume.value, 0.001f)
         assertEquals("DEMO_FOCUS", controller2.state.value.activePlaylistId)
         assertEquals("d1", controller2.state.value.currentTrack?.videoId)
         assertEquals(8, controller2.state.value.queue.size)
         assertEquals(35_000L, controller2.progress.value.positionMs)
 
         // Verify lower/upper clamp bounds for preGainVolume
-        controller2.setPreGainVolume(0.001f)
+        controller2.setPreGainVolume(-0.1f)
         assertEquals(PRE_GAIN_MIN, controller2.state.value.preGainVolume, 0.0001f)
         controller2.setPreGainVolume(1.5f)
         assertEquals(PRE_GAIN_MAX, controller2.state.value.preGainVolume, 0.0001f)

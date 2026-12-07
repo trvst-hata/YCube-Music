@@ -30,7 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.BookmarkAdd
@@ -42,7 +41,6 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Forward30
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
@@ -51,14 +49,13 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Replay10
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,6 +63,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -286,10 +284,10 @@ fun NowPlayingScreen(
                             NowPlayingTab.CHAPTERS -> "Chapters (${state.chapters.size})"
                             else -> tab.label
                         }
-                        FilterChip(
+                        FlatNowPlayingTab(
                             selected = activeTab == tab,
                             onClick = { activeTab = tab },
-                            label = { Text(label, maxLines = 1) },
+                            label = label,
                         )
                     }
                 }
@@ -342,23 +340,20 @@ fun NowPlayingScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth().padding(12.dp),
                             ) {
-                                FilterChip(
+                                FlatNowPlayingTab(
                                     selected = rightSideTab == NowPlayingTab.QUEUE,
                                     onClick = { rightSideTab = NowPlayingTab.QUEUE },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text("Hàng đợi (${state.queue.size})") },
+                                    label = "Hàng đợi (${state.queue.size})",
                                 )
-                                FilterChip(
+                                FlatNowPlayingTab(
                                     selected = rightSideTab == NowPlayingTab.CHAPTERS,
                                     onClick = { rightSideTab = NowPlayingTab.CHAPTERS },
-                                    leadingIcon = { Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text("Chapters (${state.chapters.size})") },
+                                    label = "Chapters (${state.chapters.size})",
                                 )
-                                FilterChip(
+                                FlatNowPlayingTab(
                                     selected = rightSideTab == NowPlayingTab.LYRICS,
                                     onClick = { rightSideTab = NowPlayingTab.LYRICS },
-                                    leadingIcon = { Icon(Icons.Default.Lyrics, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text("Lời bài hát") },
+                                    label = "Lời bài hát",
                                 )
                             }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
@@ -396,7 +391,7 @@ fun NowPlayingScreen(
                             state = state,
                             progressFlow = progressFlow,
                             sleepTimerFlow = sleepTimerFlow,
-                            artworkSize = 230.dp,
+                            artworkSize = 240.dp,
                             onBitmapLoaded = { _ -> },
                             onTogglePlayPause = onTogglePlayPause,
                             onPrevious = onPrevious,
@@ -461,6 +456,7 @@ private fun SaveResumePointButton(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+@Suppress("UNUSED_PARAMETER")
 @Composable
 private fun PlayerControlsPanel(
     track: QueueTrack,
@@ -491,8 +487,10 @@ private fun PlayerControlsPanel(
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-        modifier = modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.Top,
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(top = 4.dp, bottom = 12.dp),
     ) {
         if (state.videoMode && !track.isDemoTrack) {
             Box(
@@ -520,7 +518,7 @@ private fun PlayerControlsPanel(
             )
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -562,51 +560,72 @@ private fun PlayerControlsPanel(
             )
         }
 
-        // Quick Seek Controls (-10s / +10s / +30s) & Repeat Mode Chip
+        // Quick Seek Controls (-10s / +10s / +30s) & Flat Repeat Mode Toggle
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
         ) {
+            val flatQuickButtonColors = ButtonDefaults.outlinedButtonColors(
+                containerColor = LumenColors.SurfaceElevated,
+                contentColor = LumenColors.TextPrimary,
+            )
             OutlinedButton(
                 onClick = { onSeekByMs(-10_000L) },
                 shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(0.5.dp, LumenColors.Border),
+                colors = flatQuickButtonColors,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.height(34.dp),
             ) {
-                Icon(Icons.Default.Replay10, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Replay10, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("-10s", fontFamily = FontFamily.Monospace)
+                Text("-10s", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium)
             }
             OutlinedButton(
                 onClick = { onSeekByMs(10_000L) },
                 shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(0.5.dp, LumenColors.Border),
+                colors = flatQuickButtonColors,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.height(34.dp),
             ) {
-                Icon(Icons.Default.Forward10, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Forward10, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("+10s", fontFamily = FontFamily.Monospace)
+                Text("+10s", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium)
             }
             OutlinedButton(
                 onClick = { onSeekByMs(30_000L) },
                 shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(0.5.dp, LumenColors.Border),
+                colors = flatQuickButtonColors,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.height(34.dp),
             ) {
-                Icon(Icons.Default.Forward30, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Forward30, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("+30s", fontFamily = FontFamily.Monospace)
+                Text("+30s", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium)
             }
-            FilterChip(
-                selected = state.repeatMode != RepeatMode.OFF,
+            val repeatActive = state.repeatMode != RepeatMode.OFF
+            OutlinedButton(
                 onClick = onCycleRepeat,
-                leadingIcon = {
-                    Icon(
-                        imageVector = if (state.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                },
-                label = { Text(state.repeatMode.shortLabel, maxLines = 1) },
-            )
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(0.5.dp, if (repeatActive) LumenColors.Primary else LumenColors.Border),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = if (repeatActive) LumenColors.PrimarySoft else LumenColors.SurfaceElevated,
+                    contentColor = if (repeatActive) LumenColors.Primary else LumenColors.TextMuted,
+                ),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.height(34.dp),
+            ) {
+                Icon(
+                    imageVector = if (state.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(state.repeatMode.shortLabel, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -621,7 +640,7 @@ private fun PlayerControlsPanel(
                 Icon(
                     Icons.Default.Shuffle,
                     contentDescription = "Trộn bài theo luật",
-                    tint = if (state.smartShuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (state.smartShuffleEnabled) LumenColors.Primary else LumenColors.TextMuted,
                 )
             }
             IconButton(onClick = onPrevious, modifier = Modifier.size(48.dp)) {
@@ -629,25 +648,25 @@ private fun PlayerControlsPanel(
             }
 
             Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
+                shape = RoundedCornerShape(8.dp),
+                color = LumenColors.Primary,
+                contentColor = LumenColors.OnPrimary,
                 modifier = Modifier
-                    .size(64.dp)
+                    .size(58.dp)
                     .clickable { onTogglePlayPause() },
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     if (state.isLoadingStream || state.isBuffering) {
                         CircularProgressIndicator(
-                            color = MaterialTheme.colorScheme.onPrimary,
+                            color = LumenColors.OnPrimary,
                             strokeWidth = 3.dp,
-                            modifier = Modifier.size(28.dp),
+                            modifier = Modifier.size(26.dp),
                         )
                     } else {
                         Icon(
                             imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                             contentDescription = if (state.isPlaying) "Tạm dừng" else "Phát",
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(34.dp),
                         )
                     }
                 }
@@ -661,86 +680,94 @@ private fun PlayerControlsPanel(
                 Icon(
                     repeatIcon,
                     contentDescription = state.repeatMode.label,
-                    tint = if (state.repeatMode != RepeatMode.OFF) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (state.repeatMode != RepeatMode.OFF) LumenColors.Primary else LumenColors.TextMuted,
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        // Volume Control
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        ) {
-            Icon(
-                Icons.AutoMirrored.Filled.VolumeUp,
-                contentDescription = "Âm lượng",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
-            Slider(
-                value = state.volume,
-                onValueChange = onVolumeChange,
-                valueRange = 0f..1f,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-            )
-            Text(
-                text = "${(state.volume * 100).roundToInt()}%",
-                fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        // Pre-gain / Fine Low-Volume Attenuator (0.02f..1.0f)
+        // Unified Flat Pre-gain / Playback Gain Block (0% - 100%)
+        val blockShape = RoundedCornerShape(6.dp)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), MaterialTheme.shapes.small)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .clip(blockShape)
+                .background(LumenColors.Surface)
+                .border(0.5.dp, LumenColors.Border, blockShape)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
-                    text = "Pre-gain / Giảm âm nhỏ",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = null,
+                        tint = LumenColors.Primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "Pre-gain / Âm lượng phát",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = LumenColors.TextPrimary,
+                    )
+                }
                 Text(
                     text = "${(state.preGainVolume * 100).roundToInt()}%",
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (state.preGainVolume < 0.99f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold,
+                    color = LumenColors.Primary,
                 )
             }
             Slider(
-                value = state.preGainVolume,
+                value = state.preGainVolume.coerceIn(PRE_GAIN_MIN, PRE_GAIN_MAX),
                 onValueChange = onPreGainChange,
                 valueRange = PRE_GAIN_MIN..PRE_GAIN_MAX,
+                colors = SliderDefaults.colors(
+                    thumbColor = LumenColors.Primary,
+                    activeTrackColor = LumenColors.Primary,
+                    inactiveTrackColor = LumenColors.Border,
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
-            FlowRow(
+            Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
+                val presetShape = RoundedCornerShape(6.dp)
                 PRE_GAIN_PRESETS.forEach { preset ->
                     val selected = abs(state.preGainVolume - preset) < 0.015f
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onPreGainChange(preset) },
-                        label = {
-                            Text(
-                                text = "${(preset * 100).roundToInt()}%",
-                                fontFamily = FontFamily.Monospace,
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp)
+                            .clip(presetShape)
+                            .background(if (selected) LumenColors.PrimarySoft else LumenColors.SurfaceElevated)
+                            .border(
+                                width = if (selected) 1.dp else 0.5.dp,
+                                color = if (selected) LumenColors.Primary else LumenColors.Border,
+                                shape = presetShape,
                             )
-                        },
-                    )
+                            .clickable { onPreGainChange(preset) },
+                    ) {
+                        Text(
+                            text = "${(preset * 100).roundToInt()}%",
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) LumenColors.Primary else LumenColors.TextMuted,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -814,6 +841,37 @@ private fun PlayerControlsPanel(
 }
 
 @Composable
+private fun FlatNowPlayingTab(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: String,
+) {
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .height(32.dp)
+            .clip(shape)
+            .background(if (selected) LumenColors.PrimarySoft else LumenColors.SurfaceElevated)
+            .border(
+                width = if (selected) 1.dp else 0.5.dp,
+                color = if (selected) LumenColors.Primary else LumenColors.Border,
+                shape = shape,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) LumenColors.Primary else LumenColors.TextMuted,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 private fun SeekBarSection(
     progressFlow: StateFlow<PlaybackProgressState>,
     fallbackDurationSec: Int,
@@ -837,6 +895,11 @@ private fun SeekBarSection(
                 dragging = false
             },
             valueRange = 0f..maxSec.toFloat(),
+            colors = SliderDefaults.colors(
+                thumbColor = LumenColors.Primary,
+                activeTrackColor = LumenColors.Primary,
+                inactiveTrackColor = LumenColors.Border,
+            ),
             modifier = Modifier.fillMaxWidth(),
         )
         Row(

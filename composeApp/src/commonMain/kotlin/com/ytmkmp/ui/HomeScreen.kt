@@ -98,17 +98,10 @@ fun HomeScreen(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .background(LumenColors.Canvas)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
-            Text(
-                text = "YCube Music",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            YCubeBrandTitle(modifier = Modifier.weight(1f))
             IconButton(
                 onClick = onOpenSearch,
                 modifier = Modifier.size(38.dp).testTag("home_search_button"),
@@ -142,7 +135,7 @@ fun HomeScreen(
                 }
             }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        HorizontalDivider(thickness = 0.5.dp, color = LumenColors.Border)
 
         if (loadingHome && recommendations.isEmpty()) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))

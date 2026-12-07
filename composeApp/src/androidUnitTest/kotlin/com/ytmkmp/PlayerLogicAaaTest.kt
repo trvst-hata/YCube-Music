@@ -13,6 +13,7 @@ import com.ytmkmp.db.YtmDatabase
 import com.ytmkmp.player.EngineLiveSnapshot
 import com.ytmkmp.player.PRE_GAIN_MAX
 import com.ytmkmp.player.PRE_GAIN_MIN
+import com.ytmkmp.player.PRE_GAIN_PRESETS
 import com.ytmkmp.player.PlatformAudioEngine
 import com.ytmkmp.player.PlaybackController
 import com.ytmkmp.player.QueueTrack
@@ -321,8 +322,8 @@ class PlayerLogicAaaTest {
         controller.seekByMs(-999_000L)
         val clampedZero = controller.progress.value.positionMs
 
-        // Act: preGainVolume (0.02f..1.0f) & playbackSpeed (0.5x..2.0x)
-        controller.setPreGainVolume(0.001f) // below min -> clamped to 0.02f
+        // Act: preGainVolume (0.0f..1.0f) & playbackSpeed (0.5x..2.0x)
+        controller.setPreGainVolume(-0.1f) // below min -> clamped to 0.0f
         val minGain = controller.state.value.preGainVolume
         controller.setPreGainVolume(1.8f) // above max -> clamped to 1.0f
         val maxGain = controller.state.value.preGainVolume
@@ -892,5 +893,23 @@ class PlayerLogicAaaTest {
         val allowed = applyAllowAdjacentSameArtistToggle(defaultConfig, allowAdjacentSameArtist = true)
         assertFalse(allowed.avoidSameArtistAdjacent)
         assertTrue(isAllowAdjacentSameArtistChecked(allowed))
+    }
+
+    @Test
+    fun unifiedPreGainBoundsAndFlatLauncherVectorMatchLumenSpec() {
+        assertEquals(0.0f, PRE_GAIN_MIN, 0.0001f)
+        assertEquals(listOf(0.15f, 0.30f, 0.60f, 1.0f), PRE_GAIN_PRESETS)
+
+        val projectRoot = File(".").absoluteFile.let { cur ->
+            if (File(cur, "composeApp/build.gradle.kts").isFile) cur else File(cur, "..")
+        }
+        val fgXml = File(projectRoot, "composeApp/src/androidMain/res/drawable/ic_launcher_foreground.xml")
+        val bgXml = File(projectRoot, "composeApp/src/androidMain/res/values/ic_launcher_background.xml")
+        assertTrue(fgXml.isFile)
+        assertTrue(bgXml.isFile)
+        val fgContent = fgXml.readText()
+        assertTrue(fgContent.contains("#1FA6A0"))
+        assertFalse(fgContent.contains("gradient", ignoreCase = true))
+        assertTrue(bgXml.readText().contains("#0B0F14"))
     }
 }
