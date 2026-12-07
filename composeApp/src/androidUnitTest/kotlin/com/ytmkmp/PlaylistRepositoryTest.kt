@@ -1073,7 +1073,7 @@ class PlaylistRepositoryTest {
         assertEquals(2, controller.state.value.queue.size)
         assertEquals(plId, controller.state.value.activePlaylistId)
 
-        // Simulate Media3 / vlcj throwing error after resuming stale socket -> auto recovery re-fetches cleanly
+        // Simulate Media3 throwing error after resuming stale socket -> auto recovery re-fetches cleanly
         val fetchBeforeError = streamFetchCount
         controller.seekToMs(310_000L)
         engine.onStreamPlaybackFailed?.invoke("HTTP 403 Forbidden")

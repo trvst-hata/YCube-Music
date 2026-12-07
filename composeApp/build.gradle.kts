@@ -1,4 +1,3 @@
-import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.util.Properties
 
@@ -11,27 +10,10 @@ plugins {
     alias(libs.plugins.sqldelight)
 }
 
-val osName: String = System.getProperty("os.name").lowercase()
-val osArch: String = System.getProperty("os.arch").lowercase()
-val javafxPlatform: String = when {
-    osName.contains("win") -> "win"
-    osName.contains("mac") && (osArch.contains("aarch64") || osArch.contains("arm")) -> "mac-aarch64"
-    osName.contains("mac") -> "mac"
-    osArch.contains("aarch64") || osArch.contains("arm") -> "linux-aarch64"
-    else -> "linux"
-}
-val javafxVersion = libs.versions.javafx.get()
-
 kotlin {
     jvmToolchain(21)
 
     androidTarget {
-        compilerOptions {
-            jvmTarget.set(JvmTarget.JVM_17)
-        }
-    }
-
-    jvm("desktop") {
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_17)
         }
@@ -75,29 +57,9 @@ kotlin {
             implementation(libs.media3.ui)
         }
 
-        named("desktopMain").dependencies {
-            implementation(compose.desktop.currentOs)
-            implementation(libs.kotlinx.coroutines.swing)
-            implementation(libs.ktor.client.cio)
-            implementation(libs.sqldelight.sqlite.driver)
-            implementation(libs.vlcj)
-
-            // Embedded JavaFX WebView for Google / YTMusic cookie login on Desktop
-            implementation("org.openjfx:javafx-base:$javafxVersion:$javafxPlatform")
-            implementation("org.openjfx:javafx-graphics:$javafxVersion:$javafxPlatform")
-            implementation("org.openjfx:javafx-controls:$javafxVersion:$javafxPlatform")
-            implementation("org.openjfx:javafx-media:$javafxVersion:$javafxPlatform")
-            implementation("org.openjfx:javafx-web:$javafxVersion:$javafxPlatform")
-            implementation("org.openjfx:javafx-swing:$javafxVersion:$javafxPlatform")
-        }
-
-        @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
-        named("desktopTest").dependencies {
-            implementation(compose.uiTest)
-        }
-
         named("androidUnitTest").dependencies {
             implementation(libs.junit)
+            implementation(libs.sqldelight.sqlite.driver)
         }
 
         named("androidInstrumentedTest").dependencies {
@@ -116,9 +78,13 @@ android {
         applicationId = "com.ytmkmp.player"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 34
-        versionName = "1.0.28"
+        versionCode = 35
+        versionName = "1.0.29"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 
     splits {
@@ -201,46 +167,6 @@ sqldelight {
     }
 }
 
-compose.desktop {
-    application {
-        mainClass = "com.ytmkmp.MainKt"
-        jvmArgs(
-            "-Dprism.order=sw",
-            "-Dprism.text=t2k",
-            "-Dprism.lcdtext=false",
-        )
-
-        nativeDistributions {
-            targetFormats(
-                TargetFormat.Exe,
-                TargetFormat.Msi,
-                TargetFormat.AppImage,
-                TargetFormat.Deb,
-            )
-            packageName = "YCubeMusic"
-            packageVersion = "1.0.28"
-            description = "YCube Music — Standalone YouTube Music Smart Playlist & Player"
-            vendor = "YCube"
-
-            modules("java.sql", "java.naming", "jdk.jsobject", "jdk.xml.dom", "jdk.unsupported", "jdk.httpserver")
-
-            windows {
-                iconFile.set(project.file("src/desktopMain/resources/icon.ico"))
-                menuGroup = "YCube Music"
-                upgradeUuid = "8f4b2c19-9e77-41b0-a552-6a1f9c4e1201"
-                perUserInstall = true
-            }
-
-            linux {
-                iconFile.set(project.file("src/desktopMain/resources/icon.png"))
-                packageName = "ycube-music"
-                debMaintainer = "ycube-music@local"
-            }
-        }
-    }
-}
-
 tasks.withType<Test>().configureEach {
     systemProperty("ytmkmp.test.disableAudioBackend", "true")
-    systemProperty("skiko.renderApi", "SOFTWARE")
 }

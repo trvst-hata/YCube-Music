@@ -31,11 +31,16 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 actual val preferMp4AudioForPlatform: Boolean = false
-actual fun currentElapsedRealtimeMs(): Long = SystemClock.elapsedRealtime()
+actual fun currentElapsedRealtimeMs(): Long {
+    val elapsed = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+    return if (elapsed > 0L) elapsed else System.nanoTime() / 1_000_000L
+}
 
 actual class PlatformAudioEngine(
-    private val context: Context,
+    private val context: Context? = null,
 ) {
+    private val isHeadlessTest: Boolean =
+        context == null || System.getProperty("ytmkmp.test.disableAudioBackend") == "true"
     private val _isPlaying = MutableStateFlow(false)
     actual val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
@@ -72,36 +77,48 @@ actual class PlatformAudioEngine(
     actual var onTrackEnded: (() -> Unit)? = null
         set(value) {
             field = value
-            PlaybackService.onTrackEndedAction = if (value != null) trackEndedCallbackRef else null
+            if (!isHeadlessTest) {
+                PlaybackService.onTrackEndedAction = if (value != null) trackEndedCallbackRef else null
+            }
         }
     actual var onMediaNextRequested: (() -> Unit)? = null
         set(value) {
             field = value
-            PlaybackService.onNextAction = if (value != null) nextCallbackRef else null
+            if (!isHeadlessTest) {
+                PlaybackService.onNextAction = if (value != null) nextCallbackRef else null
+            }
         }
     actual var onMediaPreviousRequested: (() -> Unit)? = null
         set(value) {
             field = value
-            PlaybackService.onPreviousAction = if (value != null) prevCallbackRef else null
+            if (!isHeadlessTest) {
+                PlaybackService.onPreviousAction = if (value != null) prevCallbackRef else null
+            }
         }
     actual var onSleepTimerExpired: (() -> Unit)? = null
         set(value) {
             field = value
-            PlaybackService.onSleepTimerExpired = if (value != null) sleepCallbackRef else null
+            if (!isHeadlessTest) {
+                PlaybackService.onSleepTimerExpired = if (value != null) sleepCallbackRef else null
+            }
         }
     actual var onStreamPlaybackFailed: ((String) -> Unit)? = null
     actual var onPlayRequestedWhenIdle: (() -> Unit)? = null
         set(value) {
             field = value
-            PlaybackService.onPlayWhenIdleAction = if (value != null) playWhenIdleCallbackRef else null
+            if (!isHeadlessTest) {
+                PlaybackService.onPlayWhenIdleAction = if (value != null) playWhenIdleCallbackRef else null
+            }
         }
     actual var onServiceStartedRestoreQueue: (() -> Unit)? = null
         set(value) {
             field = value
-            PlaybackService.onServiceRestoreQueueAction = if (value != null) serviceRestoreCallbackRef else null
+            if (!isHeadlessTest) {
+                PlaybackService.onServiceRestoreQueueAction = if (value != null) serviceRestoreCallbackRef else null
+            }
         }
 
-    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var scope = CoroutineScope(SupervisorJob() + if (isHeadlessTest) Dispatchers.Default else Dispatchers.Main)
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var positionTickerJob: Job? = null
@@ -123,14 +140,17 @@ actual class PlatformAudioEngine(
     )
 
     init {
-        connectController()
+        if (!isHeadlessTest) {
+            connectController()
+        }
     }
 
     private fun connectController() {
-        if (connectingController || mediaController != null) return
+        val ctx = context ?: return
+        if (isHeadlessTest || connectingController || mediaController != null) return
         connectingController = true
-        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token)
+        val token = SessionToken(ctx, ComponentName(ctx, PlaybackService::class.java))
+        val future = MediaController.Builder(ctx, token)
             .setListener(object : MediaController.Listener {
                 override fun onDisconnected(controller: MediaController) {
                     if (mediaController === controller) {
@@ -194,7 +214,7 @@ actual class PlatformAudioEngine(
                     _lastError.value = "Không kết nối được PlaybackService: ${err.message}"
                 }
             },
-            ContextCompat.getMainExecutor(context),
+            ContextCompat.getMainExecutor(ctx),
         )
     }
 
@@ -256,6 +276,7 @@ actual class PlatformAudioEngine(
     }
 
     actual fun refreshPlaybackState() {
+        if (isHeadlessTest) return
         val controller = mediaController
         if (controller == null) {
             val liveFromService = PlaybackService.currentActiveSnapshot()
@@ -382,10 +403,29 @@ actual class PlatformAudioEngine(
     ) {
         val safeStart = startPositionMs.coerceAtLeast(0L)
         _lastError.value = null
-        _isBuffering.value = true
         pendingStartSeekMs = safeStart
         _positionMs.value = safeStart
         _positionSeconds.value = (safeStart / 1000L).toInt()
+        if (isHeadlessTest) {
+            val durMs = track.durationSeconds.coerceAtLeast(0) * 1000L
+            _durationMs.value = durMs
+            _durationSeconds.value = track.durationSeconds.coerceAtLeast(0)
+            _isBuffering.value = false
+            _isPlaying.value = true
+            _liveSnapshot.value = EngineLiveSnapshot(
+                mediaId = track.videoId,
+                isPlaying = true,
+                isBuffering = false,
+                isReady = true,
+                positionMs = safeStart,
+                durationMs = durMs,
+                title = track.title,
+                artistName = track.artistName,
+                thumbnailUrl = track.resolvedThumbnailUrl,
+            )
+            return
+        }
+        _isBuffering.value = true
         val controller = mediaController
         if (controller == null) {
             pendingPlay = PendingPlayRequest(url, track, safeStart, headers)
@@ -427,11 +467,26 @@ actual class PlatformAudioEngine(
     }
 
     actual fun pause() {
+        if (isHeadlessTest) {
+            _isPlaying.value = false
+            _liveSnapshot.value = _liveSnapshot.value?.copy(isPlaying = false)
+            return
+        }
         mediaController?.pause()
         _isPlaying.value = false
     }
 
     actual fun resume() {
+        if (isHeadlessTest) {
+            val current = _liveSnapshot.value
+            if (current?.mediaId == null) {
+                onPlayRequestedWhenIdle?.invoke()
+            } else {
+                _isPlaying.value = true
+                _liveSnapshot.value = current.copy(isPlaying = true)
+            }
+            return
+        }
         val controller = mediaController
         if (controller != null) {
             if (controller.currentMediaItem == null ||
@@ -454,6 +509,10 @@ actual class PlatformAudioEngine(
         val clamped = positionMs.coerceAtLeast(0L)
         _positionMs.value = clamped
         _positionSeconds.value = (clamped / 1000L).toInt()
+        if (isHeadlessTest) {
+            _liveSnapshot.value = _liveSnapshot.value?.copy(positionMs = clamped)
+            return
+        }
         mediaController?.seekTo(clamped)
     }
 
@@ -470,58 +529,77 @@ actual class PlatformAudioEngine(
     }
 
     actual fun getCurrentPositionMs(): Long {
+        if (isHeadlessTest) return _positionMs.value
         val livePos = runCatching { mediaController?.currentPosition }.getOrNull()
         return if (livePos != null && livePos >= 0L) livePos else _positionMs.value
     }
 
     actual fun stop() {
         positionTickerJob?.cancel()
-        mediaController?.stop()
+        if (!isHeadlessTest) {
+            mediaController?.stop()
+        } else {
+            _liveSnapshot.value = _liveSnapshot.value?.copy(isPlaying = false, isBuffering = false)
+        }
         _isPlaying.value = false
         _isBuffering.value = false
     }
 
     actual fun scheduleSleepTimer(durationMs: Long) {
-        PlaybackService.scheduleSleepTimer(context, durationMs)
+        val ctx = context ?: return
+        if (isHeadlessTest) return
+        PlaybackService.scheduleSleepTimer(ctx, durationMs)
     }
 
     actual fun setSleepAfterCurrentTrack(enabled: Boolean) {
-        PlaybackService.setSleepAfterCurrentTrack(context, enabled)
+        val ctx = context ?: return
+        if (isHeadlessTest) return
+        PlaybackService.setSleepAfterCurrentTrack(ctx, enabled)
     }
 
     actual fun cancelSleepTimer() {
-        PlaybackService.cancelSleepTimer(context)
+        val ctx = context ?: return
+        if (isHeadlessTest) return
+        PlaybackService.cancelSleepTimer(ctx)
     }
 
     actual fun getCacheSizeBytes(): Long {
-        val dir = PlaybackService.cacheDirectory(context)
+        val ctx = context ?: return 0L
+        if (isHeadlessTest) return 0L
+        val dir = PlaybackService.cacheDirectory(ctx)
         return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
 
-    actual fun clearCache(): Long = PlaybackService.clearMediaCache(context)
+    actual fun clearCache(): Long {
+        val ctx = context ?: return 0L
+        if (isHeadlessTest) return 0L
+        return PlaybackService.clearMediaCache(ctx)
+    }
 
     actual fun release() {
         positionTickerJob?.cancel()
-        if (PlaybackService.onTrackEndedAction === trackEndedCallbackRef) {
-            PlaybackService.onTrackEndedAction = null
+        if (!isHeadlessTest) {
+            if (PlaybackService.onTrackEndedAction === trackEndedCallbackRef) {
+                PlaybackService.onTrackEndedAction = null
+            }
+            if (PlaybackService.onServiceRestoreQueueAction === serviceRestoreCallbackRef) {
+                PlaybackService.onServiceRestoreQueueAction = null
+            }
+            if (PlaybackService.onNextAction === nextCallbackRef) {
+                PlaybackService.onNextAction = null
+            }
+            if (PlaybackService.onPreviousAction === prevCallbackRef) {
+                PlaybackService.onPreviousAction = null
+            }
+            if (PlaybackService.onSleepTimerExpired === sleepCallbackRef) {
+                PlaybackService.onSleepTimerExpired = null
+            }
+            if (PlaybackService.onPlayWhenIdleAction === playWhenIdleCallbackRef) {
+                PlaybackService.onPlayWhenIdleAction = null
+            }
+            mediaController?.removeListener(playerListener)
+            controllerFuture?.let { MediaController.releaseFuture(it) }
         }
-        if (PlaybackService.onServiceRestoreQueueAction === serviceRestoreCallbackRef) {
-            PlaybackService.onServiceRestoreQueueAction = null
-        }
-        if (PlaybackService.onNextAction === nextCallbackRef) {
-            PlaybackService.onNextAction = null
-        }
-        if (PlaybackService.onPreviousAction === prevCallbackRef) {
-            PlaybackService.onPreviousAction = null
-        }
-        if (PlaybackService.onSleepTimerExpired === sleepCallbackRef) {
-            PlaybackService.onSleepTimerExpired = null
-        }
-        if (PlaybackService.onPlayWhenIdleAction === playWhenIdleCallbackRef) {
-            PlaybackService.onPlayWhenIdleAction = null
-        }
-        mediaController?.removeListener(playerListener)
-        controllerFuture?.let { MediaController.releaseFuture(it) }
         mediaController = null
         _activeController.value = null
         scope.cancel()

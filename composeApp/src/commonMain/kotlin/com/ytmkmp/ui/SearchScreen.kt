@@ -209,7 +209,7 @@ fun SearchScreen(
                     modifier = Modifier
                         .weight(1f)
                         .height(40.dp)
-                        .background(Color(0xFF151B23), RoundedCornerShape(8.dp))
+                        .background(LumenColors.SurfaceElevated, RoundedCornerShape(8.dp))
                         .padding(horizontal = 12.dp),
                 ) {
                     Row(

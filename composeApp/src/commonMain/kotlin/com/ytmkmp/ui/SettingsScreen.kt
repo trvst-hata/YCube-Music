@@ -25,7 +25,6 @@ import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.DeleteSweep
-import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Timer
@@ -64,7 +63,6 @@ enum class SettingsCategory(val title: String) {
     SHUFFLE("Trộn bài không lặp"),
     SLEEP_TIMER("Hẹn giờ ngủ"),
     CACHE("Bộ nhớ đệm"),
-    DESKTOP_REMOTE("Điều khiển trên trình duyệt"),
 }
 
 fun isAllowAdjacentSameArtistChecked(config: ShuffleRuleConfig): Boolean =
@@ -74,8 +72,6 @@ fun applyAllowAdjacentSameArtistToggle(
     config: ShuffleRuleConfig,
     allowAdjacentSameArtist: Boolean,
 ): ShuffleRuleConfig = config.copy(avoidSameArtistAdjacent = !allowAdjacentSameArtist)
-
-private const val DESKTOP_REMOTE_URL = "http://127.0.0.1:17420"
 
 @Composable
 fun SettingsScreen(
@@ -94,10 +90,8 @@ fun SettingsScreen(
     onStartSleepAfterCurrentTrack: () -> Unit,
     onCancelSleepTimer: () -> Unit,
     onOpenSleepTimerDialog: () -> Unit,
-    showDesktopRemoteControl: Boolean = isDesktopSettingsEnvironment(),
     showBatteryOptimizationSetting: Boolean = isAndroidBatteryOptimizationAvailable(),
     onRequestUnrestrictedBackground: () -> Boolean = { requestIgnoreBatteryOptimizations() },
-    onDesktopRemoteFeedback: ((String) -> Unit)? = null,
 ) {
     var selectedCategory by remember { mutableStateOf<SettingsCategory?>(null) }
     var cycleEnabled by remember(config) { mutableStateOf(config.cycleEnabled) }
@@ -115,15 +109,12 @@ fun SettingsScreen(
     val hasAuthCookie = session?.hasRequiredCookies == true
 
     if (selectedCategory == null) {
-        val categories = buildList {
-            add(SettingsCategory.ACCOUNT to Icons.Outlined.AccountCircle)
-            add(SettingsCategory.SHUFFLE to Icons.Default.Shuffle)
-            add(SettingsCategory.SLEEP_TIMER to Icons.Outlined.Bedtime)
-            add(SettingsCategory.CACHE to Icons.Outlined.Storage)
-            if (showDesktopRemoteControl) {
-                add(SettingsCategory.DESKTOP_REMOTE to Icons.Outlined.Language)
-            }
-        }
+        val categories = listOf(
+            SettingsCategory.ACCOUNT to Icons.Outlined.AccountCircle,
+            SettingsCategory.SHUFFLE to Icons.Default.Shuffle,
+            SettingsCategory.SLEEP_TIMER to Icons.Outlined.Bedtime,
+            SettingsCategory.CACHE to Icons.Outlined.Storage,
+        )
 
         Column(
             modifier = Modifier
@@ -319,25 +310,6 @@ fun SettingsScreen(
                                 title = "Xóa bộ nhớ đệm",
                                 subtitle = "Giải phóng bộ nhớ âm thanh và ảnh bìa đang lưu tạm",
                                 onClick = onClearCache,
-                            )
-                        }
-                    }
-
-                    SettingsCategory.DESKTOP_REMOTE -> {
-                        item("desktop_remote_url") {
-                            FlatActionRow(
-                                icon = Icons.Outlined.Language,
-                                title = "Mở điều khiển trên trình duyệt",
-                                subtitle = DESKTOP_REMOTE_URL,
-                                onClick = {
-                                    val handled = openOrCopyDesktopRemoteUrl(DESKTOP_REMOTE_URL)
-                                    val msg = if (handled) {
-                                        "Đã mở / sao chép địa chỉ $DESKTOP_REMOTE_URL"
-                                    } else {
-                                        DESKTOP_REMOTE_URL
-                                    }
-                                    onDesktopRemoteFeedback?.invoke(msg)
-                                },
                             )
                         }
                     }

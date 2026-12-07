@@ -916,7 +916,8 @@ private fun TrackListPane(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(38.dp)
-                                .background(Color(0xFF151B23), RoundedCornerShape(8.dp))
+                                .background(LumenColors.SurfaceElevated, RoundedCornerShape(8.dp))
+                                .border(0.5.dp, LumenColors.Border, RoundedCornerShape(8.dp))
                                 .padding(horizontal = 10.dp),
                         ) {
                             Row(
@@ -1022,7 +1023,7 @@ private fun TrackListPane(
                                 Icons.Default.FilterList,
                                 contentDescription = "Bộ lọc nâng cao",
                                 tint = if (appliedFilter.hasAnyFilter) {
-                                    Color(0xFF2EE573)
+                                    LumenColors.Primary
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
@@ -1119,8 +1120,8 @@ private fun TrackListPane(
                             enabled = !busy && visibleEntries.isNotEmpty(),
                             shape = flatActionShape,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF2EE573),
-                                contentColor = Color(0xFF07110D),
+                                containerColor = LumenColors.Primary,
+                                contentColor = LumenColors.OnPrimary,
                             ),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                             modifier = Modifier.height(38.dp),
@@ -1142,9 +1143,9 @@ private fun TrackListPane(
                             },
                             enabled = !busy && visibleEntries.isNotEmpty(),
                             shape = flatActionShape,
-                            border = BorderStroke(0.5.dp, Color(0xFF2A3441)),
+                            border = BorderStroke(0.5.dp, LumenColors.Border),
                             colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = Color(0xFF151B23),
+                                containerColor = LumenColors.SurfaceElevated,
                                 contentColor = MaterialTheme.colorScheme.onBackground,
                             ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
@@ -1390,9 +1391,10 @@ private fun TrackListPane(
         if (selectedTrackIds.isNotEmpty()) {
             val targets = playlists.filter { it.playlist.id != activeStats?.playlist?.id }
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                color = LumenColors.SurfaceElevated,
                 shape = MaterialTheme.shapes.medium,
-                tonalElevation = 6.dp,
+                tonalElevation = 0.dp,
+                border = BorderStroke(0.5.dp, LumenColors.Border),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -1827,10 +1829,10 @@ private fun AdvancedFilterFullScreenOverlay(
     onDismiss: () -> Unit,
     onApply: (AdvancedPlaylistFilterState) -> Unit,
 ) {
-    val bgDark = Color(0xFF0B0F14)
-    val inputBg = Color(0xFF151B23)
-    val borderSubtle = Color(0xFF2A3441)
-    val accentGreen = Color(0xFF2EE573)
+    val bgDark = LumenColors.Canvas
+    val inputBg = LumenColors.SurfaceElevated
+    val borderSubtle = LumenColors.Border
+    val accentGreen = LumenColors.Primary
     val tagShape = RoundedCornerShape(6.dp)
 
     var draft by remember(initialFilter) { mutableStateOf(initialFilter) }
@@ -2249,8 +2251,8 @@ private fun FlatNumericField(
         modifier = modifier
             .height(40.dp)
             .clip(shape)
-            .background(Color(0xFF151B23))
-            .border(0.5.dp, Color(0xFF2A3441), shape)
+            .background(LumenColors.SurfaceElevated)
+            .border(0.5.dp, LumenColors.Border, shape)
             .padding(horizontal = 12.dp),
     ) {
         BasicTextField(
@@ -2260,7 +2262,7 @@ private fun FlatNumericField(
             textStyle = MaterialTheme.typography.bodyMedium.copy(
                 color = MaterialTheme.colorScheme.onBackground,
             ),
-            cursorBrush = SolidColor(Color(0xFF2EE573)),
+            cursorBrush = SolidColor(LumenColors.Primary),
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Number,
                 imeAction = ImeAction.Done,
@@ -2296,8 +2298,8 @@ private fun FlatSearchQueryField(
         modifier = modifier
             .height(36.dp)
             .clip(shape)
-            .background(Color(0xFF151B23))
-            .border(0.5.dp, Color(0xFF2A3441), shape)
+            .background(LumenColors.SurfaceElevated)
+            .border(0.5.dp, LumenColors.Border, shape)
             .padding(horizontal = 10.dp),
     ) {
         Row(
@@ -2318,7 +2320,7 @@ private fun FlatSearchQueryField(
                 textStyle = MaterialTheme.typography.bodySmall.copy(
                     color = MaterialTheme.colorScheme.onBackground,
                 ),
-                cursorBrush = SolidColor(Color(0xFF2EE573)),
+                cursorBrush = SolidColor(LumenColors.Primary),
                 modifier = Modifier.weight(1f),
                 decorationBox = { innerTextField ->
                     Box(contentAlignment = Alignment.CenterStart) {

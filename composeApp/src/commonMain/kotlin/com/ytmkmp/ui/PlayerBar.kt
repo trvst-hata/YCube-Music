@@ -52,8 +52,8 @@ fun MiniPlayerBar(
     val track = state.currentTrack
 
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 4.dp,
+        color = LumenColors.Surface,
+        tonalElevation = 0.dp,
         modifier = modifier.fillMaxWidth(),
     ) {
         Column {

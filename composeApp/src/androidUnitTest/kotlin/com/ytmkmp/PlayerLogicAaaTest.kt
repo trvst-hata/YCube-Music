@@ -1,5 +1,6 @@
 package com.ytmkmp
 
+import androidx.compose.ui.graphics.Color
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.api.PlaybackInfo
@@ -23,15 +24,19 @@ import com.ytmkmp.player.computeSmartResumePosition
 import com.ytmkmp.player.isConsideredWatched
 import com.ytmkmp.player.isTrackPlayedInCurrentCycle
 import com.ytmkmp.player.shouldAutoResumeProgress
+import com.ytmkmp.shuffle.ShuffleRuleConfig
 import com.ytmkmp.ui.AdvancedPlaylistFilterState
+import com.ytmkmp.ui.LumenColors
 import com.ytmkmp.ui.PlaylistDurationFilter
 import com.ytmkmp.ui.PlaylistWatchFilter
+import com.ytmkmp.ui.applyAllowAdjacentSameArtistToggle
 import com.ytmkmp.ui.extractPlaylistArtistCounts
 import com.ytmkmp.ui.extractPlaylistArtists
 import com.ytmkmp.ui.extractPlaylistChannelCounts
 import com.ytmkmp.ui.filterPlaylistTracks
 import com.ytmkmp.ui.filterPlaylistTracksAdvanced
 import com.ytmkmp.ui.filterPlaylistTracksMulti
+import com.ytmkmp.ui.isAllowAdjacentSameArtistChecked
 import com.ytmkmp.ui.orderPlaylistEntriesWatchedLast
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -769,12 +774,14 @@ class PlayerLogicAaaTest {
         }
         val gradleKts = File(projectRoot, "composeApp/build.gradle.kts").readText()
 
-        // Act & Assert: Single Universal APK config with R8, all ABIs (no abiFilters), legacy jniLibs packaging & fixed keystore
+        // Single Universal APK config with R8, all ABIs (no abiFilters), legacy jniLibs packaging & fixed keystore + pure Android target
         assertTrue(gradleKts.contains("isShrinkResources = false"))
         assertTrue(gradleKts.contains("isMinifyEnabled = true"))
         assertTrue(gradleKts.contains("useLegacyPackaging = true"))
         assertFalse(gradleKts.contains("abiFilters"))
         assertTrue(gradleKts.contains("isEnable = false"))
+        assertFalse(gradleKts.contains("""jvm("desktop")"""))
+        assertFalse(gradleKts.contains("compose.desktop"))
         assertTrue(File(projectRoot, "keystore/ycube-release.jks").isFile)
     }
 
@@ -873,5 +880,17 @@ class PlayerLogicAaaTest {
             trackProgressMap = progressMap,
         )
         assertEquals(listOf("a1", "a4"), presetRes.map { it.track.videoId })
+    }
+
+    @Test
+    fun lumenThemeUsesBrandTealAndSettingsAllowAdjacentHelperTogglesCleanly() {
+        assertEquals(Color(0xFF1FA6A0), LumenColors.Primary)
+
+        val defaultConfig = ShuffleRuleConfig(avoidSameArtistAdjacent = true)
+        assertFalse(isAllowAdjacentSameArtistChecked(defaultConfig))
+
+        val allowed = applyAllowAdjacentSameArtistToggle(defaultConfig, allowAdjacentSameArtist = true)
+        assertFalse(allowed.avoidSameArtistAdjacent)
+        assertTrue(isAllowAdjacentSameArtistChecked(allowed))
     }
 }

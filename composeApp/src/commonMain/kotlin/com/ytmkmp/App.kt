@@ -83,6 +83,7 @@ import com.ytmkmp.ui.HistoryScreen
 import com.ytmkmp.ui.HomeScreen
 import com.ytmkmp.ui.ImageMemoryCache
 import com.ytmkmp.ui.LibraryScreen
+import com.ytmkmp.ui.LumenColors
 import com.ytmkmp.ui.MiniPlayerBar
 import com.ytmkmp.ui.NowPlayingScreen
 import com.ytmkmp.ui.SearchScreen
@@ -498,8 +499,11 @@ fun YtmKmpApp(
                             )
 
                             if (!isWide) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                                HorizontalDivider(thickness = 0.5.dp, color = LumenColors.Border)
+                                NavigationBar(
+                                    containerColor = LumenColors.Canvas,
+                                    tonalElevation = 0.dp,
+                                ) {
                                     AppTab.entries.forEach { tab ->
                                         val icon = when (tab) {
                                             AppTab.HOME -> Icons.Default.Home
@@ -515,8 +519,8 @@ fun YtmKmpApp(
                                                 activeTab = tab
                                             },
                                             colors = NavigationBarItemDefaults.colors(
-                                                selectedIconColor = Color(0xFF2EE573),
-                                                selectedTextColor = Color(0xFF2EE573),
+                                                selectedIconColor = LumenColors.Primary,
+                                                selectedTextColor = LumenColors.Primary,
                                                 indicatorColor = Color.Transparent,
                                                 unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -549,8 +553,8 @@ fun YtmKmpApp(
                                         activeTab = tab
                                     },
                                     colors = NavigationRailItemDefaults.colors(
-                                        selectedIconColor = Color(0xFF2EE573),
-                                        selectedTextColor = Color(0xFF2EE573),
+                                        selectedIconColor = LumenColors.Primary,
+                                        selectedTextColor = LumenColors.Primary,
                                         indicatorColor = Color.Transparent,
                                         unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                         unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1220,7 +1224,6 @@ fun YtmKmpApp(
                                         }
                                         ok
                                     },
-                                    onDesktopRemoteFeedback = ::showMessage,
                                 )
                             }
                         }

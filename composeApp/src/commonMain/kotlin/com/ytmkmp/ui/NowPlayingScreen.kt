@@ -1,7 +1,5 @@
 package com.ytmkmp.ui
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -82,7 +80,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
@@ -148,12 +145,6 @@ fun NowPlayingScreen(
     val track = state.currentTrack ?: return
     var activeTab by remember { mutableStateOf(NowPlayingTab.PLAYER) }
     var rightSideTab by remember { mutableStateOf(NowPlayingTab.QUEUE) }
-    var dominantColor by remember(track.videoId) { mutableStateOf(Color(0xFF064E3B)) }
-
-    val animatedBgTop by animateColorAsState(
-        targetValue = dominantColor,
-        animationSpec = tween(durationMillis = 550),
-    )
 
     LaunchedEffect(activeTab, rightSideTab, track.videoId) {
         val viewingLyrics = (!isWideScreen && activeTab == NowPlayingTab.LYRICS) ||
@@ -166,15 +157,7 @@ fun NowPlayingScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        animatedBgTop,
-                        Color(0xFF0B0F14),
-                        Color(0xFF0B0F14),
-                    ),
-                ),
-            ),
+            .background(LumenColors.Canvas),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Top Header Bar with Song / Video Toggle
@@ -192,7 +175,7 @@ fun NowPlayingScreen(
                 // Song / Video Segmented Toggle (flat 6.dp corners)
                 Surface(
                     shape = RoundedCornerShape(6.dp),
-                    color = Color(0xFF1A212B),
+                    color = LumenColors.SurfaceElevated,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 ) {
                     Row(
@@ -327,9 +310,7 @@ fun NowPlayingScreen(
                         progressFlow = progressFlow,
                         sleepTimerFlow = sleepTimerFlow,
                         artworkSize = 270.dp,
-                        onBitmapLoaded = { bmp ->
-                            if (bmp != null) dominantColor = extractDominantColor(bmp)
-                        },
+                        onBitmapLoaded = { _ -> },
                         onTogglePlayPause = onTogglePlayPause,
                         onPrevious = onPrevious,
                         onNext = onNext,
@@ -349,12 +330,12 @@ fun NowPlayingScreen(
                     )
 
                     Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-                        shape = RoundedCornerShape(12.dp),
+                        color = LumenColors.Surface,
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
+                            .border(0.5.dp, LumenColors.Border, RoundedCornerShape(8.dp)),
                     ) {
                         Column(modifier = Modifier.fillMaxSize()) {
                             Row(
@@ -416,9 +397,7 @@ fun NowPlayingScreen(
                             progressFlow = progressFlow,
                             sleepTimerFlow = sleepTimerFlow,
                             artworkSize = 230.dp,
-                            onBitmapLoaded = { bmp ->
-                                if (bmp != null) dominantColor = extractDominantColor(bmp)
-                            },
+                            onBitmapLoaded = { _ -> },
                             onTogglePlayPause = onTogglePlayPause,
                             onPrevious = onPrevious,
                             onNext = onNext,
@@ -521,9 +500,9 @@ private fun PlayerControlsPanel(
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp)
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF0B0F14))
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp)),
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(LumenColors.Canvas)
+                    .border(0.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp)),
             ) {
                 PlatformVideoSurface(
                     engine = audioEngine,
@@ -535,7 +514,7 @@ private fun PlayerControlsPanel(
                 url = track.resolvedThumbnailUrl,
                 contentDescription = track.title,
                 size = artworkSize,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(8.dp),
                 fallbackUrl = if (!track.isDemoTrack) "https://i.ytimg.com/vi/${track.videoId}/hqdefault.jpg" else null,
                 onBitmapLoaded = onBitmapLoaded,
             )

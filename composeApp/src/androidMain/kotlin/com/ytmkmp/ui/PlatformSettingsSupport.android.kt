@@ -14,10 +14,6 @@ fun initPlatformSettingsContext(context: Context) {
     settingsAppContext = context.applicationContext
 }
 
-actual fun isDesktopSettingsEnvironment(): Boolean = false
-
-actual fun openOrCopyDesktopRemoteUrl(url: String): Boolean = false
-
 actual fun isAndroidBatteryOptimizationAvailable(): Boolean =
     Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
 
