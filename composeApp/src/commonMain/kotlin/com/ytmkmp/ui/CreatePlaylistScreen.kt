@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -242,6 +243,7 @@ fun CreatePlaylistScreen(
                 OutlinedButton(
                     onClick = { showReviewDialog = true },
                     enabled = selectedList.isNotEmpty(),
+                    shape = RoundedCornerShape(6.dp),
                 ) {
                     Icon(
                         Icons.AutoMirrored.Filled.List,
@@ -252,6 +254,7 @@ fun CreatePlaylistScreen(
                 }
                 Button(
                     enabled = title.isNotBlank() && !creating,
+                    shape = RoundedCornerShape(6.dp),
                     onClick = {
                         if (!authenticated) {
                             onRequireAuth()
@@ -361,6 +364,7 @@ private fun BatchSearchPane(
                     if (!authenticated) onRequireAuth() else onSearch()
                 },
                 enabled = !searching && (query.isNotBlank() || !authenticated),
+                shape = RoundedCornerShape(6.dp),
             ) {
                 Text(if (authenticated) "Tìm" else "Đăng nhập")
             }

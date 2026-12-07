@@ -1,9 +1,12 @@
 package com.ytmkmp.ui
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 
 private val YtmDarkColors = darkColorScheme(
     primary = Color(0xFF2EE573),
@@ -23,10 +26,19 @@ private val YtmDarkColors = darkColorScheme(
     onError = Color(0xFFFFFFFF),
 )
 
+private val YtmFlatShapes = Shapes(
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(6.dp),
+    medium = RoundedCornerShape(6.dp),
+    large = RoundedCornerShape(6.dp),
+    extraLarge = RoundedCornerShape(6.dp),
+)
+
 @Composable
 fun YtmAppTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = YtmDarkColors,
+        shapes = YtmFlatShapes,
         content = content,
     )
 }

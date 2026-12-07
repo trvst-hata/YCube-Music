@@ -40,7 +40,7 @@ jobs:
         run: |
           chmod +x gradlew && ./gradlew :composeApp:testDebugUnitTest :composeApp:assembleRelease --stacktrace
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.27"; fi
+          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.28"; fi
           APK_COUNT=$(ls -1 composeApp/build/outputs/apk/release/*.apk | wc -l)
           if [ "$APK_COUNT" -ne 1 ]; then
             echo "ERROR: Expected exactly 1 Universal APK, found $APK_COUNT:"

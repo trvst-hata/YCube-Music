@@ -1,6 +1,7 @@
 package com.ytmkmp.ui
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -1105,6 +1107,7 @@ private fun TrackListPane(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         val hasResume = !hasActiveFilter && activeStats.resumeState != null && activeStats.resumeState.positionMs > 5_000L
+                        val flatActionShape = RoundedCornerShape(6.dp)
                         Button(
                             onClick = {
                                 if (hasActiveFilter && onPlayFilteredTracks != null) {
@@ -1114,7 +1117,13 @@ private fun TrackListPane(
                                 }
                             },
                             enabled = !busy && visibleEntries.isNotEmpty(),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = flatActionShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF2EE573),
+                                contentColor = Color(0xFF07110D),
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.height(38.dp),
                         ) {
                             Icon(
                                 Icons.Default.PlayArrow,
@@ -1132,7 +1141,14 @@ private fun TrackListPane(
                                 }
                             },
                             enabled = !busy && visibleEntries.isNotEmpty(),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            shape = flatActionShape,
+                            border = BorderStroke(0.5.dp, Color(0xFF2A3441)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = Color(0xFF151B23),
+                                contentColor = MaterialTheme.colorScheme.onBackground,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(38.dp),
                         ) {
                             Icon(
                                 Icons.Default.Shuffle,
@@ -1195,6 +1211,7 @@ private fun TrackListPane(
                                 inPlaylistQuery = ""
                                 appliedFilter = AdvancedPlaylistFilterState()
                             },
+                            shape = RoundedCornerShape(6.dp),
                         ) {
                             Text("Xóa bộ lọc")
                         }
@@ -1257,7 +1274,9 @@ private fun TrackListPane(
                                     fontFamily = FontFamily.Monospace,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.width(28.dp),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.widthIn(min = 38.dp),
                                 )
                             },
                             trailingContent = {
@@ -1391,7 +1410,10 @@ private fun TrackListPane(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.align(Alignment.CenterVertically),
                     )
-                    OutlinedButton(onClick = onClearSelection) {
+                    OutlinedButton(
+                        onClick = onClearSelection,
+                        shape = RoundedCornerShape(6.dp),
+                    ) {
                         Text("Bỏ chọn", maxLines = 1)
                     }
                     if (selectedTrackIds.size == 1 && activeStats != null) {
@@ -1400,6 +1422,7 @@ private fun TrackListPane(
                         if (selectedSingle != null && singleIdx > 0) {
                             OutlinedButton(
                                 enabled = !busy,
+                                shape = RoundedCornerShape(6.dp),
                                 onClick = {
                                     onClearSelection()
                                     onMarkAllPreviousWatched(activeStats.playlist.id, selectedSingle)
@@ -1413,6 +1436,7 @@ private fun TrackListPane(
                         Button(
                             onClick = { onShowPushMenuChange(true) },
                             enabled = targets.isNotEmpty() && !busy,
+                            shape = RoundedCornerShape(6.dp),
                         ) {
                             Text("Đẩy sang Playlist", maxLines = 1)
                         }
@@ -1434,6 +1458,7 @@ private fun TrackListPane(
                     Button(
                         onClick = onRequestDeleteSelected,
                         enabled = !busy,
+                        shape = RoundedCornerShape(6.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = MaterialTheme.colorScheme.onError,
@@ -1533,6 +1558,7 @@ private fun TwoStepDeleteConfirmDialog(
             if (step == 1) {
                 Button(
                     onClick = { step = 2 },
+                    shape = RoundedCornerShape(6.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError,
@@ -1544,6 +1570,7 @@ private fun TwoStepDeleteConfirmDialog(
                 Button(
                     enabled = ackChecked,
                     onClick = onConfirmed,
+                    shape = RoundedCornerShape(6.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError,
@@ -1639,6 +1666,7 @@ private fun ImportPlaylistUrlDialog(
                         Button(
                             onClick = { triggerSearch() },
                             enabled = queryOrUrl.isNotBlank() && !searching && !busy,
+                            shape = RoundedCornerShape(6.dp),
                         ) {
                             Text("Tìm")
                         }
@@ -1737,6 +1765,7 @@ private fun ImportPlaylistUrlDialog(
                                     OutlinedButton(
                                         onClick = { onImport(item.browseId, false, item.title, privacy) },
                                         enabled = !busy,
+                                        shape = RoundedCornerShape(6.dp),
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                     ) {
                                         Icon(Icons.Default.BookmarkAdd, contentDescription = "Lưu về máy")
@@ -1765,6 +1794,7 @@ private fun ImportPlaylistUrlDialog(
             if (detectedPlaylistId != null) {
                 Button(
                     enabled = !busy && (!saveToAccount || authenticated),
+                    shape = RoundedCornerShape(6.dp),
                     onClick = {
                         onImport(
                             queryOrUrl.trim(),

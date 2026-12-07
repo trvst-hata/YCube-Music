@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -190,9 +189,9 @@ fun NowPlayingScreen(
                     Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Thu gọn")
                 }
 
-                // Song / Video Pill Segmented Toggle (YouTube Music style)
+                // Song / Video Segmented Toggle (flat 6.dp corners)
                 Surface(
-                    shape = CircleShape,
+                    shape = RoundedCornerShape(6.dp),
                     color = Color(0xFF1A212B),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 ) {
@@ -202,10 +201,10 @@ fun NowPlayingScreen(
                     ) {
                         val audioActive = !state.videoMode
                         Surface(
-                            shape = CircleShape,
+                            shape = RoundedCornerShape(6.dp),
                             color = if (audioActive) MaterialTheme.colorScheme.primary else Color.Transparent,
                             modifier = Modifier
-                                .clip(CircleShape)
+                                .clip(RoundedCornerShape(6.dp))
                                 .clickable { if (state.videoMode) onToggleVideoMode() },
                         ) {
                             Row(
@@ -231,10 +230,10 @@ fun NowPlayingScreen(
                         val videoEnabled = !track.isDemoTrack
                         val videoActive = state.videoMode && videoEnabled
                         Surface(
-                            shape = CircleShape,
+                            shape = RoundedCornerShape(6.dp),
                             color = if (videoActive) MaterialTheme.colorScheme.primary else Color.Transparent,
                             modifier = Modifier
-                                .clip(CircleShape)
+                                .clip(RoundedCornerShape(6.dp))
                                 .clickable(enabled = videoEnabled) { if (!state.videoMode) onToggleVideoMode() },
                         ) {
                             Row(
@@ -592,6 +591,7 @@ private fun PlayerControlsPanel(
         ) {
             OutlinedButton(
                 onClick = { onSeekByMs(-10_000L) },
+                shape = RoundedCornerShape(6.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 Icon(Icons.Default.Replay10, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -600,6 +600,7 @@ private fun PlayerControlsPanel(
             }
             OutlinedButton(
                 onClick = { onSeekByMs(10_000L) },
+                shape = RoundedCornerShape(6.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 Icon(Icons.Default.Forward10, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -608,6 +609,7 @@ private fun PlayerControlsPanel(
             }
             OutlinedButton(
                 onClick = { onSeekByMs(30_000L) },
+                shape = RoundedCornerShape(6.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 Icon(Icons.Default.Forward30, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -648,7 +650,7 @@ private fun PlayerControlsPanel(
             }
 
             Surface(
-                shape = CircleShape,
+                shape = RoundedCornerShape(6.dp),
                 color = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier
@@ -776,6 +778,7 @@ private fun PlayerControlsPanel(
             Box {
                 OutlinedButton(
                     onClick = { showSpeedMenu = true },
+                    shape = RoundedCornerShape(6.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 ) {
                     Text(
@@ -819,6 +822,7 @@ private fun PlayerControlsPanel(
                 )
                 OutlinedButton(
                     onClick = { onAdvanceCycle(pid) },
+                    shape = RoundedCornerShape(6.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 ) {
                     Text("Qua cycle mới", maxLines = 1)
@@ -1117,7 +1121,10 @@ private fun LyricsPanel(
                     textAlign = TextAlign.Center,
                 )
                 Spacer(modifier = Modifier.height(12.dp))
-                OutlinedButton(onClick = onReload) {
+                OutlinedButton(
+                    onClick = onReload,
+                    shape = RoundedCornerShape(6.dp),
+                ) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
                     Text("Tải lại")
                 }

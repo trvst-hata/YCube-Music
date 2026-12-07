@@ -94,9 +94,9 @@ fun SleepTimerCompactBadge(
         }
         Surface(
             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-            shape = RoundedCornerShape(999.dp),
+            shape = RoundedCornerShape(6.dp),
             modifier = modifier
-                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+                .border(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
                 .clickable(onClick = onClick),
         ) {
             Row(
@@ -220,6 +220,7 @@ fun SleepTimerDialog(
                                 ) {
                                     OutlinedButton(
                                         onClick = onExtendFiveMinutes,
+                                        shape = RoundedCornerShape(6.dp),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                     ) {
                                         Text("+5 phút", fontFamily = FontFamily.Monospace)
@@ -321,6 +322,7 @@ fun SleepTimerDialog(
                     Button(
                         onClick = { submitCustom() },
                         enabled = customMinutesInput.isNotBlank(),
+                        shape = RoundedCornerShape(6.dp),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                     ) {
                         Text("Đặt")
@@ -347,6 +349,7 @@ fun SleepTimerDialog(
                         onCancel()
                         onDismiss()
                     },
+                    shape = RoundedCornerShape(6.dp),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.error,
                     ),

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -90,15 +91,22 @@ fun FallbackCookieInputCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 if (onBackToWebView != null) {
-                    OutlinedButton(onClick = onBackToWebView) {
+                    OutlinedButton(
+                        onClick = onBackToWebView,
+                        shape = RoundedCornerShape(6.dp),
+                    ) {
                         Text("Mở WebView")
                     }
                 }
                 Spacer(modifier = Modifier.weight(1f))
-                OutlinedButton(onClick = onDismiss) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(6.dp),
+                ) {
                     Text("Đóng")
                 }
                 Button(
+                    shape = RoundedCornerShape(6.dp),
                     onClick = {
                         val parsed = parseCookieInput(rawInput)
                         if (parsed == null) {

@@ -571,11 +571,17 @@ fun SearchScreen(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.align(Alignment.CenterVertically),
                     )
-                    OutlinedButton(onClick = { showReviewDialog = true }) {
+                    OutlinedButton(
+                        onClick = { showReviewDialog = true },
+                        shape = RoundedCornerShape(6.dp),
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
                         Text("Xem lại", maxLines = 1)
                     }
-                    Button(onClick = onOpenCreatePlaylistWithSelected) {
+                    Button(
+                        onClick = onOpenCreatePlaylistWithSelected,
+                        shape = RoundedCornerShape(6.dp),
+                    ) {
                         Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
                         Text("Tạo Playlist Mới", maxLines = 1)
                     }
@@ -597,7 +603,10 @@ private fun SearchLoadMoreFooter(
         if (loadingMore) {
             CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.padding(4.dp))
         } else {
-            OutlinedButton(onClick = onLoadMore) {
+            OutlinedButton(
+                onClick = onLoadMore,
+                shape = RoundedCornerShape(6.dp),
+            ) {
                 Text("Tải thêm kết quả")
             }
         }
@@ -649,6 +658,7 @@ private fun PlaylistSearchCard(
                     }
                 },
                 enabled = !busy,
+                shape = RoundedCornerShape(6.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 Icon(

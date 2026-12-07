@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -293,7 +294,10 @@ fun HistoryScreen(
                             textAlign = TextAlign.Center,
                         )
                         if (searchQuery.isNotBlank() && actualHistory.isNotEmpty()) {
-                            OutlinedButton(onClick = { searchQuery = "" }) {
+                            OutlinedButton(
+                                onClick = { searchQuery = "" },
+                                shape = RoundedCornerShape(6.dp),
+                            ) {
                                 Text("Xóa bộ lọc")
                             }
                         }

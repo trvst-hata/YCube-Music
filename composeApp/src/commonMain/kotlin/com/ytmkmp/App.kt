@@ -27,8 +27,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -45,6 +47,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.ytmkmp.api.InnerTubeClient
@@ -511,6 +514,13 @@ fun YtmKmpApp(
                                                 showSearchScreen = false
                                                 activeTab = tab
                                             },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = Color(0xFF2EE573),
+                                                selectedTextColor = Color(0xFF2EE573),
+                                                indicatorColor = Color.Transparent,
+                                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            ),
                                             icon = { Icon(icon, contentDescription = tab.label) },
                                             label = { Text(tab.label, maxLines = 1) },
                                         )
@@ -538,6 +548,13 @@ fun YtmKmpApp(
                                         showSearchScreen = false
                                         activeTab = tab
                                     },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = Color(0xFF2EE573),
+                                        selectedTextColor = Color(0xFF2EE573),
+                                        indicatorColor = Color.Transparent,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    ),
                                     icon = { Icon(icon, contentDescription = tab.label) },
                                     label = { Text(tab.label) },
                                 )
