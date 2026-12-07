@@ -1,12 +1,12 @@
+@file:OptIn(ExperimentalFoundationStyleApi::class)
+
 package com.ytmkmp.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.style.ExperimentalFoundationStyleApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.AccountCircle
@@ -22,16 +23,9 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -42,12 +36,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.data.PlaylistStats
 import com.ytmkmp.db.PlaybackHistory
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnButton
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmpty
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmptyContent
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmptyDescription
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmptyHeader
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmptyTitle
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnProgress
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnSeparator
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnSpinner
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnText
+import io.github.ronjunevaldoz.shadcncompose.styles.ButtonSize
+import io.github.ronjunevaldoz.shadcncompose.styles.ButtonVariant
 
 @Composable
 fun HomeScreen(
@@ -71,7 +75,6 @@ fun HomeScreen(
     onOpenCreatePlaylist: () -> Unit = {},
     onOpenAuth: () -> Unit,
 ) {
-    // Keep unused legacy callbacks cleanly referenced without unused warnings when signature is shared
     @Suppress("UNUSED_VARIABLE")
     val keepCompatRefs = playlists.size + recentHistory.size +
         onResumePlaylist.hashCode() + onPlayHistoryItem.hashCode() + onOpenCreatePlaylist.hashCode()
@@ -93,7 +96,11 @@ fun HomeScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(LumenColors.Canvas),
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -102,43 +109,53 @@ fun HomeScreen(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             YCubeBrandTitle(modifier = Modifier.weight(1f))
-            IconButton(
+            ShadcnButton(
                 onClick = onOpenSearch,
-                modifier = Modifier.size(38.dp).testTag("home_search_button"),
+                variant = ButtonVariant.Ghost,
+                size = ButtonSize.Icon,
+                style = YtmShadcnStyles.ghostIconButton,
+                modifier = Modifier.testTag("home_search_button"),
             ) {
                 Icon(
                     Icons.Default.Search,
                     contentDescription = "Tìm kiếm",
-                    tint = MaterialTheme.colorScheme.onBackground,
+                    tint = LumenColors.TextPrimary,
+                    modifier = Modifier.size(20.dp),
                 )
             }
-            IconButton(
+            ShadcnButton(
                 onClick = onRefreshRecommendations,
-                modifier = Modifier.size(38.dp),
+                variant = ButtonVariant.Ghost,
+                size = ButtonSize.Icon,
+                style = YtmShadcnStyles.ghostIconButton,
             ) {
                 Icon(
                     Icons.Default.Refresh,
                     contentDescription = "Làm mới",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = LumenColors.TextMuted,
+                    modifier = Modifier.size(20.dp),
                 )
             }
             if (!authenticated) {
-                IconButton(
+                ShadcnButton(
                     onClick = onOpenAuth,
-                    modifier = Modifier.size(38.dp),
+                    variant = ButtonVariant.Ghost,
+                    size = ButtonSize.Icon,
+                    style = YtmShadcnStyles.ghostIconButton,
                 ) {
                     Icon(
                         Icons.Default.AccountCircle,
                         contentDescription = "Đăng nhập",
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = LumenColors.Primary,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
         }
-        HorizontalDivider(thickness = 0.5.dp, color = LumenColors.Border)
+        ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border))
 
         if (loadingHome && recommendations.isEmpty()) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
+            ShadcnProgress(value = 0.5f, modifier = Modifier.fillMaxWidth().height(2.dp))
         }
 
         if (!loadingHome && recommendations.isEmpty()) {
@@ -146,19 +163,25 @@ fun HomeScreen(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.fillMaxSize().padding(24.dp),
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = if (authenticated) {
-                            "Chưa tải được đề xuất trang chủ."
-                        } else {
-                            "Đăng nhập hoặc thử làm mới để xem đề xuất YouTube."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    TextButton(onClick = onRefreshRecommendations) {
-                        Text("Thử tải lại")
+                ShadcnEmpty {
+                    ShadcnEmptyHeader {
+                        ShadcnEmptyTitle("Chưa có đề xuất")
+                        ShadcnEmptyDescription(
+                            if (authenticated) {
+                                "Chưa tải được đề xuất trang chủ."
+                            } else {
+                                "Đăng nhập hoặc thử làm mới để xem đề xuất YouTube."
+                            },
+                        )
+                    }
+                    ShadcnEmptyContent {
+                        ShadcnButton(
+                            onClick = onRefreshRecommendations,
+                            size = ButtonSize.Sm,
+                            style = YtmShadcnStyles.primaryButton,
+                        ) {
+                            ShadcnText("Thử tải lại", color = LumenColors.OnPrimary)
+                        }
                     }
                 }
             }
@@ -191,14 +214,16 @@ fun HomeScreen(
                         onClick = { onPlayQueue(recommendations, index) },
                         trailingContent = {
                             Box {
-                                IconButton(
+                                ShadcnButton(
                                     onClick = { openRecommendationMenuId = track.videoId },
-                                    modifier = Modifier.size(34.dp),
+                                    variant = ButtonVariant.Ghost,
+                                    size = ButtonSize.Icon,
+                                    style = YtmShadcnStyles.ghostIconButton,
                                 ) {
                                     Icon(
                                         Icons.Default.MoreVert,
                                         contentDescription = "Thao tác",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = LumenColors.TextMuted,
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
@@ -211,10 +236,10 @@ fun HomeScreen(
                                             Icon(
                                                 Icons.Default.PlayArrow,
                                                 contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
+                                                tint = LumenColors.Primary,
                                             )
                                         },
-                                        text = { Text("Phát ngay") },
+                                        text = { ShadcnText("Phát ngay", color = LumenColors.TextPrimary) },
                                         onClick = {
                                             openRecommendationMenuId = null
                                             onPlayQueue(recommendations, index)
@@ -225,9 +250,10 @@ fun HomeScreen(
                                             Icon(
                                                 Icons.AutoMirrored.Filled.QueueMusic,
                                                 contentDescription = null,
+                                                tint = LumenColors.TextPrimary,
                                             )
                                         },
-                                        text = { Text("Thêm vào hàng đợi") },
+                                        text = { ShadcnText("Thêm vào hàng đợi", color = LumenColors.TextPrimary) },
                                         onClick = {
                                             openRecommendationMenuId = null
                                             onEnqueueRemoteTrack(track)
@@ -237,7 +263,7 @@ fun HomeScreen(
                             }
                         },
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border.copy(alpha = 0.45f)))
                 }
 
                 if (loadingMore) {
@@ -246,7 +272,7 @@ fun HomeScreen(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
                         ) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                            ShadcnSpinner(modifier = Modifier.size(22.dp))
                         }
                     }
                 }

@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.style.ExperimentalFoundationStyleApi::class)
+
 package com.ytmkmp
 
 import androidx.compose.foundation.background
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -22,6 +25,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.HorizontalDivider
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnSeparator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -499,7 +503,7 @@ fun YtmKmpApp(
                             )
 
                             if (!isWide) {
-                                HorizontalDivider(thickness = 0.5.dp, color = LumenColors.Border)
+                                ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border))
                                 NavigationBar(
                                     containerColor = LumenColors.Canvas,
                                     tonalElevation = 0.dp,

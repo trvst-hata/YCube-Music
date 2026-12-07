@@ -30,7 +30,6 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
-import com.ytmkmp.MainActivity
 import com.ytmkmp.ui.ImageMemoryCache
 import okhttp3.OkHttpClient
 import java.io.File
@@ -319,7 +318,8 @@ class PlaybackService : MediaSessionService() {
         val sessionIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java).apply {
+            Intent().apply {
+                setClassName(packageName, "com.ytmkmp.MainActivity")
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,

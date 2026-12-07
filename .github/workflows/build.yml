@@ -19,6 +19,12 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Ensure Android SDK Platform 37
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" || true
+          if [ -d "$ANDROID_HOME/platforms/android-37.0" ] && [ ! -e "$ANDROID_HOME/platforms/android-37" ]; then
+            ln -s "$ANDROID_HOME/platforms/android-37.0" "$ANDROID_HOME/platforms/android-37"
+          fi
       - name: Configure persistent APK signing keystore
         env:
           SECRET_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -38,9 +44,9 @@ jobs:
           fi
       - name: Build Android Universal Release APK
         run: |
-          chmod +x gradlew && ./gradlew :composeApp:testDebugUnitTest :composeApp:assembleRelease --stacktrace
+          chmod +x gradlew && ./gradlew :shared:testAndroidHostTest :composeApp:testDebugUnitTest :composeApp:assembleRelease --stacktrace
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.30"; fi
+          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.0.31"; fi
           APK_COUNT=$(ls -1 composeApp/build/outputs/apk/release/*.apk | wc -l)
           if [ "$APK_COUNT" -ne 1 ]; then
             echo "ERROR: Expected exactly 1 Universal APK, found $APK_COUNT:"

@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalFoundationStyleApi::class)
+
 package com.ytmkmp.ui
 
 import androidx.compose.foundation.background
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.style.ExperimentalFoundationStyleApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -29,13 +32,7 @@ import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -56,6 +53,17 @@ import com.ytmkmp.db.PlaybackHistory
 import com.ytmkmp.player.SleepTimerMode
 import com.ytmkmp.player.SleepTimerState
 import com.ytmkmp.shuffle.ShuffleRuleConfig
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnBadge
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnButton
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnProgress
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnSeparator
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnSlider
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnSwitch
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnText
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnTextStyle
+import io.github.ronjunevaldoz.shadcncompose.styles.BadgeVariant
+import io.github.ronjunevaldoz.shadcncompose.styles.ButtonSize
+import io.github.ronjunevaldoz.shadcncompose.styles.ButtonVariant
 import kotlinx.coroutines.flow.StateFlow
 
 enum class SettingsCategory(val title: String) {
@@ -73,6 +81,7 @@ fun applyAllowAdjacentSameArtistToggle(
     allowAdjacentSameArtist: Boolean,
 ): ShuffleRuleConfig = config.copy(avoidSameArtistAdjacent = !allowAdjacentSameArtist)
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun SettingsScreen(
     session: AuthSession?,
@@ -119,7 +128,7 @@ fun SettingsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
+                .background(LumenColors.Canvas),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -130,14 +139,18 @@ fun SettingsScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 YCubeBrandTitle()
-                Text(
-                    text = "Cài đặt",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = LumenColors.TextMuted,
-                )
+                ShadcnBadge(
+                    variant = BadgeVariant.Outline,
+                    style = YtmShadcnStyles.badgeFlatMuted,
+                ) {
+                    ShadcnText(
+                        text = "Cài đặt",
+                        style = ShadcnTextStyle.LabelMedium,
+                        color = LumenColors.TextMuted,
+                    )
+                }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = LumenColors.Border)
+            ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border))
             LazyColumn(
                 contentPadding = PaddingValues(vertical = 4.dp),
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -148,6 +161,7 @@ fun SettingsScreen(
                         title = category.title,
                         onClick = { selectedCategory = category },
                     )
+                    ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border.copy(alpha = 0.45f)))
                 }
                 if (showBatteryOptimizationSetting) {
                     item("unrestricted_background") {
@@ -167,31 +181,39 @@ fun SettingsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
+                .background(LumenColors.Canvas),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 56.dp)
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
-                IconButton(onClick = { selectedCategory = null }) {
+                ShadcnButton(
+                    onClick = { selectedCategory = null },
+                    variant = ButtonVariant.Ghost,
+                    size = ButtonSize.Icon,
+                    style = YtmShadcnStyles.ghostIconButton,
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Quay lại cài đặt",
+                        tint = LumenColors.TextPrimary,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
                 Spacer(modifier = Modifier.width(4.dp))
-                Text(
+                ShadcnText(
                     text = activeCategory.title,
-                    fontSize = 18.sp,
+                    style = ShadcnTextStyle.TitleLarge,
+                    color = LumenColors.TextPrimary,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+            ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border))
 
             LazyColumn(
                 contentPadding = PaddingValues(vertical = 8.dp),
@@ -226,6 +248,7 @@ fun SettingsScreen(
                                     onSaveRules(currentRuleConfig().copy(cycleEnabled = checked))
                                 },
                             )
+                            ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border.copy(alpha = 0.45f)))
                         }
                         item("shuffle_low_play") {
                             FlatSwitchRow(
@@ -237,6 +260,7 @@ fun SettingsScreen(
                                     onSaveRules(currentRuleConfig().copy(preferLowPlayCount = checked))
                                 },
                             )
+                            ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border.copy(alpha = 0.45f)))
                         }
                         item("shuffle_artist_repeat") {
                             FlatSwitchRow(
@@ -249,26 +273,34 @@ fun SettingsScreen(
                                     onSaveRules(updated)
                                 },
                             )
+                            ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border.copy(alpha = 0.45f)))
                         }
                         item("shuffle_cooldown") {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
                             ) {
-                                Text(
-                                    text = "Chặn lặp lại bài vừa nghe gần đây",
-                                    fontSize = 16.sp,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "$cooldownCount bài",
-                                    fontSize = 13.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Slider(
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    ShadcnText(
+                                        text = "Chặn lặp lại bài vừa nghe gần đây",
+                                        style = ShadcnTextStyle.BodyLarge,
+                                        color = LumenColors.TextPrimary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "$cooldownCount bài",
+                                        fontSize = 13.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = LumenColors.Primary,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                ShadcnSlider(
                                     value = cooldownCount.toFloat(),
                                     onValueChange = { raw ->
                                         val nextCount = raw.toInt()
@@ -279,6 +311,7 @@ fun SettingsScreen(
                                     },
                                     valueRange = 0f..25f,
                                     steps = 24,
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
                             }
                         }
@@ -303,6 +336,7 @@ fun SettingsScreen(
                                 title = "Bộ nhớ đệm âm thanh",
                                 value = formatBytes(audioCacheBytes),
                             )
+                            ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border.copy(alpha = 0.45f)))
                         }
                         item("cache_images") {
                             FlatInfoRow(
@@ -311,9 +345,11 @@ fun SettingsScreen(
                             )
                         }
                         item("cache_clear") {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-                                modifier = Modifier.padding(vertical = 4.dp),
+                            ShadcnSeparator(
+                                modifier = Modifier
+                                    .padding(vertical = 4.dp)
+                                    .height(0.5.dp)
+                                    .background(LumenColors.Border.copy(alpha = 0.45f)),
                             )
                             FlatActionRow(
                                 icon = Icons.Outlined.DeleteSweep,
@@ -347,13 +383,13 @@ private fun SettingsCategoryRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.size(24.dp),
+            tint = LumenColors.Primary,
+            modifier = Modifier.size(22.dp),
         )
-        Text(
+        ShadcnText(
             text = title,
-            fontSize = 16.sp,
-            color = MaterialTheme.colorScheme.onBackground,
+            style = ShadcnTextStyle.BodyLarge,
+            color = LumenColors.TextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -371,9 +407,9 @@ private fun FlatActionRow(
     onClick: () -> Unit,
 ) {
     val contentTint = when {
-        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-        selected -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onBackground
+        !enabled -> LumenColors.TextMuted.copy(alpha = 0.5f)
+        selected -> LumenColors.Primary
+        else -> LumenColors.TextPrimary
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -388,19 +424,19 @@ private fun FlatActionRow(
             imageVector = icon,
             contentDescription = null,
             tint = contentTint,
-            modifier = Modifier.size(24.dp),
+            modifier = Modifier.size(22.dp),
         )
         Column(modifier = Modifier.weight(1f)) {
-            Text(
+            ShadcnText(
                 text = title,
-                fontSize = 16.sp,
+                style = ShadcnTextStyle.BodyLarge,
                 color = contentTint,
             )
             if (!subtitle.isNullOrBlank()) {
-                Text(
+                ShadcnText(
                     text = subtitle,
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = ShadcnTextStyle.BodySmall,
+                    color = LumenColors.TextMuted,
                 )
             }
         }
@@ -408,7 +444,7 @@ private fun FlatActionRow(
             Icon(
                 imageVector = Icons.Default.Check,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = LumenColors.Primary,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -431,19 +467,19 @@ private fun FlatSwitchRow(
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-            Text(
+            ShadcnText(
                 text = title,
-                fontSize = 16.sp,
-                color = MaterialTheme.colorScheme.onBackground,
+                style = ShadcnTextStyle.BodyLarge,
+                color = LumenColors.TextPrimary,
             )
             Spacer(modifier = Modifier.height(2.dp))
-            Text(
+            ShadcnText(
                 text = subtitle,
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = ShadcnTextStyle.BodySmall,
+                color = LumenColors.TextMuted,
             )
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        ShadcnSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
@@ -460,16 +496,16 @@ private fun FlatInfoRow(
             .heightIn(min = 52.dp)
             .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
-        Text(
+        ShadcnText(
             text = title,
-            fontSize = 16.sp,
-            color = MaterialTheme.colorScheme.onBackground,
+            style = ShadcnTextStyle.BodyLarge,
+            color = LumenColors.TextPrimary,
         )
         Text(
             text = value,
             fontSize = 13.sp,
             fontFamily = FontFamily.Monospace,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = LumenColors.TextMuted,
         )
     }
 }
@@ -491,11 +527,11 @@ private fun SleepTimerFlatList(
                     text = "Đang đếm ngược: ${formatSleepCountdown(timer.remainingMs)}",
                     fontSize = 13.sp,
                     fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = LumenColors.Primary,
                 )
                 Spacer(modifier = Modifier.height(6.dp))
-                LinearProgressIndicator(
-                    progress = { (timer.remainingMs.toFloat() / timer.totalDurationMs.toFloat()).coerceIn(0f, 1f) },
+                ShadcnProgress(
+                    value = (timer.remainingMs.toFloat() / timer.totalDurationMs.toFloat()).coerceIn(0f, 1f),
                     modifier = Modifier.fillMaxWidth().height(2.dp),
                 )
             }

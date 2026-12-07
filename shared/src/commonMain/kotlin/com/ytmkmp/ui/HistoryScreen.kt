@@ -1,28 +1,22 @@
+@file:OptIn(ExperimentalFoundationStyleApi::class, ExperimentalMaterial3Api::class)
+
 package com.ytmkmp.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.style.ExperimentalFoundationStyleApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -31,18 +25,11 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,15 +40,30 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.data.isActualWatchedHistoryItem
 import com.ytmkmp.db.PlaybackHistory
 import com.ytmkmp.player.isConsideredWatched
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnBadge
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnButton
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmpty
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmptyContent
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmptyDescription
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmptyHeader
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmptyMedia
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmptyTitle
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnSeparator
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnSpinner
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnText
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnTextField
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnTextStyle
+import io.github.ronjunevaldoz.shadcncompose.styles.BadgeVariant
+import io.github.ronjunevaldoz.shadcncompose.styles.ButtonSize
+import io.github.ronjunevaldoz.shadcncompose.styles.ButtonVariant
+import io.github.ronjunevaldoz.shadcncompose.styles.TextFieldVariant
 
 enum class HistoryFilterTab(val label: String) {
     LOCAL("Trên máy"),
@@ -120,22 +122,16 @@ fun WatchedStatusBadge(
     label: String = "Đã nghe",
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-        shape = MaterialTheme.shapes.extraSmall,
-        modifier = modifier.border(
-            1.dp,
-            MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f),
-            MaterialTheme.shapes.extraSmall,
-        ),
+    ShadcnBadge(
+        variant = BadgeVariant.Outline,
+        style = YtmShadcnStyles.badgeFlatMuted,
+        modifier = modifier,
     ) {
-        Text(
+        ShadcnText(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontFamily = FontFamily.Monospace,
-            color = MaterialTheme.colorScheme.secondary,
+            style = ShadcnTextStyle.LabelSmall,
+            color = LumenColors.TextMuted,
             maxLines = 1,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
         )
     }
 }
@@ -146,27 +142,20 @@ fun YouTubeWatchedBadge(
     modifier: Modifier = Modifier,
 ) {
     val label = if (percentWatched > 0) "Đã xem trên YT · $percentWatched%" else "Đã xem trên YT"
-    Surface(
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-        shape = MaterialTheme.shapes.extraSmall,
-        modifier = modifier.border(
-            1.dp,
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-            MaterialTheme.shapes.extraSmall,
-        ),
+    ShadcnBadge(
+        variant = BadgeVariant.Outline,
+        style = YtmShadcnStyles.badgeFlatAccent,
+        modifier = modifier,
     ) {
-        Text(
+        ShadcnText(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontFamily = FontFamily.Monospace,
-            color = MaterialTheme.colorScheme.primary,
+            style = ShadcnTextStyle.LabelSmall,
+            color = LumenColors.Primary,
             maxLines = 1,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
         )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
     historyItems: List<PlaybackHistory>,
@@ -193,69 +182,96 @@ fun HistoryScreen(
         filterUnifiedHistory(actualHistory, hideWatched = false, query = searchQuery)
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Unified History Header + Filter Controls (compact 18.dp spinner beside clear button)
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxWidth().wrapContentHeight(),
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(LumenColors.Canvas),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .wrapContentHeight()
+                .background(LumenColors.Canvas)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = "Lịch sử (${visibleItems.size})",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(start = 4.dp),
+                ShadcnText(
+                    text = "Lịch sử (${visibleItems.size})",
+                    style = ShadcnTextStyle.TitleLarge,
+                    color = LumenColors.TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(start = 4.dp),
+                )
+                if (syncingYouTubeHistory) {
+                    ShadcnSpinner(
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .size(18.dp)
+                            .testTag("history_sync_spinner"),
                     )
-                    if (syncingYouTubeHistory) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            modifier = Modifier
-                                .padding(end = 6.dp)
-                                .size(18.dp)
-                                .testTag("history_sync_spinner"),
+                }
+                if (actualHistory.isNotEmpty()) {
+                    ShadcnButton(
+                        onClick = onClearAllHistory,
+                        variant = ButtonVariant.Ghost,
+                        size = ButtonSize.Icon,
+                        style = YtmShadcnStyles.ghostIconButton,
+                    ) {
+                        Icon(
+                            Icons.Default.DeleteSweep,
+                            contentDescription = "Xóa tất cả",
+                            tint = LumenColors.Danger,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
-                    if (actualHistory.isNotEmpty()) {
-                        IconButton(onClick = onClearAllHistory) {
-                            Icon(
-                                Icons.Default.DeleteSweep,
-                                contentDescription = "Xóa tất cả",
-                                tint = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                    }
-                }
-
-                if (actualHistory.isNotEmpty()) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Lọc lịch sử...") },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(Icons.Default.Clear, contentDescription = "Xóa từ khóa tìm kiếm")
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
             }
+
+            if (actualHistory.isNotEmpty()) {
+                ShadcnTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = "Lọc lịch sử...",
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            tint = LumenColors.TextMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Clear,
+                                    contentDescription = "Xóa từ khóa tìm kiếm",
+                                    tint = LumenColors.TextMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    variant = TextFieldVariant.Default,
+                    style = YtmShadcnStyles.flatInput,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border))
 
         PullToRefreshBox(
             isRefreshing = userPullRefreshing,
@@ -270,35 +286,37 @@ fun HistoryScreen(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.fillMaxSize().padding(24.dp),
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            Icons.Default.History,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        val emptyMsg = when {
-                            searchQuery.isNotBlank() && actualHistory.isNotEmpty() ->
-                                "Không tìm thấy mục nào khớp \"$searchQuery\"."
-                            !authenticated ->
-                                "Chưa có lịch sử phát. Đăng nhập để đồng bộ lịch sử YouTube theo thời gian thực."
-                            else ->
-                                "Chưa có lịch sử phát."
+                    ShadcnEmpty {
+                        ShadcnEmptyHeader {
+                            ShadcnEmptyMedia {
+                                Icon(
+                                    Icons.Default.History,
+                                    contentDescription = null,
+                                    tint = LumenColors.TextMuted,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            val emptyMsg = when {
+                                searchQuery.isNotBlank() && actualHistory.isNotEmpty() ->
+                                    "Không tìm thấy mục nào khớp \"$searchQuery\"."
+                                !authenticated ->
+                                    "Chưa có lịch sử phát. Đăng nhập để đồng bộ lịch sử YouTube theo thời gian thực."
+                                else ->
+                                    "Chưa có lịch sử phát."
+                            }
+                            ShadcnEmptyTitle("Lịch sử trống")
+                            ShadcnEmptyDescription(emptyMsg)
                         }
-                        Text(
-                            text = emptyMsg,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
                         if (searchQuery.isNotBlank() && actualHistory.isNotEmpty()) {
-                            OutlinedButton(
-                                onClick = { searchQuery = "" },
-                                shape = RoundedCornerShape(6.dp),
-                            ) {
-                                Text("Xóa bộ lọc")
+                            ShadcnEmptyContent {
+                                ShadcnButton(
+                                    onClick = { searchQuery = "" },
+                                    variant = ButtonVariant.Outline,
+                                    size = ButtonSize.Sm,
+                                    style = YtmShadcnStyles.secondaryButton,
+                                ) {
+                                    ShadcnText("Xóa bộ lọc", color = LumenColors.TextPrimary)
+                                }
                             }
                         }
                     }
@@ -346,14 +364,16 @@ fun HistoryScreen(
                             },
                             trailingContent = {
                                 Box {
-                                    IconButton(
+                                    ShadcnButton(
                                         onClick = { openMenuVideoId = item.videoId },
-                                        modifier = Modifier.size(34.dp),
+                                        variant = ButtonVariant.Ghost,
+                                        size = ButtonSize.Icon,
+                                        style = YtmShadcnStyles.ghostIconButton,
                                     ) {
                                         Icon(
                                             Icons.Default.MoreVert,
                                             contentDescription = "Thao tác",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            tint = LumenColors.TextMuted,
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
@@ -367,10 +387,10 @@ fun HistoryScreen(
                                                     Icon(
                                                         Icons.Default.PlayArrow,
                                                         contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        tint = LumenColors.Primary,
                                                     )
                                                 },
-                                                text = { Text("Phát tiếp ($posLabel)") },
+                                                text = { ShadcnText("Phát tiếp ($posLabel)", color = LumenColors.TextPrimary) },
                                                 onClick = {
                                                     openMenuVideoId = null
                                                     onPlayHistoryItem(item, true)
@@ -378,23 +398,29 @@ fun HistoryScreen(
                                             )
                                         }
                                         DropdownMenuItem(
-                                            leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
-                                            text = { Text("Phát từ đầu") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Default.PlayArrow,
+                                                    contentDescription = null,
+                                                    tint = LumenColors.TextPrimary,
+                                                )
+                                            },
+                                            text = { ShadcnText("Phát từ đầu", color = LumenColors.TextPrimary) },
                                             onClick = {
                                                 openMenuVideoId = null
                                                 onPlayHistoryItem(item, false)
                                             },
                                         )
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                                        ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border))
                                         DropdownMenuItem(
                                             leadingIcon = {
                                                 Icon(
                                                     Icons.Default.DeleteOutline,
                                                     contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.error,
+                                                    tint = LumenColors.Danger,
                                                 )
                                             },
-                                            text = { Text("Xóa khỏi lịch sử", color = MaterialTheme.colorScheme.error) },
+                                            text = { ShadcnText("Xóa khỏi lịch sử", color = LumenColors.Danger) },
                                             onClick = {
                                                 openMenuVideoId = null
                                                 onDeleteHistoryItem(item.videoId)
@@ -404,7 +430,7 @@ fun HistoryScreen(
                                 }
                             },
                         )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                        ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border.copy(alpha = 0.45f)))
                     }
                 }
             }

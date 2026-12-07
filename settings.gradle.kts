@@ -32,4 +32,4 @@ dependencyResolutionManagement {
     }
 }
 
-include(":composeApp")
+include(":shared", ":composeApp")

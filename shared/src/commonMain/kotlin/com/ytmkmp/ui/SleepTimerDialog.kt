@@ -1,12 +1,14 @@
+@file:OptIn(ExperimentalFoundationStyleApi::class)
+
 package com.ytmkmp.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.style.ExperimentalFoundationStyleApi
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -23,19 +26,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,13 +36,28 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.ytmkmp.player.SleepTimerMode
 import com.ytmkmp.player.SleepTimerState
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnBadge
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnButton
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnChip
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnProgress
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnSeparator
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnText
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnTextField
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnTextStyle
+import io.github.ronjunevaldoz.shadcncompose.styles.BadgeVariant
+import io.github.ronjunevaldoz.shadcncompose.styles.ButtonSize
+import io.github.ronjunevaldoz.shadcncompose.styles.ButtonVariant
+import io.github.ronjunevaldoz.shadcncompose.styles.TextFieldVariant
 import kotlinx.coroutines.flow.StateFlow
 
 val SLEEP_TIMER_PRESET_MINUTES = listOf(15, 30, 45, 60)
@@ -75,15 +82,18 @@ fun SleepTimerCompactBadge(
 ) {
     val timer by sleepTimerFlow.collectAsState()
     if (!timer.isActive) {
-        IconButton(
+        ShadcnButton(
             onClick = onClick,
-            modifier = modifier.size(36.dp),
+            variant = ButtonVariant.Ghost,
+            size = ButtonSize.Icon,
+            style = YtmShadcnStyles.ghostIconButton,
+            modifier = modifier,
         ) {
             Icon(
                 imageVector = Icons.Default.Bedtime,
                 contentDescription = "Hẹn giờ ngủ",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
+                tint = LumenColors.TextMuted,
+                modifier = Modifier.size(18.dp),
             )
         }
     } else {
@@ -92,29 +102,26 @@ fun SleepTimerCompactBadge(
             SleepTimerMode.END_OF_TRACK -> "Hết bài"
             SleepTimerMode.OFF -> ""
         }
-        Surface(
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-            shape = RoundedCornerShape(6.dp),
-            modifier = modifier
-                .border(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
-                .clickable(onClick = onClick),
+        ShadcnBadge(
+            variant = BadgeVariant.Outline,
+            style = YtmShadcnStyles.badgeFlatAccent,
+            modifier = modifier.clickable(onClick = onClick),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 Icon(
                     imageVector = Icons.Default.Bedtime,
                     contentDescription = "Hẹn giờ ngủ đang bật",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(14.dp),
+                    tint = LumenColors.Primary,
+                    modifier = Modifier.size(13.dp),
                 )
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = LumenColors.Primary,
                     maxLines = 1,
                 )
             }
@@ -148,99 +155,108 @@ fun SleepTimerDialog(
         onDismiss()
     }
 
+    val shape = RoundedCornerShape(6.dp)
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = LumenColors.SurfaceElevated,
+        shape = shape,
         icon = {
             Icon(
                 imageVector = Icons.Default.Bedtime,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = LumenColors.Primary,
             )
         },
-        title = { Text("Hẹn giờ ngủ") },
+        title = {
+            ShadcnText(
+                text = "Hẹn giờ ngủ",
+                style = ShadcnTextStyle.TitleMedium,
+                color = LumenColors.TextPrimary,
+                fontWeight = FontWeight.Bold,
+            )
+        },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 if (timer.isActive) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = MaterialTheme.shapes.small,
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), MaterialTheme.shapes.small),
+                            .clip(shape)
+                            .background(LumenColors.Canvas)
+                            .border(0.5.dp, LumenColors.Primary, shape)
+                            .padding(12.dp),
                     ) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(12.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
+                            ShadcnText(
+                                text = if (timer.mode == SleepTimerMode.DURATION) {
+                                    "Sẽ tự tạm dừng sau"
+                                } else {
+                                    "Sẽ tạm dừng khi hết bài hiện tại"
+                                },
+                                style = ShadcnTextStyle.LabelMedium,
+                                color = LumenColors.TextMuted,
+                            )
+                            if (timer.mode == SleepTimerMode.DURATION) {
+                                Text(
+                                    text = formatSleepCountdown(timer.remainingMs),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = LumenColors.Primary,
+                                )
+                            }
+                        }
+                        if (timer.mode == SleepTimerMode.DURATION && timer.totalDurationMs > 0L) {
+                            val fraction = (timer.remainingMs.toFloat() / timer.totalDurationMs.toFloat()).coerceIn(0f, 1f)
+                            ShadcnProgress(
+                                value = fraction,
+                                modifier = Modifier.fillMaxWidth().height(3.dp),
+                            )
+                        } else if (timer.mode == SleepTimerMode.END_OF_TRACK && !currentTrackTitle.isNullOrBlank()) {
+                            ShadcnText(
+                                text = currentTrackTitle,
+                                style = ShadcnTextStyle.BodySmall,
+                                color = LumenColors.Primary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (timer.mode == SleepTimerMode.DURATION) {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.End,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
-                                    text = if (timer.mode == SleepTimerMode.DURATION) {
-                                        "Sẽ tự tạm dừng sau"
-                                    } else {
-                                        "Sẽ tạm dừng khi hết bài hiện tại"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                if (timer.mode == SleepTimerMode.DURATION) {
-                                    Text(
-                                        text = formatSleepCountdown(timer.remainingMs),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                            }
-                            if (timer.mode == SleepTimerMode.DURATION && timer.totalDurationMs > 0L) {
-                                val fraction = (timer.remainingMs.toFloat() / timer.totalDurationMs.toFloat()).coerceIn(0f, 1f)
-                                LinearProgressIndicator(
-                                    progress = { fraction },
-                                    modifier = Modifier.fillMaxWidth().height(3.dp),
-                                )
-                            } else if (timer.mode == SleepTimerMode.END_OF_TRACK && !currentTrackTitle.isNullOrBlank()) {
-                                Text(
-                                    text = currentTrackTitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (timer.mode == SleepTimerMode.DURATION) {
-                                Row(
-                                    horizontalArrangement = Arrangement.End,
-                                    modifier = Modifier.fillMaxWidth(),
+                                ShadcnButton(
+                                    onClick = onExtendFiveMinutes,
+                                    variant = ButtonVariant.Outline,
+                                    size = ButtonSize.Sm,
+                                    style = YtmShadcnStyles.secondaryButton,
                                 ) {
-                                    OutlinedButton(
-                                        onClick = onExtendFiveMinutes,
-                                        shape = RoundedCornerShape(6.dp),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                    ) {
-                                        Text("+5 phút", fontFamily = FontFamily.Monospace)
-                                    }
+                                    ShadcnText("+5 phút", style = ShadcnTextStyle.LabelMedium, color = LumenColors.TextPrimary)
                                 }
                             }
                         }
                     }
                 } else {
-                    Text(
+                    ShadcnText(
                         text = "Tự động tạm dừng phát nhạc/video khi hết giờ (hoạt động cả khi tắt màn hình).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = ShadcnTextStyle.BodySmall,
+                        color = LumenColors.TextMuted,
                     )
                 }
 
-                Text(
+                ShadcnText(
                     text = "Chọn nhanh",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = ShadcnTextStyle.LabelMedium,
+                    color = LumenColors.TextMuted,
                 )
 
                 FlowRow(
@@ -251,51 +267,51 @@ fun SleepTimerDialog(
                     SLEEP_TIMER_PRESET_MINUTES.forEach { mins ->
                         val selected = timer.mode == SleepTimerMode.DURATION &&
                             timer.totalDurationMs == mins * 60_000L
-                        FilterChip(
+                        ShadcnChip(
+                            label = "$mins phút",
                             selected = selected,
                             onClick = {
                                 onStartMinutes(mins)
                                 onDismiss()
                             },
-                            leadingIcon = {
+                            leadingIcon = { iconMod ->
                                 Icon(
                                     Icons.Default.Timer,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
+                                    tint = if (selected) LumenColors.Primary else LumenColors.TextMuted,
+                                    modifier = iconMod,
                                 )
                             },
-                            label = {
-                                Text(
-                                    text = "$mins phút",
-                                    fontFamily = FontFamily.Monospace,
-                                )
-                            },
+                            style = if (selected) YtmShadcnStyles.chipSelected else YtmShadcnStyles.chipUnselected,
                         )
                     }
-                    FilterChip(
-                        selected = timer.mode == SleepTimerMode.END_OF_TRACK,
+                    val endSelected = timer.mode == SleepTimerMode.END_OF_TRACK
+                    ShadcnChip(
+                        label = "Hết bài hiện tại",
+                        selected = endSelected,
                         enabled = !currentTrackTitle.isNullOrBlank(),
                         onClick = {
                             onStartEndOfTrack()
                             onDismiss()
                         },
-                        leadingIcon = {
+                        leadingIcon = { iconMod ->
                             Icon(
                                 Icons.Default.MusicNote,
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp),
+                                tint = if (endSelected) LumenColors.Primary else LumenColors.TextMuted,
+                                modifier = iconMod,
                             )
                         },
-                        label = { Text("Hết bài hiện tại") },
+                        style = if (endSelected) YtmShadcnStyles.chipSelected else YtmShadcnStyles.chipUnselected,
                     )
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border))
 
-                Text(
+                ShadcnText(
                     text = "Số phút tùy chỉnh",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = ShadcnTextStyle.LabelMedium,
+                    color = LumenColors.TextMuted,
                 )
 
                 Row(
@@ -303,15 +319,17 @@ fun SleepTimerDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    OutlinedTextField(
+                    ShadcnTextField(
                         value = customMinutesInput,
                         onValueChange = { next ->
                             customMinutesInput = next.filter { it.isDigit() }.take(3)
                             customError = null
                         },
-                        placeholder = { Text("VD: 20, 90") },
+                        placeholder = "VD: 20, 90",
                         singleLine = true,
                         isError = customError != null,
+                        variant = TextFieldVariant.Default,
+                        style = YtmShadcnStyles.flatInput,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Number,
                             imeAction = ImeAction.Done,
@@ -319,48 +337,53 @@ fun SleepTimerDialog(
                         keyboardActions = KeyboardActions(onDone = { submitCustom() }),
                         modifier = Modifier.weight(1f),
                     )
-                    Button(
+                    ShadcnButton(
                         onClick = { submitCustom() },
                         enabled = customMinutesInput.isNotBlank(),
-                        shape = RoundedCornerShape(6.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        size = ButtonSize.Md,
+                        style = YtmShadcnStyles.primaryButton,
                     ) {
-                        Text("Đặt")
+                        ShadcnText("Đặt", color = LumenColors.OnPrimary, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 if (customError != null) {
-                    Text(
+                    ShadcnText(
                         text = customError!!,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
+                        style = ShadcnTextStyle.LabelSmall,
+                        color = LumenColors.Danger,
                     )
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Đóng")
+            ShadcnButton(
+                onClick = onDismiss,
+                variant = ButtonVariant.Outline,
+                size = ButtonSize.Sm,
+                style = YtmShadcnStyles.secondaryButton,
+            ) {
+                ShadcnText("Đóng", color = LumenColors.TextPrimary)
             }
         },
         dismissButton = {
             if (timer.isActive) {
-                OutlinedButton(
+                ShadcnButton(
                     onClick = {
                         onCancel()
                         onDismiss()
                     },
-                    shape = RoundedCornerShape(6.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error,
-                    ),
+                    variant = ButtonVariant.Outline,
+                    size = ButtonSize.Sm,
+                    style = YtmShadcnStyles.secondaryButton,
                 ) {
                     Icon(
                         Icons.Default.Close,
                         contentDescription = null,
+                        tint = LumenColors.Danger,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Hủy hẹn giờ")
+                    ShadcnText("Hủy hẹn giờ", color = LumenColors.Danger)
                 }
             }
         },

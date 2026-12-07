@@ -903,13 +903,28 @@ class PlayerLogicAaaTest {
         val projectRoot = File(".").absoluteFile.let { cur ->
             if (File(cur, "composeApp/build.gradle.kts").isFile) cur else File(cur, "..")
         }
-        val fgXml = File(projectRoot, "composeApp/src/androidMain/res/drawable/ic_launcher_foreground.xml")
-        val bgXml = File(projectRoot, "composeApp/src/androidMain/res/values/ic_launcher_background.xml")
+        val fgXml = File(projectRoot, "composeApp/src/main/res/drawable/ic_launcher_foreground.xml")
+        val bgXml = File(projectRoot, "composeApp/src/main/res/values/ic_launcher_background.xml")
         assertTrue(fgXml.isFile)
         assertTrue(bgXml.isFile)
         val fgContent = fgXml.readText()
         assertTrue(fgContent.contains("#1FA6A0"))
         assertFalse(fgContent.contains("gradient", ignoreCase = true))
         assertTrue(bgXml.readText().contains("#0B0F14"))
+    }
+
+    @Test
+    fun shadcnComposeDependencyAndFlatPaletteTokensMatchSpec() {
+        assertEquals(Color(0xFF0B0F14), LumenColors.Canvas)
+        assertEquals(Color(0xFF151B23), LumenColors.SurfaceElevated)
+        assertEquals(Color(0xFF1FA6A0), LumenColors.Primary)
+
+        val projectRoot = File(".").absoluteFile.let { cur ->
+            if (File(cur, "shared/build.gradle.kts").isFile) cur else File(cur, "..")
+        }
+        val sharedGradle = File(projectRoot, "shared/build.gradle.kts").readText()
+        assertTrue(sharedGradle.contains("libs.shadcn.compose"))
+        val catalogToml = File(projectRoot, "gradle/libs.versions.toml").readText()
+        assertTrue(catalogToml.contains("""shadcn-compose = "0.2.13""""))
     }
 }

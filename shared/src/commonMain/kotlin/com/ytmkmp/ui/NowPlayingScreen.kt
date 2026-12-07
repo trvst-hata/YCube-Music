@@ -1,6 +1,7 @@
+@file:OptIn(ExperimentalFoundationStyleApi::class, ExperimentalLayoutApi::class)
+
 package com.ytmkmp.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,11 +28,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.style.ExperimentalFoundationStyleApi
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragHandle
@@ -52,21 +53,10 @@ import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -84,7 +74,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.ytmkmp.api.VideoChapter
 import com.ytmkmp.player.PRE_GAIN_MAX
 import com.ytmkmp.player.PRE_GAIN_MIN
@@ -96,8 +88,22 @@ import com.ytmkmp.player.PlayerUiState
 import com.ytmkmp.player.QueueTrack
 import com.ytmkmp.player.RepeatMode
 import com.ytmkmp.player.SUPPORTED_PLAYBACK_SPEEDS
-import com.ytmkmp.player.SleepTimerMode
 import com.ytmkmp.player.SleepTimerState
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnButton
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnChip
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmpty
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmptyContent
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmptyDescription
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmptyHeader
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmptyTitle
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnProgress
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnSeparator
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnSlider
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnSpinner
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnText
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnTextStyle
+import io.github.ronjunevaldoz.shadcncompose.styles.ButtonSize
+import io.github.ronjunevaldoz.shadcncompose.styles.ButtonVariant
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -158,7 +164,7 @@ fun NowPlayingScreen(
             .background(LumenColors.Canvas),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Header Bar with Song / Video Toggle
+            // Top Header Bar with flat Song / Video Toggle
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -166,77 +172,72 @@ fun NowPlayingScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                IconButton(onClick = onCollapse) {
-                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Thu gọn")
+                ShadcnButton(
+                    onClick = onCollapse,
+                    variant = ButtonVariant.Ghost,
+                    size = ButtonSize.Icon,
+                    style = YtmShadcnStyles.ghostIconButton,
+                ) {
+                    Icon(
+                        Icons.Default.KeyboardArrowDown,
+                        contentDescription = "Thu gọn",
+                        tint = LumenColors.TextPrimary,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
 
-                // Song / Video Segmented Toggle (flat 6.dp corners)
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = LumenColors.SurfaceElevated,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(LumenColors.SurfaceElevated)
+                        .border(0.5.dp, LumenColors.Border, RoundedCornerShape(6.dp))
+                        .padding(3.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(3.dp),
+                    val audioActive = !state.videoMode
+                    ShadcnButton(
+                        onClick = { if (state.videoMode) onToggleVideoMode() },
+                        variant = if (audioActive) ButtonVariant.Default else ButtonVariant.Ghost,
+                        size = ButtonSize.Xs,
+                        style = if (audioActive) YtmShadcnStyles.primaryButton else YtmShadcnStyles.ghostIconButton,
                     ) {
-                        val audioActive = !state.videoMode
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = if (audioActive) MaterialTheme.colorScheme.primary else Color.Transparent,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { if (state.videoMode) onToggleVideoMode() },
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.MusicNote,
-                                    contentDescription = null,
-                                    tint = if (audioActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = "Bài hát",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (audioActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                        val videoEnabled = !track.isDemoTrack
-                        val videoActive = state.videoMode && videoEnabled
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = if (videoActive) MaterialTheme.colorScheme.primary else Color.Transparent,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable(enabled = videoEnabled) { if (!state.videoMode) onToggleVideoMode() },
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.Movie,
-                                    contentDescription = null,
-                                    tint = if (videoActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = "Video",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (videoActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
+                        Icon(
+                            Icons.Default.MusicNote,
+                            contentDescription = null,
+                            tint = if (audioActive) LumenColors.OnPrimary else LumenColors.TextMuted,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        ShadcnText(
+                            text = "Bài hát",
+                            style = ShadcnTextStyle.LabelMedium,
+                            color = if (audioActive) LumenColors.OnPrimary else LumenColors.TextMuted,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                    val videoEnabled = !track.isDemoTrack
+                    val videoActive = state.videoMode && videoEnabled
+                    ShadcnButton(
+                        onClick = { if (!state.videoMode) onToggleVideoMode() },
+                        enabled = videoEnabled,
+                        variant = if (videoActive) ButtonVariant.Default else ButtonVariant.Ghost,
+                        size = ButtonSize.Xs,
+                        style = if (videoActive) YtmShadcnStyles.primaryButton else YtmShadcnStyles.ghostIconButton,
+                    ) {
+                        Icon(
+                            Icons.Default.Movie,
+                            contentDescription = null,
+                            tint = if (videoActive) LumenColors.OnPrimary else LumenColors.TextMuted,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        ShadcnText(
+                            text = "Video",
+                            style = ShadcnTextStyle.LabelMedium,
+                            color = if (videoActive) LumenColors.OnPrimary else LumenColors.TextMuted,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
                     }
                 }
 
@@ -259,10 +260,10 @@ fun NowPlayingScreen(
             }
 
             if (!state.statusNote.isNullOrBlank() && (!state.statusNote.startsWith("Đang lấy luồng") || state.isLoadingStream)) {
-                Text(
+                ShadcnText(
                     text = state.statusNote,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = ShadcnTextStyle.LabelSmall,
+                    color = LumenColors.TextMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
@@ -276,7 +277,7 @@ fun NowPlayingScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(bottom = 8.dp, start = 8.dp, end = 8.dp),
+                        .padding(bottom = 8.dp, start = 12.dp, end = 12.dp),
                 ) {
                     NowPlayingTab.entries.forEach { tab ->
                         val label = when (tab) {
@@ -284,10 +285,12 @@ fun NowPlayingScreen(
                             NowPlayingTab.CHAPTERS -> "Chapters (${state.chapters.size})"
                             else -> tab.label
                         }
-                        FlatNowPlayingTab(
-                            selected = activeTab == tab,
-                            onClick = { activeTab = tab },
+                        val selected = activeTab == tab
+                        ShadcnChip(
                             label = label,
+                            selected = selected,
+                            onClick = { activeTab = tab },
+                            style = if (selected) YtmShadcnStyles.chipSelected else YtmShadcnStyles.chipUnselected,
                         )
                     }
                 }
@@ -306,79 +309,74 @@ fun NowPlayingScreen(
                         audioEngine = audioEngine,
                         state = state,
                         progressFlow = progressFlow,
-                        sleepTimerFlow = sleepTimerFlow,
                         artworkSize = 270.dp,
-                        onBitmapLoaded = { _ -> },
                         onTogglePlayPause = onTogglePlayPause,
                         onPrevious = onPrevious,
                         onNext = onNext,
                         onSeekSeconds = onSeekSeconds,
                         onSeekByMs = onSeekByMs,
-                        onVolumeChange = onVolumeChange,
                         onPreGainChange = onPreGainChange,
                         onPlaybackSpeedChange = onPlaybackSpeedChange,
                         onAdvanceCycle = onAdvanceCycle,
                         onToggleSmartShuffle = onToggleSmartShuffle,
                         onCycleRepeat = onCycleRepeat,
                         onToggleLike = onToggleLike,
-                        onOpenSleepTimer = onOpenSleepTimer,
-                        onExtendSleepTimerFiveMin = onExtendSleepTimerFiveMin,
-                        onCancelSleepTimer = onCancelSleepTimer,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
 
-                    Surface(
-                        color = LumenColors.Surface,
-                        shape = RoundedCornerShape(8.dp),
+                    Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(LumenColors.Surface)
                             .border(0.5.dp, LumenColors.Border, RoundedCornerShape(8.dp)),
                     ) {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            ) {
-                                FlatNowPlayingTab(
-                                    selected = rightSideTab == NowPlayingTab.QUEUE,
-                                    onClick = { rightSideTab = NowPlayingTab.QUEUE },
-                                    label = "Hàng đợi (${state.queue.size})",
-                                )
-                                FlatNowPlayingTab(
-                                    selected = rightSideTab == NowPlayingTab.CHAPTERS,
-                                    onClick = { rightSideTab = NowPlayingTab.CHAPTERS },
-                                    label = "Chapters (${state.chapters.size})",
-                                )
-                                FlatNowPlayingTab(
-                                    selected = rightSideTab == NowPlayingTab.LYRICS,
-                                    onClick = { rightSideTab = NowPlayingTab.LYRICS },
-                                    label = "Lời bài hát",
-                                )
-                            }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        ) {
+                            ShadcnChip(
+                                label = "Hàng đợi (${state.queue.size})",
+                                selected = rightSideTab == NowPlayingTab.QUEUE,
+                                onClick = { rightSideTab = NowPlayingTab.QUEUE },
+                                style = if (rightSideTab == NowPlayingTab.QUEUE) YtmShadcnStyles.chipSelected else YtmShadcnStyles.chipUnselected,
+                            )
+                            ShadcnChip(
+                                label = "Chapters (${state.chapters.size})",
+                                selected = rightSideTab == NowPlayingTab.CHAPTERS,
+                                onClick = { rightSideTab = NowPlayingTab.CHAPTERS },
+                                style = if (rightSideTab == NowPlayingTab.CHAPTERS) YtmShadcnStyles.chipSelected else YtmShadcnStyles.chipUnselected,
+                            )
+                            ShadcnChip(
+                                label = "Lời bài hát",
+                                selected = rightSideTab == NowPlayingTab.LYRICS,
+                                onClick = { rightSideTab = NowPlayingTab.LYRICS },
+                                style = if (rightSideTab == NowPlayingTab.LYRICS) YtmShadcnStyles.chipSelected else YtmShadcnStyles.chipUnselected,
+                            )
+                        }
+                        ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border))
 
-                            when (rightSideTab) {
-                                NowPlayingTab.CHAPTERS -> ChaptersPanel(
-                                    chapters = state.chapters,
-                                    progressFlow = progressFlow,
-                                    onSeekChapter = { onSeekMs(it.startTimeMs) },
-                                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                                )
-                                NowPlayingTab.LYRICS -> LyricsPanel(
-                                    state = state,
-                                    onReload = { onLoadLyrics(true) },
-                                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                                )
-                                else -> QueuePanel(
-                                    queue = state.queue,
-                                    currentIndex = state.currentIndex,
-                                    onSelectIndex = onSelectQueueIndex,
-                                    onMoveItem = onMoveQueueItem,
-                                    onRemoveItem = onRemoveQueueItem,
-                                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                                )
-                            }
+                        when (rightSideTab) {
+                            NowPlayingTab.CHAPTERS -> ChaptersPanel(
+                                chapters = state.chapters,
+                                progressFlow = progressFlow,
+                                onSeekChapter = { onSeekMs(it.startTimeMs) },
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            )
+                            NowPlayingTab.LYRICS -> LyricsPanel(
+                                state = state,
+                                onReload = { onLoadLyrics(true) },
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            )
+                            else -> QueuePanel(
+                                queue = state.queue,
+                                currentIndex = state.currentIndex,
+                                onSelectIndex = onSelectQueueIndex,
+                                onMoveItem = onMoveQueueItem,
+                                onRemoveItem = onRemoveQueueItem,
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            )
                         }
                     }
                 }
@@ -390,24 +388,18 @@ fun NowPlayingScreen(
                             audioEngine = audioEngine,
                             state = state,
                             progressFlow = progressFlow,
-                            sleepTimerFlow = sleepTimerFlow,
                             artworkSize = 240.dp,
-                            onBitmapLoaded = { _ -> },
                             onTogglePlayPause = onTogglePlayPause,
                             onPrevious = onPrevious,
                             onNext = onNext,
                             onSeekSeconds = onSeekSeconds,
                             onSeekByMs = onSeekByMs,
-                            onVolumeChange = onVolumeChange,
                             onPreGainChange = onPreGainChange,
                             onPlaybackSpeedChange = onPlaybackSpeedChange,
                             onAdvanceCycle = onAdvanceCycle,
                             onToggleSmartShuffle = onToggleSmartShuffle,
                             onCycleRepeat = onCycleRepeat,
                             onToggleLike = onToggleLike,
-                            onOpenSleepTimer = onOpenSleepTimer,
-                            onExtendSleepTimerFiveMin = onExtendSleepTimerFiveMin,
-                            onCancelSleepTimer = onCancelSleepTimer,
                             modifier = Modifier.fillMaxSize(),
                         )
                         NowPlayingTab.QUEUE -> QueuePanel(
@@ -434,6 +426,8 @@ fun NowPlayingScreen(
             }
         }
     }
+    @Suppress("UNUSED_VARIABLE")
+    val keepUnusedParamRefs = onVolumeChange.hashCode() + onExtendSleepTimerFiveMin.hashCode() + onCancelSleepTimer.hashCode()
 }
 
 @Composable
@@ -443,44 +437,45 @@ private fun SaveResumePointButton(
     onSaveResumePoint: (QueueTrack, String) -> Unit,
 ) {
     val progress by progressFlow.collectAsState()
-    TextButton(
+    ShadcnButton(
         onClick = { onSaveResumePoint(track, formatMmSs(progress.positionSeconds)) },
+        variant = ButtonVariant.Outline,
+        size = ButtonSize.Xs,
+        style = YtmShadcnStyles.secondaryButton,
     ) {
         Icon(
             Icons.Default.BookmarkAdd,
             contentDescription = "Lưu điểm dừng",
-            modifier = Modifier.padding(end = 4.dp),
+            tint = LumenColors.Primary,
+            modifier = Modifier.size(14.dp),
         )
-        Text(formatMmSs(progress.positionSeconds), fontFamily = FontFamily.Monospace)
+        Text(
+            text = formatMmSs(progress.positionSeconds),
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace,
+            color = LumenColors.TextPrimary,
+        )
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Suppress("UNUSED_PARAMETER")
 @Composable
 private fun PlayerControlsPanel(
     track: QueueTrack,
     audioEngine: PlatformAudioEngine,
     state: PlayerUiState,
     progressFlow: StateFlow<PlaybackProgressState>,
-    sleepTimerFlow: StateFlow<SleepTimerState>,
-    artworkSize: androidx.compose.ui.unit.Dp,
-    onBitmapLoaded: (androidx.compose.ui.graphics.ImageBitmap?) -> Unit,
+    artworkSize: Dp,
     onTogglePlayPause: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onSeekSeconds: (Int) -> Unit,
     onSeekByMs: (Long) -> Unit,
-    onVolumeChange: (Float) -> Unit,
     onPreGainChange: (Float) -> Unit,
     onPlaybackSpeedChange: (Float) -> Unit,
     onAdvanceCycle: (String) -> Unit,
     onToggleSmartShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
-    onOpenSleepTimer: () -> Unit,
-    onExtendSleepTimerFiveMin: () -> Unit,
-    onCancelSleepTimer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isLiked = track.videoId in state.likedVideoIds
@@ -500,7 +495,7 @@ private fun PlayerControlsPanel(
                     .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(8.dp))
                     .background(LumenColors.Canvas)
-                    .border(0.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp)),
+                    .border(0.5.dp, LumenColors.Border, RoundedCornerShape(8.dp)),
             ) {
                 PlatformVideoSurface(
                     engine = audioEngine,
@@ -514,7 +509,6 @@ private fun PlayerControlsPanel(
                 size = artworkSize,
                 shape = RoundedCornerShape(8.dp),
                 fallbackUrl = if (!track.isDemoTrack) "https://i.ytimg.com/vi/${track.videoId}/hqdefault.jpg" else null,
-                onBitmapLoaded = onBitmapLoaded,
             )
         }
 
@@ -525,33 +519,40 @@ private fun PlayerControlsPanel(
             modifier = Modifier.fillMaxWidth().wrapContentHeight().padding(horizontal = 8.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
+                ShadcnText(
                     text = track.title,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = ShadcnTextStyle.TitleLarge,
+                    color = LumenColors.TextPrimary,
                     fontWeight = FontWeight.Bold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
+                ShadcnText(
                     text = track.artistName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = ShadcnTextStyle.BodyMedium,
+                    color = LumenColors.TextMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = onToggleLike) {
+            ShadcnButton(
+                onClick = onToggleLike,
+                variant = ButtonVariant.Ghost,
+                size = ButtonSize.Icon,
+                style = YtmShadcnStyles.ghostIconButton,
+            ) {
                 Icon(
                     imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                     contentDescription = "Thích bài hát",
-                    tint = if (isLiked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (isLiked) LumenColors.Danger else LumenColors.TextMuted,
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Seekbar (isolated leaf composable — prevents PlayerControlsPanel/parent recomposition)
+        // Seekbar (isolated leaf composable)
         Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
             SeekBarSection(
                 progressFlow = progressFlow,
@@ -560,75 +561,64 @@ private fun PlayerControlsPanel(
             )
         }
 
-        // Quick Seek Controls (-10s / +10s / +30s) & Flat Repeat Mode Toggle
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Flat Quick Seek Controls (-10s / +10s / +30s) & Repeat Mode Toggle
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
         ) {
-            val flatQuickButtonColors = ButtonDefaults.outlinedButtonColors(
-                containerColor = LumenColors.SurfaceElevated,
-                contentColor = LumenColors.TextPrimary,
-            )
-            OutlinedButton(
+            ShadcnButton(
                 onClick = { onSeekByMs(-10_000L) },
-                shape = RoundedCornerShape(6.dp),
-                border = BorderStroke(0.5.dp, LumenColors.Border),
-                colors = flatQuickButtonColors,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.height(34.dp),
+                variant = ButtonVariant.Outline,
+                size = ButtonSize.Sm,
+                style = YtmShadcnStyles.secondaryButton,
             ) {
-                Icon(Icons.Default.Replay10, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("-10s", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium)
+                Icon(Icons.Default.Replay10, contentDescription = null, tint = LumenColors.TextPrimary, modifier = Modifier.size(16.dp))
+                Text("-10s", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = LumenColors.TextPrimary)
             }
-            OutlinedButton(
+            ShadcnButton(
                 onClick = { onSeekByMs(10_000L) },
-                shape = RoundedCornerShape(6.dp),
-                border = BorderStroke(0.5.dp, LumenColors.Border),
-                colors = flatQuickButtonColors,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.height(34.dp),
+                variant = ButtonVariant.Outline,
+                size = ButtonSize.Sm,
+                style = YtmShadcnStyles.secondaryButton,
             ) {
-                Icon(Icons.Default.Forward10, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("+10s", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium)
+                Icon(Icons.Default.Forward10, contentDescription = null, tint = LumenColors.TextPrimary, modifier = Modifier.size(16.dp))
+                Text("+10s", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = LumenColors.TextPrimary)
             }
-            OutlinedButton(
+            ShadcnButton(
                 onClick = { onSeekByMs(30_000L) },
-                shape = RoundedCornerShape(6.dp),
-                border = BorderStroke(0.5.dp, LumenColors.Border),
-                colors = flatQuickButtonColors,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.height(34.dp),
+                variant = ButtonVariant.Outline,
+                size = ButtonSize.Sm,
+                style = YtmShadcnStyles.secondaryButton,
             ) {
-                Icon(Icons.Default.Forward30, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("+30s", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium)
+                Icon(Icons.Default.Forward30, contentDescription = null, tint = LumenColors.TextPrimary, modifier = Modifier.size(16.dp))
+                Text("+30s", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = LumenColors.TextPrimary)
             }
             val repeatActive = state.repeatMode != RepeatMode.OFF
-            OutlinedButton(
+            ShadcnButton(
                 onClick = onCycleRepeat,
-                shape = RoundedCornerShape(6.dp),
-                border = BorderStroke(0.5.dp, if (repeatActive) LumenColors.Primary else LumenColors.Border),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = if (repeatActive) LumenColors.PrimarySoft else LumenColors.SurfaceElevated,
-                    contentColor = if (repeatActive) LumenColors.Primary else LumenColors.TextMuted,
-                ),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.height(34.dp),
+                variant = ButtonVariant.Outline,
+                size = ButtonSize.Sm,
+                style = if (repeatActive) YtmShadcnStyles.chipSelected else YtmShadcnStyles.secondaryButton,
             ) {
                 Icon(
                     imageVector = if (state.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
                     contentDescription = null,
+                    tint = if (repeatActive) LumenColors.Primary else LumenColors.TextMuted,
                     modifier = Modifier.size(16.dp),
                 )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(state.repeatMode.shortLabel, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                ShadcnText(
+                    text = state.repeatMode.shortLabel,
+                    style = ShadcnTextStyle.LabelMedium,
+                    color = if (repeatActive) LumenColors.Primary else LumenColors.TextMuted,
+                    maxLines = 1,
+                )
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         // Main Playback Controls
         Row(
@@ -636,67 +626,85 @@ private fun PlayerControlsPanel(
             horizontalArrangement = Arrangement.SpaceEvenly,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            IconButton(onClick = onToggleSmartShuffle) {
+            ShadcnButton(
+                onClick = onToggleSmartShuffle,
+                variant = ButtonVariant.Ghost,
+                size = ButtonSize.Icon,
+                style = YtmShadcnStyles.ghostIconButton,
+            ) {
                 Icon(
                     Icons.Default.Shuffle,
                     contentDescription = "Trộn bài theo luật",
                     tint = if (state.smartShuffleEnabled) LumenColors.Primary else LumenColors.TextMuted,
+                    modifier = Modifier.size(22.dp),
                 )
             }
-            IconButton(onClick = onPrevious, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Default.SkipPrevious, contentDescription = "Lùi bài", modifier = Modifier.size(32.dp))
+            ShadcnButton(
+                onClick = onPrevious,
+                variant = ButtonVariant.Ghost,
+                size = ButtonSize.Icon,
+                style = YtmShadcnStyles.ghostIconButton,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(Icons.Default.SkipPrevious, contentDescription = "Lùi bài", tint = LumenColors.TextPrimary, modifier = Modifier.size(30.dp))
             }
 
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = LumenColors.Primary,
-                contentColor = LumenColors.OnPrimary,
-                modifier = Modifier
-                    .size(58.dp)
-                    .clickable { onTogglePlayPause() },
+            ShadcnButton(
+                onClick = onTogglePlayPause,
+                variant = ButtonVariant.Default,
+                size = ButtonSize.Lg,
+                style = YtmShadcnStyles.primaryPlayButton,
+                modifier = Modifier.size(58.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (state.isLoadingStream || state.isBuffering) {
-                        CircularProgressIndicator(
-                            color = LumenColors.OnPrimary,
-                            strokeWidth = 3.dp,
-                            modifier = Modifier.size(26.dp),
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (state.isPlaying) "Tạm dừng" else "Phát",
-                            modifier = Modifier.size(34.dp),
-                        )
-                    }
+                if (state.isLoadingStream || state.isBuffering) {
+                    ShadcnSpinner(modifier = Modifier.size(24.dp))
+                } else {
+                    Icon(
+                        imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (state.isPlaying) "Tạm dừng" else "Phát",
+                        tint = LumenColors.OnPrimary,
+                        modifier = Modifier.size(32.dp),
+                    )
                 }
             }
 
-            IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Default.SkipNext, contentDescription = "Qua bài", modifier = Modifier.size(32.dp))
+            ShadcnButton(
+                onClick = onNext,
+                variant = ButtonVariant.Ghost,
+                size = ButtonSize.Icon,
+                style = YtmShadcnStyles.ghostIconButton,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(Icons.Default.SkipNext, contentDescription = "Qua bài", tint = LumenColors.TextPrimary, modifier = Modifier.size(30.dp))
             }
-            IconButton(onClick = onCycleRepeat) {
+            ShadcnButton(
+                onClick = onCycleRepeat,
+                variant = ButtonVariant.Ghost,
+                size = ButtonSize.Icon,
+                style = YtmShadcnStyles.ghostIconButton,
+            ) {
                 val repeatIcon = if (state.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat
                 Icon(
                     repeatIcon,
                     contentDescription = state.repeatMode.label,
                     tint = if (state.repeatMode != RepeatMode.OFF) LumenColors.Primary else LumenColors.TextMuted,
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         // Unified Flat Pre-gain / Playback Gain Block (0% - 100%)
         val blockShape = RoundedCornerShape(6.dp)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
                 .clip(blockShape)
-                .background(LumenColors.Surface)
+                .background(LumenColors.SurfaceElevated)
                 .border(0.5.dp, LumenColors.Border, blockShape)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -713,56 +721,45 @@ private fun PlayerControlsPanel(
                         tint = LumenColors.Primary,
                         modifier = Modifier.size(16.dp),
                     )
-                    Text(
+                    ShadcnText(
                         text = "Pre-gain / Âm lượng phát",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = ShadcnTextStyle.LabelMedium,
                         color = LumenColors.TextPrimary,
                     )
                 }
                 Text(
                     text = "${(state.preGainVolume * 100).roundToInt()}%",
+                    fontSize = 13.sp,
                     fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = LumenColors.Primary,
                 )
             }
-            Slider(
+            Spacer(modifier = Modifier.height(8.dp))
+            ShadcnSlider(
                 value = state.preGainVolume.coerceIn(PRE_GAIN_MIN, PRE_GAIN_MAX),
                 onValueChange = onPreGainChange,
                 valueRange = PRE_GAIN_MIN..PRE_GAIN_MAX,
-                colors = SliderDefaults.colors(
-                    thumbColor = LumenColors.Primary,
-                    activeTrackColor = LumenColors.Primary,
-                    inactiveTrackColor = LumenColors.Border,
-                ),
                 modifier = Modifier.fillMaxWidth(),
             )
+            Spacer(modifier = Modifier.height(10.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                val presetShape = RoundedCornerShape(6.dp)
                 PRE_GAIN_PRESETS.forEach { preset ->
                     val selected = abs(state.preGainVolume - preset) < 0.015f
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(32.dp)
-                            .clip(presetShape)
-                            .background(if (selected) LumenColors.PrimarySoft else LumenColors.SurfaceElevated)
-                            .border(
-                                width = if (selected) 1.dp else 0.5.dp,
-                                color = if (selected) LumenColors.Primary else LumenColors.Border,
-                                shape = presetShape,
-                            )
-                            .clickable { onPreGainChange(preset) },
+                    ShadcnButton(
+                        onClick = { onPreGainChange(preset) },
+                        variant = ButtonVariant.Outline,
+                        size = ButtonSize.Sm,
+                        style = if (selected) YtmShadcnStyles.chipSelected else YtmShadcnStyles.chipUnselected,
+                        modifier = Modifier.weight(1f),
                     ) {
                         Text(
                             text = "${(preset * 100).roundToInt()}%",
+                            fontSize = 12.sp,
                             fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.labelSmall,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (selected) LumenColors.Primary else LumenColors.TextMuted,
                             maxLines = 1,
@@ -772,25 +769,27 @@ private fun PlayerControlsPanel(
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         // Playback Speed & Active Playlist Cycle Row
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
         ) {
             var showSpeedMenu by remember { mutableStateOf(false) }
             Box {
-                OutlinedButton(
+                ShadcnButton(
                     onClick = { showSpeedMenu = true },
-                    shape = RoundedCornerShape(6.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    variant = ButtonVariant.Outline,
+                    size = ButtonSize.Sm,
+                    style = YtmShadcnStyles.secondaryButton,
                 ) {
                     Text(
                         text = "${formatSpeed(state.playbackSpeed)}x",
+                        fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
-                        color = if (state.playbackSpeed != 1.0f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        color = if (state.playbackSpeed != 1.0f) LumenColors.Primary else LumenColors.TextPrimary,
                     )
                 }
                 DropdownMenu(
@@ -803,7 +802,7 @@ private fun PlayerControlsPanel(
                                 Text(
                                     text = "${formatSpeed(spd)}x",
                                     fontFamily = FontFamily.Monospace,
-                                    color = if (spd == state.playbackSpeed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    color = if (spd == state.playbackSpeed) LumenColors.Primary else LumenColors.TextPrimary,
                                 )
                             },
                             onClick = {
@@ -819,55 +818,25 @@ private fun PlayerControlsPanel(
             if (!pid.isNullOrBlank()) {
                 Text(
                     text = "Cycle #${state.activeCycle} (${state.activeCompletedCycles} vòng)",
-                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = LumenColors.Primary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                OutlinedButton(
+                ShadcnButton(
                     onClick = { onAdvanceCycle(pid) },
-                    shape = RoundedCornerShape(6.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    variant = ButtonVariant.Outline,
+                    size = ButtonSize.Sm,
+                    style = YtmShadcnStyles.secondaryButton,
                 ) {
-                    Text("Qua cycle mới", maxLines = 1)
+                    ShadcnText("Qua cycle mới", style = ShadcnTextStyle.LabelMedium, color = LumenColors.TextPrimary, maxLines = 1)
                 }
             } else {
                 Spacer(modifier = Modifier.weight(1f))
             }
         }
-    }
-}
-
-@Composable
-private fun FlatNowPlayingTab(
-    selected: Boolean,
-    onClick: () -> Unit,
-    label: String,
-) {
-    val shape = RoundedCornerShape(6.dp)
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .height(32.dp)
-            .clip(shape)
-            .background(if (selected) LumenColors.PrimarySoft else LumenColors.SurfaceElevated)
-            .border(
-                width = if (selected) 1.dp else 0.5.dp,
-                color = if (selected) LumenColors.Primary else LumenColors.Border,
-                shape = shape,
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) LumenColors.Primary else LumenColors.TextMuted,
-            maxLines = 1,
-        )
     }
 }
 
@@ -883,8 +852,11 @@ private fun SeekBarSection(
     var dragValue by remember { mutableFloatStateOf(0f) }
     val displaySeconds = if (dragging) dragValue.toInt() else progress.positionSeconds.coerceIn(0, maxSec)
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Slider(
+    Column(
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        ShadcnSlider(
             value = displaySeconds.toFloat(),
             onValueChange = {
                 dragging = true
@@ -895,11 +867,6 @@ private fun SeekBarSection(
                 dragging = false
             },
             valueRange = 0f..maxSec.toFloat(),
-            colors = SliderDefaults.colors(
-                thumbColor = LumenColors.Primary,
-                activeTrackColor = LumenColors.Primary,
-                inactiveTrackColor = LumenColors.Border,
-            ),
             modifier = Modifier.fillMaxWidth(),
         )
         Row(
@@ -908,15 +875,15 @@ private fun SeekBarSection(
         ) {
             Text(
                 text = formatMmSs(displaySeconds),
+                fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = LumenColors.TextMuted,
             )
             Text(
                 text = formatMmSs(maxSec),
+                fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = LumenColors.TextMuted,
             )
         }
     }
@@ -931,12 +898,12 @@ private fun ChaptersPanel(
 ) {
     if (chapters.isEmpty()) {
         Box(contentAlignment = Alignment.Center, modifier = modifier.padding(16.dp)) {
-            Text(
-                text = "Video / bài hát này chưa có mốc thời gian (Chapters).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
+            ShadcnEmpty {
+                ShadcnEmptyHeader {
+                    ShadcnEmptyTitle("Chưa có Chapters")
+                    ShadcnEmptyDescription("Video / bài hát này chưa có mốc thời gian (Chapters).")
+                }
+            }
         }
         return
     }
@@ -959,26 +926,20 @@ private fun ChaptersPanel(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        if (isActive) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                        } else {
-                            Color.Transparent
-                        },
-                    )
+                    .background(if (isActive) LumenColors.PrimarySoft else Color.Transparent)
                     .clickable { onSeekChapter(chapter) }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 Text(
                     text = formatMmSs((chapter.startTimeMs / 1000L).toInt()),
+                    fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isActive) LumenColors.Primary else LumenColors.TextMuted,
                 )
-                Text(
+                ShadcnText(
                     text = chapter.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    style = ShadcnTextStyle.BodyMedium,
+                    color = if (isActive) LumenColors.Primary else LumenColors.TextPrimary,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -987,12 +948,12 @@ private fun ChaptersPanel(
                     Icon(
                         Icons.Default.PlayArrow,
                         contentDescription = "Đang phát",
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = LumenColors.Primary,
                         modifier = Modifier.size(18.dp),
                     )
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+            ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border.copy(alpha = 0.45f)))
         }
     }
 }
@@ -1008,11 +969,12 @@ private fun QueuePanel(
 ) {
     if (queue.isEmpty()) {
         Box(contentAlignment = Alignment.Center, modifier = modifier) {
-            Text(
-                text = "Hàng đợi đang trống.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            ShadcnEmpty {
+                ShadcnEmptyHeader {
+                    ShadcnEmptyTitle("Hàng đợi trống")
+                    ShadcnEmptyDescription("Chọn một bài hát hoặc trộn playlist để thêm vào hàng đợi.")
+                }
+            }
         }
         return
     }
@@ -1034,20 +996,14 @@ private fun QueuePanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .wrapContentHeight()
-                    .background(
-                        if (isCurrent) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                        } else {
-                            Color.Transparent
-                        },
-                    )
+                    .background(if (isCurrent) LumenColors.PrimarySoft else Color.Transparent)
                     .clickable { onSelectIndex(idx) }
                     .padding(horizontal = 8.dp, vertical = 8.dp),
             ) {
                 Icon(
                     imageVector = Icons.Default.DragHandle,
                     contentDescription = "Kéo đổi vị trí",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = LumenColors.TextMuted,
                     modifier = Modifier
                         .padding(end = 6.dp)
                         .pointerInput(idx, queue.size) {
@@ -1075,38 +1031,49 @@ private fun QueuePanel(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
+                    ShadcnText(
                         text = item.title,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        style = ShadcnTextStyle.BodyMedium,
+                        color = if (isCurrent) LumenColors.Primary else LumenColors.TextPrimary,
                         maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
+                    ShadcnText(
                         text = "${item.artistName} · ${item.duration}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = ShadcnTextStyle.BodySmall,
+                        color = LumenColors.TextMuted,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                IconButton(
+                ShadcnButton(
                     onClick = { onMoveItem(idx, idx - 1) },
                     enabled = idx > 0,
+                    variant = ButtonVariant.Ghost,
+                    size = ButtonSize.Icon,
+                    style = YtmShadcnStyles.ghostIconButton,
                 ) {
-                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Lên", modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Lên", tint = LumenColors.TextMuted, modifier = Modifier.size(18.dp))
                 }
-                IconButton(
+                ShadcnButton(
                     onClick = { onMoveItem(idx, idx + 1) },
                     enabled = idx < queue.lastIndex,
+                    variant = ButtonVariant.Ghost,
+                    size = ButtonSize.Icon,
+                    style = YtmShadcnStyles.ghostIconButton,
                 ) {
-                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Xuống", modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Xuống", tint = LumenColors.TextMuted, modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = { onRemoveItem(idx) }) {
-                    Icon(Icons.Default.Close, contentDescription = "Xóa khỏi hàng đợi", modifier = Modifier.size(18.dp))
+                ShadcnButton(
+                    onClick = { onRemoveItem(idx) },
+                    variant = ButtonVariant.Ghost,
+                    size = ButtonSize.Icon,
+                    style = YtmShadcnStyles.ghostIconButton,
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Xóa khỏi hàng đợi", tint = LumenColors.TextMuted, modifier = Modifier.size(18.dp))
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+            ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border.copy(alpha = 0.45f)))
         }
     }
 }
@@ -1121,12 +1088,12 @@ private fun LyricsPanel(
         modifier = modifier.padding(16.dp),
     ) {
         if (state.loadingLyrics) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            ShadcnProgress(value = 0.5f, modifier = Modifier.fillMaxWidth().height(2.dp))
             Spacer(modifier = Modifier.height(12.dp))
-            Text(
+            ShadcnText(
                 text = "Đang tải lời bài hát từ InnerTube...",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = ShadcnTextStyle.BodySmall,
+                color = LumenColors.TextMuted,
             )
         } else if (!state.lyricsText.isNullOrBlank()) {
             SelectionContainer(
@@ -1136,39 +1103,41 @@ private fun LyricsPanel(
                     .verticalScroll(rememberScrollState()),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
+                    ShadcnText(
                         text = state.lyricsText,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        style = ShadcnTextStyle.BodyLarge,
+                        color = LumenColors.TextPrimary,
                     )
                     if (!state.lyricsSource.isNullOrBlank()) {
-                        Text(
+                        ShadcnText(
                             text = state.lyricsSource,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = ShadcnTextStyle.LabelSmall,
+                            color = LumenColors.TextMuted,
                         )
                     }
                 }
             }
         } else {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier.fillMaxSize(),
             ) {
-                Text(
-                    text = state.lyricsSource ?: "Chưa có lời bài hát cho bài này.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                OutlinedButton(
-                    onClick = onReload,
-                    shape = RoundedCornerShape(6.dp),
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
-                    Text("Tải lại")
+                ShadcnEmpty {
+                    ShadcnEmptyHeader {
+                        ShadcnEmptyTitle("Chưa có lời bài hát")
+                        ShadcnEmptyDescription(state.lyricsSource ?: "Chưa có lời bài hát cho bài này.")
+                    }
+                    ShadcnEmptyContent {
+                        ShadcnButton(
+                            onClick = onReload,
+                            variant = ButtonVariant.Outline,
+                            size = ButtonSize.Sm,
+                            style = YtmShadcnStyles.secondaryButton,
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, tint = LumenColors.TextPrimary, modifier = Modifier.size(16.dp))
+                            ShadcnText("Tải lại", color = LumenColors.TextPrimary)
+                        }
+                    }
                 }
             }
         }
