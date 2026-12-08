@@ -48,7 +48,6 @@ import com.ytmkmp.player.SleepTimerMode
 import com.ytmkmp.player.SleepTimerState
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnBadge
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnButton
-import io.github.ronjunevaldoz.shadcncompose.components.ShadcnChip
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnProgress
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnSeparator
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnText
@@ -267,26 +266,25 @@ fun SleepTimerDialog(
                     SLEEP_TIMER_PRESET_MINUTES.forEach { mins ->
                         val selected = timer.mode == SleepTimerMode.DURATION &&
                             timer.totalDurationMs == mins * 60_000L
-                        ShadcnChip(
+                        YtmSelectChip(
                             label = "$mins phút",
                             selected = selected,
                             onClick = {
                                 onStartMinutes(mins)
                                 onDismiss()
                             },
-                            leadingIcon = { iconMod ->
+                            leadingIcon = { tintCol ->
                                 Icon(
                                     Icons.Default.Timer,
                                     contentDescription = null,
-                                    tint = if (selected) LumenColors.Primary else LumenColors.TextMuted,
-                                    modifier = iconMod,
+                                    tint = tintCol,
+                                    modifier = Modifier.size(15.dp),
                                 )
                             },
-                            style = if (selected) YtmShadcnStyles.chipSelected else YtmShadcnStyles.chipUnselected,
                         )
                     }
                     val endSelected = timer.mode == SleepTimerMode.END_OF_TRACK
-                    ShadcnChip(
+                    YtmSelectChip(
                         label = "Hết bài hiện tại",
                         selected = endSelected,
                         enabled = !currentTrackTitle.isNullOrBlank(),
@@ -294,15 +292,14 @@ fun SleepTimerDialog(
                             onStartEndOfTrack()
                             onDismiss()
                         },
-                        leadingIcon = { iconMod ->
+                        leadingIcon = { tintCol ->
                             Icon(
                                 Icons.Default.MusicNote,
                                 contentDescription = null,
-                                tint = if (endSelected) LumenColors.Primary else LumenColors.TextMuted,
-                                modifier = iconMod,
+                                tint = tintCol,
+                                modifier = Modifier.size(15.dp),
                             )
                         },
-                        style = if (endSelected) YtmShadcnStyles.chipSelected else YtmShadcnStyles.chipUnselected,
                     )
                 }
 

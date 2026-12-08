@@ -137,6 +137,8 @@ class InnerTubeClient(
         session: AuthSession?,
         body: JsonObject,
         continuation: ContinuationRef? = null,
+        context: JsonObject = InnerTubeJson.buildContext(),
+        baseApi: String = BASE_API,
     ): JsonObject {
         var lastError: Throwable? = null
         repeat(3) { attempt ->
@@ -146,6 +148,8 @@ class InnerTubeClient(
                     endpoint = "browse",
                     body = body,
                     continuation = continuation,
+                    context = context,
+                    baseApi = baseApi,
                 )
             } catch (t: Throwable) {
                 lastError = t
@@ -162,17 +166,22 @@ class InnerTubeClient(
         val results = mutableListOf<RemotePlaylist>()
         val seenIds = mutableSetOf<String>()
 
-        suspend fun collectFromBrowseId(initialBrowseId: String) {
+        suspend fun collectFromBrowseId(
+            initialBrowseId: String,
+            useWwwWeb: Boolean = false,
+        ) {
             val seenTokens = mutableSetOf<String>()
             var continuation: ContinuationRef? = null
             var page = 0
+            val ctx = if (useWwwWeb) InnerTubeJson.buildWebContext() else InnerTubeJson.buildContext()
+            val apiBase = if (useWwwWeb) WWW_BASE_API else BASE_API
             do {
                 val body = if (continuation == null) {
                     buildJsonObject { put("browseId", initialBrowseId) }
                 } else {
                     buildJsonObject {}
                 }
-                val root = postBrowseWithRetry(session, body, continuation)
+                val root = postBrowseWithRetry(session, body, continuation, context = ctx, baseApi = apiBase)
 
                 for (renderer in root.findAllByKey("musicTwoRowItemRenderer")) {
                     val pl = renderer.objOrNull()?.let { parseLibraryPlaylistTwoRow(it) } ?: continue
@@ -186,6 +195,24 @@ class InnerTubeClient(
                         results += pl
                     }
                 }
+                for (renderer in root.findAllByKey("gridPlaylistRenderer")) {
+                    val pl = renderer.objOrNull()?.let { parseWwwGridPlaylistRenderer(it) } ?: continue
+                    if (seenIds.add(pl.id)) {
+                        results += pl
+                    }
+                }
+                for (renderer in root.findAllByKey("playlistRenderer")) {
+                    val pl = renderer.objOrNull()?.let { parseWwwPlaylistRendererAsRemotePlaylist(it) } ?: continue
+                    if (seenIds.add(pl.id)) {
+                        results += pl
+                    }
+                }
+                for (renderer in root.findAllByKey("lockupViewModel")) {
+                    val pl = renderer.objOrNull()?.let { parseWwwLockupAsRemotePlaylist(it) } ?: continue
+                    if (seenIds.add(pl.id)) {
+                        results += pl
+                    }
+                }
 
                 val next = extractNextContinuation(root)
                 continuation = if (next != null && seenTokens.add(next.token)) next else null
@@ -193,8 +220,9 @@ class InnerTubeClient(
             } while (continuation != null && page < 5000)
         }
 
-        collectFromBrowseId("FEmusic_liked_playlists")
-        runCatching { collectFromBrowseId("FEmusic_library_landing") }
+        collectFromBrowseId("FEmusic_liked_playlists", useWwwWeb = false)
+        runCatching { collectFromBrowseId("FEplaylist_aggregation", useWwwWeb = true) }
+        runCatching { collectFromBrowseId("FEmusic_library_landing", useWwwWeb = false) }
 
         return results
     }
@@ -256,6 +284,48 @@ class InnerTubeClient(
             continuation = if (next != null && seenTokens.add(next.token)) next else null
             page++
         } while (continuation != null && page < 5000)
+
+        if (tracks.isEmpty()) {
+            runCatching {
+                val wwwTokens = mutableSetOf<String>()
+                var wwwCont: ContinuationRef? = null
+                var wwwPage = 0
+                do {
+                    val body = if (wwwCont == null) {
+                        buildJsonObject { put("browseId", browseId) }
+                    } else {
+                        buildJsonObject {}
+                    }
+                    val root = postBrowseWithRetry(
+                        session = session,
+                        body = body,
+                        continuation = wwwCont,
+                        context = InnerTubeJson.buildWebContext(),
+                        baseApi = WWW_BASE_API,
+                    )
+                    if (wwwPage == 0) {
+                        val headerTitle = root.findAllByKey("playlistHeaderRenderer")
+                            .firstOrNull()?.objOrNull()?.get("title").objOrNull()?.let { t ->
+                                t["simpleText"].strOrNull() ?: t.extractRunsText()
+                            }
+                        if (!headerTitle.isNullOrBlank()) {
+                            playlistTitle = headerTitle
+                        }
+                    }
+                    for (renderer in root.findAllByKey("playlistVideoRenderer")) {
+                        val obj = renderer.objOrNull() ?: continue
+                        val track = parseWwwPlaylistVideoRenderer(obj) ?: continue
+                        val dedupKey = track.setVideoId?.let { "set:$it" } ?: "vid:${track.videoId}:${tracks.size}"
+                        if (seenTrackKeys.add(dedupKey)) {
+                            tracks += track
+                        }
+                    }
+                    val next = extractNextContinuation(root)
+                    wwwCont = if (next != null && wwwTokens.add(next.token)) next else null
+                    wwwPage++
+                } while (wwwCont != null && wwwPage < 5000)
+            }
+        }
 
         return playlistTitle to tracks
     }
@@ -1996,6 +2066,91 @@ class InnerTubeClient(
                 subtitle = subtitle,
                 thumbnailUrl = thumb,
                 kind = "PLAYLIST",
+            )
+        }
+
+        /**
+         * Parses a YouTube Web `gridPlaylistRenderer` from `FEplaylist_aggregation`.
+         */
+        internal fun parseWwwGridPlaylistRenderer(obj: JsonObject): RemotePlaylist? {
+            val pid = obj["playlistId"].strOrNull()?.takeIf { it.isNotBlank() }?.removePrefix("VL") ?: return null
+            val title = obj["title"].objOrNull()?.let { t ->
+                t["simpleText"].strOrNull() ?: t.extractRunsText()
+            } ?: return null
+            val countText = obj["videoCountText"].objOrNull()?.let { v ->
+                v["simpleText"].strOrNull() ?: v.extractRunsText()
+            } ?: obj["videoCountShortText"].objOrNull()?.let { v ->
+                v["simpleText"].strOrNull() ?: v.extractRunsText()
+            } ?: ""
+            val countHint = Regex("""(\d+)""").find(countText)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val thumb = obj["thumbnail"].objOrNull()
+                ?.findAllByKey("url")?.lastOrNull().strOrNull()
+                ?.let { if (it.startsWith("//")) "https:$it" else it }
+            val ownerObj = obj["shortBylineText"].objOrNull() ?: obj["longBylineText"].objOrNull()
+            return RemotePlaylist(
+                id = pid,
+                title = title,
+                trackCountHint = countHint,
+                thumbnailUrl = thumb,
+                isEditable = inferPlaylistEditable(pid, obj, ownerObj),
+            )
+        }
+
+        internal fun parseWwwPlaylistRendererAsRemotePlaylist(obj: JsonObject): RemotePlaylist? {
+            val item = parseWwwPlaylistRenderer(obj) ?: return null
+            val pid = item.browseId.removePrefix("VL")
+            val countHint = Regex("""(\d+)""").find(item.subtitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val ownerObj = obj["shortBylineText"].objOrNull() ?: obj["longBylineText"].objOrNull()
+            return RemotePlaylist(
+                id = pid,
+                title = item.title,
+                trackCountHint = countHint,
+                thumbnailUrl = item.thumbnailUrl,
+                isEditable = inferPlaylistEditable(pid, obj, ownerObj),
+            )
+        }
+
+        internal fun parseWwwLockupAsRemotePlaylist(obj: JsonObject): RemotePlaylist? {
+            val item = parseWwwLockupPlaylist(obj) ?: return null
+            val pid = item.browseId.removePrefix("VL")
+            val countHint = Regex("""(\d+)\s+(?:video|song|track|bài)""", RegexOption.IGNORE_CASE)
+                .find(item.subtitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            return RemotePlaylist(
+                id = pid,
+                title = item.title,
+                trackCountHint = countHint,
+                thumbnailUrl = item.thumbnailUrl,
+                isEditable = true,
+            )
+        }
+
+        internal fun parseWwwPlaylistVideoRenderer(obj: JsonObject): RemoteTrack? {
+            val videoId = obj["videoId"].strOrNull()?.takeIf { it.isNotBlank() } ?: return null
+            val setVideoId = obj["setVideoId"].strOrNull()?.takeIf { it.isNotBlank() }
+            val title = obj["title"].objOrNull()?.let { t ->
+                t["simpleText"].strOrNull() ?: t.extractRunsText()
+            } ?: return null
+            val artist = obj["shortBylineText"].objOrNull()?.extractRunsText()
+                ?: obj["longBylineText"].objOrNull()?.extractRunsText()
+                ?: "YouTube"
+            val duration = obj["lengthText"].objOrNull()?.let { l ->
+                l["simpleText"].strOrNull() ?: l.extractRunsText()
+            } ?: obj["lengthSeconds"].strOrNull()?.toIntOrNull()?.let { sec ->
+                "${sec / 60}:${(sec % 60).toString().padStart(2, '0')}"
+            } ?: "0:00"
+            val durSec = obj["lengthSeconds"].strOrNull()?.toIntOrNull()
+                ?: InnerTubeJson.parseDurationSeconds(duration)
+            val thumb = obj["thumbnail"].objOrNull()
+                ?.findAllByKey("url")?.lastOrNull().strOrNull()
+                ?.let { if (it.startsWith("//")) "https:$it" else it }
+            return RemoteTrack(
+                videoId = videoId,
+                setVideoId = setVideoId,
+                title = title,
+                artistName = artist,
+                duration = duration,
+                durationSeconds = durSec,
+                thumbnailUrl = thumb,
             )
         }
 

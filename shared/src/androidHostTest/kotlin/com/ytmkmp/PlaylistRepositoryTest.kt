@@ -4,12 +4,19 @@ import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.api.PlaybackInfo
 import com.ytmkmp.api.PlaylistPrivacy
+import com.ytmkmp.api.RemotePlaylist
 import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.api.YouTubeHistoryItem
 import com.ytmkmp.auth.AuthSession
 import com.ytmkmp.data.HistoryRepository
 import com.ytmkmp.data.PlaylistRepository
 import com.ytmkmp.db.YtmDatabase
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
 import com.ytmkmp.player.EngineLiveSnapshot
 import com.ytmkmp.player.PRE_GAIN_MAX
 import com.ytmkmp.player.PRE_GAIN_MIN
@@ -62,10 +69,45 @@ class PlaylistRepositoryTest {
 
     private fun createInMemoryRepo(): PlaylistRepository = PlaylistRepository(createInMemoryDb())
 
+    private suspend fun PlaylistRepository.seedDemoForTest() {
+        loadDirectPlaylistForTest(
+            playlist = RemotePlaylist("DEMO_FOCUS", "Late Night Coding", 8, null, true),
+            tracks = listOf(
+                Triple("d1", "Aruarian Dance", "Nujabes"),
+                Triple("d2", "Feather", "Nujabes"),
+                Triple("d3", "Resonance", "HOME"),
+                Triple("d4", "Pyxis", "HOME"),
+                Triple("d5", "Dayvan Cowboy", "Boards of Canada"),
+                Triple("d6", "Roygbiv", "Boards of Canada"),
+                Triple("d7", "Awake", "Tycho"),
+                Triple("d8", "Voyager", "Daft Punk"),
+            ).map { (vid, title, artist) ->
+                RemoteTrack(vid, "set_$vid", title, artist, "3:45", 225)
+            },
+        )
+        loadDirectPlaylistForTest(
+            playlist = RemotePlaylist("DEMO_VAULT", "Curated Favorites", 1, null, true),
+            tracks = listOf(RemoteTrack("v1", "set_v1", "Time", "Hans Zimmer", "4:35", 275)),
+        )
+    }
+
+    private suspend fun PlaylistRepository.createTestPlaylist(
+        id: String = "TEST_PL_${System.nanoTime()}",
+        title: String,
+        tracks: List<RemoteTrack>,
+        isEditable: Boolean = true,
+    ): String {
+        loadDirectPlaylistForTest(
+            playlist = RemotePlaylist(id, title, tracks.size, tracks.firstOrNull()?.thumbnailUrl, isEditable),
+            tracks = tracks,
+        )
+        return id
+    }
+
     @Test
-    fun localSmartShuffleAndExplicitDeleteWorkOnSqlite() = runBlocking {
+    fun localSmartShuffleAndExplicitDeleteWorkOnDirectMemoryWithCycleAndProgressInSqlite() = runBlocking {
         val repo = createInMemoryRepo()
-        repo.seedDemoDataIfEmpty()
+        repo.seedDemoForTest()
 
         val initial = repo.getTracks("DEMO_FOCUS")
         assertEquals(8, initial.size)
@@ -76,16 +118,168 @@ class PlaylistRepositoryTest {
         assertEquals(8, shuffleResult.shufflePlan.shuffledCount)
 
         val toDelete = initial.take(2).map { it.id }.toSet()
-        val removed = repo.deleteTracksExplicit("DEMO_FOCUS", toDelete, session = null)
+        val removed = repo.removeDirectTracksLocallyForTest("DEMO_FOCUS", toDelete)
         assertEquals(2, removed)
 
         val remaining = repo.getTracks("DEMO_FOCUS")
         assertEquals(6, remaining.size)
         assertEquals((0L..5L).toList(), remaining.map { it.position })
 
-        repo.deletePlaylistExplicit("DEMO_VAULT", session = null)
+        repo.removeDirectPlaylistLocallyForTest("DEMO_VAULT")
         val playlists = repo.getAllPlaylistsWithStats()
         assertTrue(playlists.none { it.playlist.id == "DEMO_VAULT" })
+    }
+
+    @Test
+    fun sqliteDropsPlaylistCacheTablesWhilePreservingPlaybackProgressAndPlaylistCycleDirectlyFromYouTube() = runBlocking {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YtmDatabase.Schema.create(driver)
+        val db = YtmDatabase(driver)
+
+        val tables = mutableSetOf<String>()
+        driver.executeQuery(
+            null,
+            "SELECT name FROM sqlite_master WHERE type='table'",
+            { cursor ->
+                while (cursor.next().value) {
+                    cursor.getString(0)?.let { tables += it }
+                }
+                app.cash.sqldelight.db.QueryResult.Value(Unit)
+            },
+            0,
+        )
+        assertFalse("PlaylistEntity" in tables, "SQLite MUST NOT store PlaylistEntity cache")
+        assertFalse("TrackEntity" in tables, "SQLite MUST NOT store TrackEntity cache")
+        assertTrue("PlaybackProgress" in tables, "PlaybackProgress MUST be preserved")
+        assertTrue("PlaylistCycle" in tables, "PlaylistCycle MUST be preserved")
+
+        val engine = MockEngine { req ->
+            val bodyStr = (req.body as? io.ktor.http.content.OutgoingContent.ByteArrayContent)
+                ?.bytes()?.decodeToString() ?: req.body.toString()
+            val payload = when {
+                bodyStr.contains("FEmusic_liked_playlists") -> """
+                    {
+                      "contents": {
+                        "gridRenderer": {
+                          "items": [
+                            {
+                              "musicTwoRowItemRenderer": {
+                                "title": {"runs": [{"text": "Truyện Đêm Khuya Direct"}]},
+                                "subtitle": {"runs": [{"text": "Playlist • 3 songs"}]},
+                                "navigationEndpoint": {"browseEndpoint": {"browseId": "VLPL_DIRECT_1"}},
+                                "menu": {"menuRenderer": {"items": [
+                                  {"menuServiceItemRenderer": {"serviceEndpoint": {"deletePlaylistEndpoint": {"playlistId": "PL_DIRECT_1"}}}}
+                                ]}}
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                """.trimIndent()
+                bodyStr.contains("FEplaylist_aggregation") -> """
+                    {
+                      "contents": {
+                        "gridRenderer": {
+                          "items": [
+                            {
+                              "gridPlaylistRenderer": {
+                                "playlistId": "PL_SAVED_2",
+                                "title": {"simpleText": "Saved Web Playlist"},
+                                "videoCountText": {"runs": [{"text": "1 video"}]},
+                                "shortBylineText": {"runs": [{"text": "Other Channel", "navigationEndpoint": {"browseEndpoint": {"browseId": "UC_OTHER"}}}]}
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                """.trimIndent()
+                bodyStr.contains("VLPL_DIRECT_1") -> """
+                    {
+                      "header": {
+                        "musicResponsiveHeaderRenderer": {
+                          "title": {"runs": [{"text": "Truyện Đêm Khuya Direct"}]}
+                        }
+                      },
+                      "contents": {
+                        "musicPlaylistShelfRenderer": {
+                          "contents": [
+                            {
+                              "musicResponsiveListItemRenderer": {
+                                "playlistItemData": {"videoId": "yt_d1", "setVideoId": "set_d1"},
+                                "flexColumns": [
+                                  {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Tập 1"}]}}},
+                                  {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Kênh A"}]}}}
+                                ],
+                                "fixedColumns": [
+                                  {"musicResponsiveListItemFixedColumnRenderer": {"text": {"runs": [{"text": "10:00"}]}}}
+                                ]
+                              }
+                            },
+                            {
+                              "musicResponsiveListItemRenderer": {
+                                "playlistItemData": {"videoId": "yt_d2", "setVideoId": "set_d2"},
+                                "flexColumns": [
+                                  {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Tập 2"}]}}},
+                                  {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Kênh A"}]}}}
+                                ],
+                                "fixedColumns": [
+                                  {"musicResponsiveListItemFixedColumnRenderer": {"text": {"runs": [{"text": "12:00"}]}}}
+                                ]
+                              }
+                            },
+                            {
+                              "musicResponsiveListItemRenderer": {
+                                "playlistItemData": {"videoId": "yt_d3", "setVideoId": "set_d3"},
+                                "flexColumns": [
+                                  {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Tập 3"}]}}},
+                                  {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Kênh A"}]}}}
+                                ],
+                                "fixedColumns": [
+                                  {"musicResponsiveListItemFixedColumnRenderer": {"text": {"runs": [{"text": "15:00"}]}}}
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                """.trimIndent()
+                else -> "{}"
+            }
+            respond(
+                content = payload,
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        }
+        val session = AuthSession(cookies = mapOf("SAPISID" to "sap_test", "SID" to "sid_test"))
+        val repo1 = PlaylistRepository(db, InnerTubeClient(HttpClient(engine)))
+
+        // 1. Load playlists directly from YouTube (both YTM + FEplaylist_aggregation)
+        val initialStats = repo1.fetchDirectLibraryPlaylists(session)
+        assertEquals(listOf("PL_DIRECT_1", "PL_SAVED_2"), initialStats.map { it.playlist.id })
+        assertTrue(initialStats.first { it.playlist.id == "PL_DIRECT_1" }.playlist.isEditable)
+        assertFalse(initialStats.first { it.playlist.id == "PL_SAVED_2" }.playlist.isEditable)
+
+        // 2. Load tracks directly, mark track 1 completed & advance cycle in SQLite
+        val loadedTracks = repo1.fetchDirectPlaylistTracks(session, "PL_DIRECT_1")
+        assertEquals(listOf("yt_d1", "yt_d2", "yt_d3"), loadedTracks.map { it.videoId })
+        repo1.advanceToNextCycle("PL_DIRECT_1", nowMs = 50_000L)
+        repo1.markTrackPlayed(loadedTracks[0], played = true, nowMs = 60_000L)
+
+        // 3. New repository instance (cold restart -> zero in-memory playlists) loads fresh from YouTube & restores Cycle + Progress!
+        val repo2 = PlaylistRepository(db, InnerTubeClient(HttpClient(engine)))
+        assertTrue(repo2.getAllPlaylistsWithStats().isEmpty(), "Fresh repo starts with empty in-memory playlist cache")
+        repo2.fetchDirectLibraryPlaylists(session)
+        val restoredTracks = repo2.fetchDirectPlaylistTracks(session, "PL_DIRECT_1")
+        val restoredStats = repo2.getAllPlaylistsWithStats().first { it.playlist.id == "PL_DIRECT_1" }
+
+        assertEquals(2L, restoredStats.playlist.currentCycle)
+        assertEquals(1L, restoredStats.playlist.completedCycles)
+        assertEquals(1, restoredStats.playedTracks)
+        assertEquals(listOf(1L, 0L, 0L), restoredTracks.map { it.isPlayedInCycle })
     }
 
     @Test
@@ -95,12 +289,9 @@ class PlaylistRepositoryTest {
             RemoteTrack("vid1", null, "Song 1", "Artist 1", "3:10", 190),
             RemoteTrack("vid2", null, "Song 2", "Artist 2", "4:05", 245),
         )
-        val newId = repo.createAndSyncPlaylist(
-            session = null,
+        val newId = repo.createTestPlaylist(
             title = "My New Mix",
-            description = "Test desc",
-            privacy = PlaylistPrivacy.UNLISTED,
-            initialTracks = tracks,
+            tracks = tracks,
         )
         val saved = repo.getTracks(newId)
         assertEquals(2, saved.size)
@@ -124,7 +315,7 @@ class PlaylistRepositoryTest {
     @Test
     fun perPlaylistResumeStateIsIndependentAcrossPlaylistsAndRestoresExactPosition() = runBlocking {
         val repo = createInMemoryRepo()
-        repo.seedDemoDataIfEmpty()
+        repo.seedDemoForTest()
 
         repo.upsertPlaylistResume(
             playlistId = "DEMO_FOCUS",
@@ -190,7 +381,7 @@ class PlaylistRepositoryTest {
     @Test
     fun advanceToNextCycleIncrementsCompletedCyclesAndResetsTrackProgress() = runBlocking {
         val repo = createInMemoryRepo()
-        repo.seedDemoDataIfEmpty()
+        repo.seedDemoForTest()
 
         val focusTracks = repo.getTracks("DEMO_FOCUS")
         repo.markTrackPlayed(focusTracks[0], true)
@@ -261,7 +452,7 @@ class PlaylistRepositoryTest {
     fun playbackSpeedAndColdStartSessionRestoreInPausedState() = runBlocking {
         val db = createInMemoryDb()
         val repo = PlaylistRepository(db)
-        repo.seedDemoDataIfEmpty()
+        repo.seedDemoForTest()
         val tracks = repo.getTracks("DEMO_FOCUS")
 
         assertEquals(listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f), SUPPORTED_PLAYBACK_SPEEDS)
@@ -360,7 +551,7 @@ class PlaylistRepositoryTest {
     @Test
     fun sleepTimerCountdownPausesPlaybackAndSupportsCancel() = runBlocking {
         val repo = createInMemoryRepo()
-        repo.seedDemoDataIfEmpty()
+        repo.seedDemoForTest()
         val demoTracks = repo.getTracks("DEMO_FOCUS")
 
         val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -457,7 +648,7 @@ class PlaylistRepositoryTest {
     @Test
     fun sleepTimerEndOfCurrentTrackPausesInsteadOfAdvancing() = runBlocking {
         val repo = createInMemoryRepo()
-        repo.seedDemoDataIfEmpty()
+        repo.seedDemoForTest()
 
         val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val engine = PlatformAudioEngine()
@@ -531,7 +722,7 @@ class PlaylistRepositoryTest {
     @Test
     fun flushSnapshotSyncWritesDiagnosticLogWithReason() = runBlocking {
         val repo = createInMemoryRepo()
-        repo.seedDemoDataIfEmpty()
+        repo.seedDemoForTest()
         val tracks = repo.getTracks("DEMO_FOCUS")
 
         val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -570,7 +761,7 @@ class PlaylistRepositoryTest {
     @Test
     fun filterPlaylistTracksPreservesOriginalIndexAndPlaysExactTrack() = runBlocking {
         val repo = createInMemoryRepo()
-        repo.seedDemoDataIfEmpty()
+        repo.seedDemoForTest()
         val tracks = repo.getTracks("DEMO_FOCUS")
 
         val allEntries = filterPlaylistTracks(tracks, "")
@@ -618,12 +809,9 @@ class PlaylistRepositoryTest {
                 durationSeconds = 200,
             )
         }
-        val clonedId = repo.createAndSyncPlaylist(
-            session = null,
+        val clonedId = repo.createTestPlaylist(
             title = "Ordered Clone",
-            description = "Preserve order",
-            privacy = PlaylistPrivacy.PRIVATE,
-            initialTracks = ordered,
+            tracks = ordered,
         )
         val stored = repo.getTracks(clonedId)
         assertEquals(listOf("ord_0", "ord_1", "ord_2", "ord_3", "ord_4"), stored.map { it.videoId })
@@ -681,7 +869,7 @@ class PlaylistRepositoryTest {
 
         // End-to-end with PlaybackController & playlist resume + in-memory pause/resume
         val repo = createInMemoryRepo()
-        repo.seedDemoDataIfEmpty()
+        repo.seedDemoForTest()
         val tracks = repo.getTracks("DEMO_FOCUS")
 
         var fakeClockMs = 5_000_000L
@@ -725,12 +913,9 @@ class PlaylistRepositoryTest {
             RemoteTrack("d1", null, "Short One", "Artist A", "0:02", 2),
             RemoteTrack("d2", null, "Short Two", "Artist B", "0:02", 2),
         )
-        val pid = repo.createAndSyncPlaylist(
-            session = null,
+        val pid = repo.createTestPlaylist(
             title = "Repeat Mix",
-            description = "Test",
-            privacy = PlaylistPrivacy.PRIVATE,
-            initialTracks = shortRemote,
+            tracks = shortRemote,
         )
         val tracks = repo.getTracks(pid)
 
@@ -800,7 +985,7 @@ class PlaylistRepositoryTest {
     @Test
     fun quickSeekButtonsMoveAndClampPositionAccurately() = runBlocking {
         val repo = createInMemoryRepo()
-        repo.seedDemoDataIfEmpty()
+        repo.seedDemoForTest()
         val tracks = repo.getTracks("DEMO_FOCUS")
 
         val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -839,7 +1024,7 @@ class PlaylistRepositoryTest {
     @Test
     fun syncFromEngineSnapshotReconcilesPlayPauseAndDroppedServiceWithoutMismatch() = runBlocking {
         val repo = createInMemoryRepo()
-        repo.seedDemoDataIfEmpty()
+        repo.seedDemoForTest()
         val tracks = repo.getTracks("DEMO_FOCUS")
 
         val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -994,10 +1179,9 @@ class PlaylistRepositoryTest {
     @Test
     fun longPauseStreamRecoveryAndNotificationResumePreservePositionAndQueue() = runBlocking {
         val repo = createInMemoryRepo()
-        val plId = repo.createAndSyncPlaylist(
-            session = null,
+        val plId = repo.createTestPlaylist(
             title = "Long Audio Series",
-            initialTracks = listOf(
+            tracks = listOf(
                 RemoteTrack("long_vid_01", null, "Episode 1", "Author", "30:00", 1800),
                 RemoteTrack("long_vid_02", null, "Episode 2", "Author", "30:00", 1800),
             ),
@@ -1182,10 +1366,9 @@ class PlaylistRepositoryTest {
     @Test
     fun cycleResetClearsStrikeThroughForNewCycleWhilePreservingTotalHistoryAndCounters() = runBlocking {
         val repo = createInMemoryRepo()
-        val pid = repo.createAndSyncPlaylist(
-            session = null,
+        val pid = repo.createTestPlaylist(
             title = "Audiobook Cycle",
-            initialTracks = listOf(
+            tracks = listOf(
                 RemoteTrack("d1", null, "Chapter 1", "Narrator", "4:00", 240),
                 RemoteTrack("d2", null, "Chapter 2", "Narrator", "4:00", 240),
             ),
@@ -1259,7 +1442,7 @@ class PlaylistRepositoryTest {
     @Test
     fun fullHistoryWithoutPlaylistAndDirectSearchVideoPlaybackWorkSeamlessly() = runBlocking {
         val repo = createInMemoryRepo()
-        repo.seedDemoDataIfEmpty()
+        repo.seedDemoForTest()
         repo.upsertPlaylistResume("DEMO_FOCUS", "d2", 1, 55_000L, 225_000L, 1, 0, 1_000L)
 
         var lastVideoModeUsed: Boolean? = null
@@ -1367,10 +1550,9 @@ class PlaylistRepositoryTest {
         // Case 1: No AppPlaybackSession, only PlaylistResumeState
         val db1 = createInMemoryDb()
         val repo1 = PlaylistRepository(db1)
-        val pid = repo1.createAndSyncPlaylist(
-            session = null,
+        val pid = repo1.createTestPlaylist(
             title = "Audiobook Resume",
-            initialTracks = listOf(
+            tracks = listOf(
                 RemoteTrack("ep1", null, "Tập 1", "Kênh Đọc Truyện", "10:00", 600),
                 RemoteTrack("ep2", null, "Tập 2", "Kênh Đọc Truyện", "12:00", 720),
             ),
@@ -1421,10 +1603,9 @@ class PlaylistRepositoryTest {
     fun markAllPreviousAsWatchedMarksPriorTracksSetsResumeAndResetsOnNewCycle() = runBlocking {
         val db = createInMemoryDb()
         val repo = PlaylistRepository(db)
-        val pid = repo.createAndSyncPlaylist(
-            session = null,
+        val pid = repo.createTestPlaylist(
             title = "Series 5 Tập",
-            initialTracks = (1..5).map { idx ->
+            tracks = (1..5).map { idx ->
                 RemoteTrack("d$idx", null, "Tập $idx", "Tác Giả", "05:00", 300)
             },
         )
@@ -1721,10 +1902,9 @@ class PlaylistRepositoryTest {
                 thumbnailUrl = null,
             )
         }
-        repo.createAndSyncPlaylist(
-            session = null,
+        repo.createTestPlaylist(
             title = "Thousand Track Playlist",
-            initialTracks = playlistTracks,
+            tracks = playlistTracks,
         )
 
         // Pollute PlaybackHistory with old playlist entries and record progress on playlist-only tracks
@@ -1778,10 +1958,9 @@ class PlaylistRepositoryTest {
     @Test
     fun listeningTo95PercentOf60MinEpisodeAndPausingOrSkippingDoesNotMarkCompletedUntilEnded() = runBlocking {
         val repo = createInMemoryRepo()
-        val pid = repo.createAndSyncPlaylist(
-            session = null,
+        val pid = repo.createTestPlaylist(
             title = "Long Audio 60m",
-            initialTracks = listOf(
+            tracks = listOf(
                 RemoteTrack("ep60_1", null, "Episode 1 (60m)", "Narrator", "60:00", 3600),
                 RemoteTrack("ep60_2", null, "Episode 2 (60m)", "Narrator", "60:00", 3600),
             ),
@@ -1852,10 +2031,9 @@ class PlaylistRepositoryTest {
     @Test
     fun openingPlaylistSelectsNewestFeHistoryIntersectionAndCleanStartDoesNotAutoLoad() = runBlocking {
         val repo = createInMemoryRepo()
-        val pid = repo.createAndSyncPlaylist(
-            session = null,
+        val pid = repo.createTestPlaylist(
             title = "Audiobook Series",
-            initialTracks = (1..10).map { idx ->
+            tracks = (1..10).map { idx ->
                 RemoteTrack("ep_$idx", null, "Tập $idx", "Tác giả", "15:00", 900)
             },
         )

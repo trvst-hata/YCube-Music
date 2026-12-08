@@ -75,7 +75,6 @@ import com.ytmkmp.data.PlaylistStats
 import com.ytmkmp.db.PlaybackProgress
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnButton
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnCheckbox
-import io.github.ronjunevaldoz.shadcncompose.components.ShadcnChip
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmpty
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmptyDescription
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmptyHeader
@@ -366,7 +365,7 @@ fun SearchScreen(
                 items(SearchFilter.entries, key = { it.name }) { f ->
                     val tabLabel = if (f == SearchFilter.VIDEOS) "Video" else f.label
                     val selected = filter == f
-                    ShadcnChip(
+                    YtmSelectChip(
                         label = tabLabel,
                         selected = selected,
                         onClick = {
@@ -375,7 +374,6 @@ fun SearchScreen(
                                 submitSearch(query)
                             }
                         },
-                        style = if (selected) YtmShadcnStyles.chipSelected else YtmShadcnStyles.chipUnselected,
                     )
                 }
             }

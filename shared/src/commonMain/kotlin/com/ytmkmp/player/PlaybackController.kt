@@ -10,8 +10,8 @@ import com.ytmkmp.auth.currentUnixMillis
 import com.ytmkmp.auth.currentUnixSeconds
 import com.ytmkmp.data.MarkPreviousWatchedResult
 import com.ytmkmp.data.PlaylistRepository
+import com.ytmkmp.data.YouTubePlaylistTrack
 import com.ytmkmp.data.findLatestWatchedTrackInPlaylist
-import com.ytmkmp.db.TrackEntity
 import com.ytmkmp.shuffle.ShuffleEngine
 import com.ytmkmp.shuffle.ShuffleRuleConfig
 import com.ytmkmp.shuffle.ShuffleTrackCandidate
@@ -213,7 +213,7 @@ class PlaybackController(
                     bufferingWatchdogJob?.cancel()
                 } else {
                     val track = _state.value.currentTrack
-                    if (track != null && !track.isDemoTrack) {
+                    if (track != null && !track.isDemoTrack && !engine.usesWebViewPlayer) {
                         val gen = currentPlayGeneration
                         val startPosMs = engine.getCurrentPositionMs().coerceAtLeast(0L)
                         bufferingWatchdogJob?.cancel()
@@ -292,6 +292,7 @@ class PlaybackController(
             streamCache.clear()
         }
         activeSession = session
+        engine.updateSession(session)
     }
 
     fun updateShuffleRules(rules: ShuffleRuleConfig) {
@@ -303,12 +304,15 @@ class PlaybackController(
         val savedSpeed = saved.playbackSpeed.toFloat().coerceIn(0.5f, 2.0f)
         val savedPreGain = saved.preGainVolume.toFloat().coerceIn(PRE_GAIN_MIN, PRE_GAIN_MAX)
         val savedRepeat = runCatching { RepeatMode.valueOf(saved.repeatMode) }.getOrDefault(RepeatMode.OFF)
+        val savedQuality = PlaybackQuality.fromKey(saved.videoQuality)
         engine.setPlaybackSpeed(savedSpeed)
+        engine.setPlaybackQuality(savedQuality)
         _state.update {
             it.copy(
                 playbackSpeed = savedSpeed,
                 preGainVolume = savedPreGain,
                 repeatMode = savedRepeat,
+                playbackQuality = savedQuality,
             )
         }
         applyEffectiveEngineVolume()
@@ -332,13 +336,16 @@ class PlaybackController(
         val savedRepeat = saved?.repeatMode?.let {
             runCatching { RepeatMode.valueOf(it) }.getOrDefault(RepeatMode.OFF)
         } ?: RepeatMode.OFF
+        val savedQuality = PlaybackQuality.fromKey(saved?.videoQuality)
 
         engine.setPlaybackSpeed(savedSpeed)
+        engine.setPlaybackQuality(savedQuality)
         _state.update {
             it.copy(
                 playbackSpeed = savedSpeed,
                 preGainVolume = savedPreGain,
                 repeatMode = savedRepeat,
+                playbackQuality = savedQuality,
             )
         }
         applyEffectiveEngineVolume()
@@ -680,8 +687,8 @@ class PlaybackController(
      */
     suspend fun playPlaylistWithResume(
         playlistId: String,
-        tracks: List<TrackEntity>,
-        forceTrack: TrackEntity? = null,
+        tracks: List<YouTubePlaylistTrack>,
+        forceTrack: YouTubePlaylistTrack? = null,
         explicitStartPositionMs: Long? = null,
         feHistoryOverride: List<YouTubeHistoryItem>? = null,
     ) {
@@ -797,7 +804,7 @@ class PlaybackController(
      */
     suspend fun preparePlaylistResumePaused(
         playlistId: String,
-        tracks: List<TrackEntity>,
+        tracks: List<YouTubePlaylistTrack>,
         feHistoryOverride: List<YouTubeHistoryItem>? = null,
     ): Boolean {
         if (tracks.isEmpty()) return false
@@ -871,7 +878,7 @@ class PlaybackController(
      */
     suspend fun playShuffledPlaylistFromStart(
         playlistId: String,
-        shuffledTracks: List<TrackEntity>,
+        shuffledTracks: List<YouTubePlaylistTrack>,
     ) {
         if (shuffledTracks.isEmpty()) return
         val pl = runCatching { repository.getPlaylistById(playlistId) }.getOrNull()
@@ -910,8 +917,8 @@ class PlaybackController(
     }
 
     fun playFromPlaylist(
-        tracks: List<TrackEntity>,
-        startTrack: TrackEntity,
+        tracks: List<YouTubePlaylistTrack>,
+        startTrack: YouTubePlaylistTrack,
         startPositionSeconds: Int? = null,
         startPositionMs: Long? = startPositionSeconds?.let { it * 1000L },
         playlistIdOverride: String? = startTrack.playlistId,
@@ -1245,6 +1252,72 @@ class PlaybackController(
             return
         }
 
+        if (engine.usesWebViewPlayer && !track.isDemoTrack) {
+            loadTrackJob = scope.launch {
+                val initialDur = track.durationSeconds.coerceAtLeast(0) * 1000L
+                val localResume = if (explicitStartMs != null) {
+                    ResumePositionResult(explicitStartMs, 0L)
+                } else {
+                    resolveSavedProgressResult(track.videoId, initialDur)
+                }
+                if (generation != currentPlayGeneration || !isActive) return@launch
+                val startMs = localResume.positionMs.coerceAtLeast(0L)
+                if (localResume.didRewind) {
+                    onNotify("Tự lùi ${localResume.rewoundByMs / 1000L}s để bắt lại mạch truyện")
+                }
+                val watchUrl = BackgroundWebViewSpec.buildWatchUrl(track.videoId, wantVideo)
+                _progress.update {
+                    it.copy(
+                        positionMs = startMs,
+                        positionSeconds = (startMs / 1000L).toInt(),
+                    )
+                }
+                _state.update {
+                    it.copy(
+                        streamResolved = true,
+                        isLoadingStream = false,
+                        isBuffering = true,
+                        statusNote = buildString {
+                            append(if (wantVideo) "WebView Video" else "WebView Audio")
+                            if (localResume.didRewind) {
+                                append(" · Lùi ${localResume.rewoundByMs / 1000L}s")
+                            } else if (startMs > 5_000L) {
+                                append(" · Tiếp tục @ ${formatTimeMmSs((startMs / 1000L).toInt())}")
+                            }
+                        },
+                    )
+                }
+                activeTrackingVideoId = null
+                optimisticHistoryPushedVideoId = null
+                applyEffectiveEngineVolume()
+                engine.setPlaybackSpeed(_state.value.playbackSpeed)
+                engine.setPlaybackQuality(_state.value.playbackQuality)
+                engine.setVideoOverlayActive(wantVideo)
+                engine.playStream(
+                    url = watchUrl,
+                    track = track,
+                    startPositionMs = startMs,
+                    headers = emptyMap(),
+                    isVideo = wantVideo,
+                )
+                loadChaptersAsync(track.videoId, null)
+                runCatching {
+                    repository.logPlaybackEvent(
+                        eventType = "PLAY_START",
+                        playlistId = _state.value.activePlaylistId,
+                        videoId = track.videoId,
+                        positionMs = startMs,
+                        detail = "${track.title} (webview ${if (wantVideo) "video" else "audio"})",
+                    )
+                }
+                flushSnapshotSync(
+                    overridePositionMs = startMs,
+                    overrideDurationMs = initialDur.takeIf { d -> d > 0L },
+                )
+            }
+            return
+        }
+
         loadTrackJob = scope.launch {
             var result = runCatching {
                 resolvePlaybackInfoCached(track.videoId, wantVideo, forceRefresh = forceFreshStream)
@@ -1421,6 +1494,10 @@ class PlaybackController(
         val nextVideoMode = !cur.videoMode
         val resumeMs = _progress.value.positionMs
         _state.update { it.copy(videoMode = nextVideoMode) }
+        if (engine.usesWebViewPlayer) {
+            engine.setVideoOverlayActive(nextVideoMode)
+            return
+        }
         val track = cur.currentTrack ?: return
         if (!track.isDemoTrack && cur.currentIndex >= 0) {
             playAtIndex(cur.currentIndex, explicitStartMs = resumeMs)
@@ -1432,6 +1509,10 @@ class PlaybackController(
         if (!cur.videoMode) return
         val resumeMs = _progress.value.positionMs
         _state.update { it.copy(videoMode = false) }
+        if (engine.usesWebViewPlayer) {
+            engine.setVideoOverlayActive(false)
+            return
+        }
         val track = cur.currentTrack ?: return
         if (!track.isDemoTrack && cur.currentIndex >= 0) {
             playAtIndex(cur.currentIndex, explicitStartMs = resumeMs)
@@ -1661,11 +1742,10 @@ class PlaybackController(
             val liveSnap = engine.liveSnapshot.value
             val engineReadySameTrack = liveSnap != null &&
                 liveSnap.mediaId == track.videoId &&
-                liveSnap.durationMs > 0L &&
-                (liveSnap.isReady || liveSnap.isPlaying)
+                (engine.usesWebViewPlayer || (liveSnap.durationMs > 0L && (liveSnap.isReady || liveSnap.isPlaying)))
             val needsFreshStream = !track.isDemoTrack && (
                 streamNeedsRecovery ||
-                    pausedDurationMs >= LONG_PAUSE_STREAM_REFRESH_MS ||
+                    (!engine.usesWebViewPlayer && pausedDurationMs >= LONG_PAUSE_STREAM_REFRESH_MS) ||
                     (!cacheValid && !engineReadySameTrack)
                 )
 
@@ -1785,6 +1865,15 @@ class PlaybackController(
                     detail = "playbackSpeed=$clamped",
                 )
             }
+            flushSnapshotSync()
+        }
+    }
+
+    fun setPlaybackQuality(quality: PlaybackQuality) {
+        engine.setPlaybackQuality(quality)
+        _state.update { it.copy(playbackQuality = quality) }
+        scope.launch {
+            runCatching { repository.saveVideoQuality(quality) }
             flushSnapshotSync()
         }
     }
@@ -2251,8 +2340,8 @@ class PlaybackController(
 
             var rolledResume: com.ytmkmp.db.PlaylistResumeState? = null
             val completedNow = markCompleted || (reason == "TRACK_END" && isConsideredWatched(posMs, durMs))
-            if (track.localTrackId >= 0L && !track.isPlayedInCycle && completedNow) {
-                rolledResume = repository.markTrackWatchedAndCheckRolloverSync(playlistId, track.localTrackId, nowMs)
+            if (!track.isDemoTrack && !track.isPlayedInCycle && completedNow) {
+                rolledResume = repository.markTrackWatchedAndCheckRolloverSync(playlistId, track.videoId, durMs, nowMs)
                 if (rolledResume != null) {
                     activeCycleStartedAt = rolledResume.cycleStartedAt
                     _state.update { curState ->
@@ -2266,7 +2355,7 @@ class PlaybackController(
                 } else {
                     _state.update { curState ->
                         val updatedQ = curState.queue.map { qt ->
-                            if (qt.localTrackId == track.localTrackId) {
+                            if (qt.videoId == track.videoId) {
                                 qt.copy(isPlayedInCycle = true, playCount = qt.playCount + 1L)
                             } else {
                                 qt
@@ -2305,6 +2394,7 @@ class PlaybackController(
                 playbackSpeed = snapshot.playbackSpeed,
                 preGainVolume = snapshot.preGainVolume,
                 repeatMode = snapshot.repeatMode,
+                videoQuality = snapshot.playbackQuality,
                 queueJson = queueJson,
             )
 
@@ -2394,7 +2484,7 @@ class PlaybackController(
         val cur = _state.value
         if (!cur.isPlaying) return
         val track = cur.currentTrack ?: return
-        if (track.isDemoTrack || positionMs < TRACKING_START_THRESHOLD_MS) return
+        if (track.isDemoTrack || positionMs < REALTIME_HISTORY_THRESHOLD_MS) return
         if (optimisticHistoryPushedVideoId == track.videoId) return
         optimisticHistoryPushedVideoId = track.videoId
 
@@ -2665,8 +2755,8 @@ class PlaybackController(
     }
 
     private fun buildSmartShuffledQueue(
-        tracks: List<TrackEntity>,
-        startTrack: TrackEntity,
+        tracks: List<YouTubePlaylistTrack>,
+        startTrack: YouTubePlaylistTrack,
     ): List<QueueTrack> {
         val rest = tracks.filter { it.id != startTrack.id }
         val candidates = rest.map {
@@ -2700,6 +2790,7 @@ class PlaybackController(
         const val LONG_PAUSE_STREAM_REFRESH_MS = 5L * 60_000L
         const val MAX_STREAM_RECOVERY_RETRIES = 2
         const val TRACKING_START_THRESHOLD_MS = 3_000L
+        const val REALTIME_HISTORY_THRESHOLD_MS = 5_000L
         const val WATCHTIME_PING_INTERVAL_SECONDS = 30
         const val STUCK_BUFFERING_RETRY_MS = 3_500L
     }

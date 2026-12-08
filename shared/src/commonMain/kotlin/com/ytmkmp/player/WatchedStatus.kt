@@ -14,7 +14,9 @@ fun isConsideredWatched(
     durationMs: Long,
     youtubePercentWatched: Long = 0L,
     isWatchedOnYouTube: Boolean = false,
+    isCompletedFlag: Boolean = false,
 ): Boolean {
+    if (isCompletedFlag) return true
     if (durationMs > 0L && positionMs > 0L && (durationMs - positionMs) <= WATCHED_END_TOLERANCE_MS) {
         return true
     }
@@ -26,7 +28,7 @@ fun isConsideredWatched(
 
 /**
  * Trong một Playlist theo Cycle, trạng thái gạch bỏ của vòng hiện tại chỉ tính từ `cycleStartedAtMs`
- * trở đi (hoặc cờ `isPlayedInCycle` đã reset khi qua Cycle mới), đảm bảo vòng mới làm mới gạch bỏ.
+ * trở đi (hoặc cờ `isPlayedInCycle` / `PlaybackProgress.isCompleted`), đảm bảo vòng mới làm mới gạch bỏ.
  */
 fun isTrackPlayedInCurrentCycle(
     isPlayedInCycleFlag: Long,
@@ -44,5 +46,6 @@ fun isTrackPlayedInCurrentCycle(
         durationMs = effectiveDurMs,
         youtubePercentWatched = progress.youtubePercentWatched,
         isWatchedOnYouTube = progress.isWatchedOnYouTube != 0L,
+        isCompletedFlag = progress.isCompleted != 0L,
     )
 }

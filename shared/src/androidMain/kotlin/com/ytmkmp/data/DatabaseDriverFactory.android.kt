@@ -26,7 +26,19 @@ actual class DatabaseDriverFactory(private val context: Context) {
                             durationMs INTEGER NOT NULL DEFAULT 0,
                             updatedAt INTEGER NOT NULL DEFAULT 0,
                             isWatchedOnYouTube INTEGER NOT NULL DEFAULT 0,
-                            youtubePercentWatched INTEGER NOT NULL DEFAULT 0
+                            youtubePercentWatched INTEGER NOT NULL DEFAULT 0,
+                            isCompleted INTEGER NOT NULL DEFAULT 0
+                        )
+                        """.trimIndent(),
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS PlaylistCycle (
+                            playlistId TEXT NOT NULL PRIMARY KEY,
+                            currentCycle INTEGER NOT NULL DEFAULT 1,
+                            completedCycles INTEGER NOT NULL DEFAULT 0,
+                            cycleStartedAt INTEGER NOT NULL DEFAULT 0,
+                            updatedAt INTEGER NOT NULL DEFAULT 0
                         )
                         """.trimIndent(),
                     )
@@ -78,6 +90,7 @@ actual class DatabaseDriverFactory(private val context: Context) {
                             playbackSpeed REAL NOT NULL DEFAULT 1.0,
                             preGainVolume REAL NOT NULL DEFAULT 1.0,
                             repeatMode TEXT NOT NULL DEFAULT 'OFF',
+                            videoQuality TEXT NOT NULL DEFAULT 'auto',
                             queueJson TEXT NOT NULL,
                             updatedAt INTEGER NOT NULL DEFAULT 0
                         )
@@ -114,19 +127,49 @@ actual class DatabaseDriverFactory(private val context: Context) {
                         """.trimIndent(),
                     )
                     db.execSQL("CREATE INDEX IF NOT EXISTS idx_playback_log_created ON PlaybackLog(createdAt DESC, id DESC)")
-                    ensureTableColumn(db, "PlaylistEntity", "isEditable", "INTEGER NOT NULL DEFAULT 1")
-                    ensureTableColumn(db, "PlaylistEntity", "completedCycles", "INTEGER NOT NULL DEFAULT 0")
-                    ensureTableColumn(db, "PlaylistEntity", "cycleStartedAt", "INTEGER NOT NULL DEFAULT 0")
+
                     ensureTableColumn(db, "AppPlaybackSession", "preGainVolume", "REAL NOT NULL DEFAULT 1.0")
                     ensureTableColumn(db, "AppPlaybackSession", "repeatMode", "TEXT NOT NULL DEFAULT 'OFF'")
+                    ensureTableColumn(db, "AppPlaybackSession", "videoQuality", "TEXT NOT NULL DEFAULT 'auto'")
                     ensureTableColumn(db, "PlaybackProgress", "isWatchedOnYouTube", "INTEGER NOT NULL DEFAULT 0")
                     ensureTableColumn(db, "PlaybackProgress", "youtubePercentWatched", "INTEGER NOT NULL DEFAULT 0")
+                    ensureTableColumn(db, "PlaybackProgress", "isCompleted", "INTEGER NOT NULL DEFAULT 0")
                     ensureTableColumn(db, "PlaybackHistory", "isWatchedOnYouTube", "INTEGER NOT NULL DEFAULT 0")
                     ensureTableColumn(db, "PlaybackHistory", "youtubePercentWatched", "INTEGER NOT NULL DEFAULT 0")
                     ensureTableColumn(db, "PlaybackHistory", "maxPositionMs", "INTEGER NOT NULL DEFAULT 0")
+
+                    // Safely preserve cycle counts into PlaylistCycle before dropping legacy playlist cache tables
+                    if (tableExists(db, "PlaylistEntity")) {
+                        runCatching {
+                            db.execSQL(
+                                """
+                                INSERT OR IGNORE INTO PlaylistCycle(playlistId, currentCycle, completedCycles, cycleStartedAt, updatedAt)
+                                SELECT id, currentCycle, completedCycles, cycleStartedAt, lastSyncedAt FROM PlaylistEntity
+                                WHERE id NOT LIKE 'DEMO_%'
+                                """.trimIndent(),
+                            )
+                        }
+                    }
+                    runCatching {
+                        db.execSQL(
+                            """
+                            INSERT OR IGNORE INTO PlaylistCycle(playlistId, currentCycle, completedCycles, cycleStartedAt, updatedAt)
+                            SELECT playlistId, currentCycle, completedCycles, cycleStartedAt, updatedAt FROM PlaylistResumeState
+                            WHERE playlistId NOT LIKE 'DEMO_%'
+                            """.trimIndent(),
+                        )
+                    }
+                    db.execSQL("DROP TABLE IF EXISTS TrackEntity")
+                    db.execSQL("DROP TABLE IF EXISTS PlaylistEntity")
                 }
             },
         )
+    }
+
+    private fun tableExists(db: SupportSQLiteDatabase, table: String): Boolean {
+        db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", arrayOf(table)).use { c ->
+            return c.moveToFirst()
+        }
     }
 
     private fun ensureTableColumn(db: SupportSQLiteDatabase, table: String, column: String, definition: String) {

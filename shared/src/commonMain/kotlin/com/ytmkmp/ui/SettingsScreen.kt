@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ytmkmp.auth.AuthSession
 import com.ytmkmp.db.PlaybackHistory
+import com.ytmkmp.player.PlaybackQuality
 import com.ytmkmp.player.SleepTimerMode
 import com.ytmkmp.player.SleepTimerState
 import com.ytmkmp.shuffle.ShuffleRuleConfig
@@ -68,6 +71,7 @@ import kotlinx.coroutines.flow.StateFlow
 
 enum class SettingsCategory(val title: String) {
     ACCOUNT("Tài khoản"),
+    PLAYBACK("Chất lượng phát mặc định"),
     SHUFFLE("Trộn bài không lặp"),
     SLEEP_TIMER("Hẹn giờ ngủ"),
     CACHE("Bộ nhớ đệm"),
@@ -81,6 +85,7 @@ fun applyAllowAdjacentSameArtistToggle(
     allowAdjacentSameArtist: Boolean,
 ): ShuffleRuleConfig = config.copy(avoidSameArtistAdjacent = !allowAdjacentSameArtist)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Suppress("UNUSED_PARAMETER")
 @Composable
 fun SettingsScreen(
@@ -91,6 +96,8 @@ fun SettingsScreen(
     imageCacheCount: Int,
     sleepTimerFlow: StateFlow<SleepTimerState>,
     hasCurrentTrack: Boolean,
+    defaultPlaybackQuality: PlaybackQuality = PlaybackQuality.AUTO,
+    onPlaybackQualityChange: (PlaybackQuality) -> Unit = {},
     onOpenAuth: () -> Unit,
     onLogout: () -> Unit,
     onSaveRules: (ShuffleRuleConfig) -> Unit,
@@ -120,6 +127,7 @@ fun SettingsScreen(
     if (selectedCategory == null) {
         val categories = listOf(
             SettingsCategory.ACCOUNT to Icons.Outlined.AccountCircle,
+            SettingsCategory.PLAYBACK to Icons.Outlined.Tune,
             SettingsCategory.SHUFFLE to Icons.Default.Shuffle,
             SettingsCategory.SLEEP_TIMER to Icons.Outlined.Bedtime,
             SettingsCategory.CACHE to Icons.Outlined.Storage,
@@ -234,6 +242,42 @@ fun SettingsScreen(
                                     if (hasAuthCookie) onLogout() else onOpenAuth()
                                 },
                             )
+                        }
+                    }
+
+                    SettingsCategory.PLAYBACK -> {
+                        item("playback_quality_selector") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                            ) {
+                                ShadcnText(
+                                    text = "Độ phân giải Video mặc định",
+                                    style = ShadcnTextStyle.BodyLarge,
+                                    color = LumenColors.TextPrimary,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                ShadcnText(
+                                    text = "Áp dụng cho trình phát WebView khi mở chế độ Video",
+                                    style = ShadcnTextStyle.BodySmall,
+                                    color = LumenColors.TextMuted,
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    PlaybackQuality.entries.forEach { q ->
+                                        YtmSelectChip(
+                                            label = q.label,
+                                            selected = defaultPlaybackQuality == q,
+                                            onClick = { onPlaybackQualityChange(q) },
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 

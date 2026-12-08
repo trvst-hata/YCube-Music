@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -18,26 +19,36 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.database.StandaloneDatabaseProvider
-import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
-import androidx.media3.datasource.cache.SimpleCache
-import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import com.ytmkmp.ui.ImageMemoryCache
-import okhttp3.OkHttpClient
 import java.io.File
+import kotlin.concurrent.Volatile
+
+data class WebViewMirrorPlaybackState(
+    val mediaId: String,
+    val title: String,
+    val artistName: String,
+    val artworkUri: Uri? = null,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val playbackSpeed: Float = 1.0f,
+)
 
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
-    private var exoPlayer: ExoPlayer? = null
+    private var mirrorPlayer: WebViewMirrorPlayer? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var pausedKeepAliveUntilElapsedMs: Long = 0L
@@ -45,17 +56,14 @@ class PlaybackService : MediaSessionService() {
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-                exoPlayer?.let { player ->
-                    player.playWhenReady = false
-                    player.pause()
-                }
+                onWebViewPauseAction?.invoke()
             }
         }
     }
     private var noisyReceiverRegistered: Boolean = false
 
     private val releaseLocksAfterPauseRunnable = Runnable {
-        if (exoPlayer?.isPlaying != true) {
+        if (currentMirrorState?.isPlaying != true) {
             pausedKeepAliveUntilElapsedMs = 0L
             releasePlaybackLocks()
         }
@@ -75,244 +83,195 @@ class PlaybackService : MediaSessionService() {
                 setReferenceCounted(false)
             }
         }
-        runCatching {
-            wakeLock?.let { if (!it.isHeld) it.acquire(LOCK_TIMEOUT_MS) }
-        }
-        runCatching {
-            wifiLock?.let { if (!it.isHeld) it.acquire() }
-        }
+        runCatching { wakeLock?.let { if (!it.isHeld) it.acquire(LOCK_TIMEOUT_MS) } }
+        runCatching { wifiLock?.let { if (!it.isHeld) it.acquire() } }
     }
 
     private fun releasePlaybackLocks() {
         mainHandler.removeCallbacks(releaseLocksAfterPauseRunnable)
-        runCatching {
-            wakeLock?.let { if (it.isHeld) it.release() }
+        runCatching { wakeLock?.let { if (it.isHeld) it.release() } }
+        runCatching { wifiLock?.let { if (it.isHeld) it.release() } }
+    }
+
+    private inner class WebViewMirrorPlayer(looper: Looper) : SimpleBasePlayer(looper) {
+        private val baseCommands = Player.Commands.Builder()
+            .addAll(
+                Player.COMMAND_PLAY_PAUSE,
+                Player.COMMAND_PREPARE,
+                Player.COMMAND_STOP,
+                Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_BACK,
+                Player.COMMAND_SEEK_FORWARD,
+                Player.COMMAND_SEEK_TO_NEXT,
+                Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_PREVIOUS,
+                Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                Player.COMMAND_SET_SPEED_AND_PITCH,
+                Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
+                Player.COMMAND_GET_METADATA,
+                Player.COMMAND_GET_TIMELINE,
+                Player.COMMAND_GET_AUDIO_ATTRIBUTES,
+            )
+            .build()
+
+        private val mediaAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+
+        fun notifyMirrorChanged() {
+            invalidateState()
         }
-        runCatching {
-            wifiLock?.let { if (it.isHeld) it.release() }
+
+        override fun getState(): State {
+            val st = currentMirrorState
+            if (st == null || st.mediaId.isBlank()) {
+                return State.Builder()
+                    .setAvailableCommands(baseCommands)
+                    .setAudioAttributes(mediaAttributes)
+                    .setPlaybackState(Player.STATE_IDLE)
+                    .setPlayWhenReady(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                    .setSeekBackIncrementMs(10_000L)
+                    .setSeekForwardIncrementMs(10_000L)
+                    .setPlaylist(emptyList())
+                    .build()
+            }
+
+            val metadata = MediaMetadata.Builder()
+                .setTitle(st.title)
+                .setArtist(st.artistName)
+                .apply {
+                    st.artworkUri?.let { setArtworkUri(it) }
+                }
+                .build()
+
+            val mediaItem = MediaItem.Builder()
+                .setMediaId(st.mediaId)
+                .setMediaMetadata(metadata)
+                .build()
+
+            val durMs = st.durationMs.coerceAtLeast(1_000L)
+            val safePosMs = st.positionMs.coerceIn(0L, durMs)
+            val itemData = MediaItemData.Builder(st.mediaId)
+                .setMediaItem(mediaItem)
+                .setMediaMetadata(metadata)
+                .setDurationUs(durMs * 1000L)
+                .setIsSeekable(true)
+                .build()
+
+            val playbackState = if (st.isBuffering && !st.isPlaying) {
+                Player.STATE_BUFFERING
+            } else {
+                Player.STATE_READY
+            }
+
+            val posSupplier = if (st.isPlaying) {
+                PositionSupplier.getExtrapolating(safePosMs, st.playbackSpeed.coerceIn(0.5f, 2.0f))
+            } else {
+                PositionSupplier.getConstant(safePosMs)
+            }
+
+            return State.Builder()
+                .setAvailableCommands(baseCommands)
+                .setAudioAttributes(mediaAttributes)
+                .setPlaybackState(playbackState)
+                .setPlayWhenReady(st.isPlaying, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                .setIsLoading(st.isBuffering && !st.isPlaying)
+                .setPlaybackParameters(PlaybackParameters(st.playbackSpeed.coerceIn(0.5f, 2.0f)))
+                .setSeekBackIncrementMs(10_000L)
+                .setSeekForwardIncrementMs(10_000L)
+                .setPlaylist(listOf(itemData))
+                .setCurrentMediaItemIndex(0)
+                .setContentPositionMs(posSupplier)
+                .build()
+        }
+
+        override fun handlePrepare(): ListenableFuture<*> {
+            if (currentMirrorState == null) {
+                onPlayWhenIdleAction?.invoke()
+            }
+            return Futures.immediateVoidFuture()
+        }
+
+        override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+            if (playWhenReady) {
+                if (currentMirrorState == null) {
+                    onPlayWhenIdleAction?.invoke()
+                } else {
+                    lastPausedElapsedMs = 0L
+                    onWebViewPlayAction?.invoke() ?: onPlayWhenIdleAction?.invoke()
+                }
+            } else {
+                lastPausedElapsedMs = SystemClock.elapsedRealtime()
+                onWebViewPauseAction?.invoke()
+            }
+            return Futures.immediateVoidFuture()
+        }
+
+        override fun handleStop(): ListenableFuture<*> {
+            onWebViewPauseAction?.invoke()
+            return Futures.immediateVoidFuture()
+        }
+
+        override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters): ListenableFuture<*> {
+            return Futures.immediateVoidFuture()
+        }
+
+        override fun handleSeek(
+            mediaItemIndex: Int,
+            positionMs: Long,
+            seekCommand: Int,
+        ): ListenableFuture<*> {
+            when (seekCommand) {
+                Player.COMMAND_SEEK_TO_NEXT,
+                Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> onNextAction?.invoke()
+                Player.COMMAND_SEEK_TO_PREVIOUS,
+                Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> onPreviousAction?.invoke()
+                else -> {
+                    val target = positionMs.coerceAtLeast(0L)
+                    currentMirrorState = currentMirrorState?.copy(positionMs = target)
+                    invalidateState()
+                    onSeekNotificationAction?.invoke(target)
+                }
+            }
+            return Futures.immediateVoidFuture()
         }
     }
 
     override fun onCreate() {
         super.onCreate()
-        val cache = getOrCreateCache(applicationContext)
-        val okHttp = OkHttpClient.Builder()
-            .followRedirects(true)
-            .addInterceptor { chain ->
-                val headers = activeRequestHeaders
-                val reqBuilder = chain.request().newBuilder()
-                val customUa = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
-                reqBuilder.header(
-                    "User-Agent",
-                    customUa ?: "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
-                )
-                headers.forEach { (k, v) ->
-                    if (!k.equals("User-Agent", ignoreCase = true)) {
-                        reqBuilder.header(k, v)
-                    }
-                }
-                chain.proceed(reqBuilder.build())
-            }
-            .build()
-
-        val upstreamFactory = OkHttpDataSource.Factory(okHttp)
-
-        val cacheDataSourceFactory = CacheDataSource.Factory()
-            .setCache(cache)
-            .setUpstreamDataSourceFactory(upstreamFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                2_500,  // minBufferMs
-                15_000, // maxBufferMs
-                500,    // bufferForPlaybackMs (fast start)
-                1_000,  // bufferForPlaybackAfterRebufferMs
-            )
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
-
-        val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
-            .setLoadControl(loadControl)
-            .setSeekBackIncrementMs(10_000L)
-            .setSeekForwardIncrementMs(10_000L)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                    .build(),
-                true,
-            )
-            .setWakeMode(C.WAKE_MODE_NETWORK)
-            .setHandleAudioBecomingNoisy(true)
-            .build()
-
-        player.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) {
-                    lastPausedElapsedMs = 0L
-                    pausedKeepAliveUntilElapsedMs = 0L
-                    mainHandler.removeCallbacks(releaseLocksAfterPauseRunnable)
-                    ensurePlaybackLocks()
-                } else if (player.mediaItemCount > 0) {
-                    if (lastPausedElapsedMs <= 0L) {
-                        lastPausedElapsedMs = SystemClock.elapsedRealtime()
-                    }
-                    pausedKeepAliveUntilElapsedMs = SystemClock.elapsedRealtime() + PAUSE_KEEP_ALIVE_MS
-                    mainHandler.removeCallbacks(releaseLocksAfterPauseRunnable)
-                    mainHandler.postDelayed(releaseLocksAfterPauseRunnable, PAUSE_KEEP_ALIVE_MS)
-                    val posMs = player.currentPosition.coerceAtLeast(0L)
-                    val durMs = player.duration.takeIf { it > 0L } ?: 0L
-                    runCatching { onSyncPersistState?.invoke(posMs, durMs, "SERVICE_PAUSED") }
-                } else {
-                    pausedKeepAliveUntilElapsedMs = 0L
-                    releasePlaybackLocks()
-                }
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) {
-                    val posMs = player.currentPosition.coerceAtLeast(0L)
-                    val durMs = player.duration.takeIf { it > 0L } ?: 0L
-                    if (sleepAfterCurrentTrack) {
-                        sleepAfterCurrentTrack = false
-                        player.playWhenReady = false
-                        player.pause()
-                    }
-                    runCatching { onSyncPersistState?.invoke(posMs, durMs, "SERVICE_ENDED") }
-                    runCatching { onTrackEndedAction?.invoke() }
-                }
-            }
-
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                val posMs = player.currentPosition.coerceAtLeast(0L)
-                val durMs = player.duration.takeIf { it > 0L } ?: 0L
-                runCatching { onSyncPersistState?.invoke(posMs, durMs, "SERVICE_PLAYER_ERROR") }
-            }
-
-            override fun onPositionDiscontinuity(
-                oldPosition: Player.PositionInfo,
-                newPosition: Player.PositionInfo,
-                reason: Int,
-            ) {
-                if (reason == Player.DISCONTINUITY_REASON_SEEK && player.mediaItemCount > 0) {
-                    runCatching {
-                        onSeekNotificationAction?.invoke(newPosition.positionMs.coerceAtLeast(0L))
-                    }
-                }
-            }
-        })
-
+        val player = WebViewMirrorPlayer(Looper.getMainLooper())
         val sessionPlayer = object : ForwardingPlayer(player) {
-            override fun getAvailableCommands(): Player.Commands {
-                return super.getAvailableCommands().buildUpon()
-                    .add(Player.COMMAND_PLAY_PAUSE)
-                    .add(Player.COMMAND_PREPARE)
-                    .add(Player.COMMAND_STOP)
-                    .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
-                    .add(Player.COMMAND_SEEK_BACK)
-                    .add(Player.COMMAND_SEEK_FORWARD)
-                    .add(Player.COMMAND_SEEK_TO_NEXT)
-                    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
-                    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                    .build()
+            override fun seekToNext() {
+                onNextAction?.invoke()
             }
 
-            override fun isCommandAvailable(command: Int): Boolean {
-                return when (command) {
-                    Player.COMMAND_PLAY_PAUSE,
-                    Player.COMMAND_PREPARE,
-                    Player.COMMAND_STOP,
-                    Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
-                    Player.COMMAND_SEEK_BACK,
-                    Player.COMMAND_SEEK_FORWARD,
-                    Player.COMMAND_SEEK_TO_NEXT,
-                    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-                    Player.COMMAND_SEEK_TO_PREVIOUS,
-                    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> true
-                    else -> super.isCommandAvailable(command)
-                }
+            override fun seekToNextMediaItem() {
+                onNextAction?.invoke()
             }
 
-            private fun needsStreamRefreshBeforePlay(): Boolean {
-                if (player.currentMediaItem == null ||
-                    player.playbackState == Player.STATE_IDLE ||
-                    player.playerError != null
-                ) {
-                    return true
-                }
-                val pausedAt = lastPausedElapsedMs
-                if (pausedAt > 0L && (SystemClock.elapsedRealtime() - pausedAt) >= LONG_PAUSE_REFRESH_MS) {
-                    return true
-                }
-                val expSec = activeStreamExpiresAtSeconds
-                val nowSec = System.currentTimeMillis() / 1000L
-                if (expSec > 0L && nowSec + 300L >= expSec) {
-                    return true
-                }
-                return false
+            override fun seekToPrevious() {
+                onPreviousAction?.invoke()
             }
 
-            override fun play() {
-                if (needsStreamRefreshBeforePlay()) {
-                    lastPausedElapsedMs = 0L
-                    activeStreamExpiresAtSeconds = 0L
-                    onPlayWhenIdleAction?.invoke() ?: run {
-                        if (player.playbackState == Player.STATE_IDLE) super.prepare()
-                        super.play()
-                    }
-                } else {
-                    lastPausedElapsedMs = 0L
-                    super.play()
-                }
-            }
-
-            override fun prepare() {
-                if (player.currentMediaItem == null) {
-                    onPlayWhenIdleAction?.invoke() ?: super.prepare()
-                } else {
-                    super.prepare()
-                }
+            override fun seekToPreviousMediaItem() {
+                onPreviousAction?.invoke()
             }
 
             override fun seekBack() {
                 val target = (currentPosition - 10_000L).coerceAtLeast(0L)
-                seekTo(target)
                 onSeekNotificationAction?.invoke(target)
             }
 
             override fun seekForward() {
                 val dur = duration.takeIf { it > 0L } ?: Long.MAX_VALUE
                 val target = (currentPosition + 10_000L).coerceAtMost(dur)
-                seekTo(target)
                 onSeekNotificationAction?.invoke(target)
             }
 
-            override fun seekToNext() {
-                onNextAction?.invoke() ?: super.seekToNext()
-            }
+            override fun hasNextMediaItem(): Boolean = currentMirrorState != null || onNextAction != null
 
-            override fun seekToNextMediaItem() {
-                onNextAction?.invoke() ?: super.seekToNextMediaItem()
-            }
-
-            override fun seekToPrevious() {
-                onPreviousAction?.invoke() ?: super.seekToPrevious()
-            }
-
-            override fun seekToPreviousMediaItem() {
-                onPreviousAction?.invoke() ?: super.seekToPreviousMediaItem()
-            }
-
-            override fun hasNextMediaItem(): Boolean = player.mediaItemCount > 0 || onNextAction != null
-
-            override fun hasPreviousMediaItem(): Boolean = player.mediaItemCount > 0 || onPreviousAction != null
-
-            override fun getNextMediaItemIndex(): Int = if (player.mediaItemCount > 0) 0 else C.INDEX_UNSET
-
-            override fun getPreviousMediaItemIndex(): Int = if (player.mediaItemCount > 0) 0 else C.INDEX_UNSET
+            override fun hasPreviousMediaItem(): Boolean = currentMirrorState != null || onPreviousAction != null
         }
 
         val sessionIntent = PendingIntent.getActivity(
@@ -325,7 +284,7 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-        exoPlayer = player
+        mirrorPlayer = player
         activeInstance = this
         mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(sessionIntent)
@@ -344,9 +303,9 @@ class PlaybackService : MediaSessionService() {
         if (sleepTimerEndElapsedMs > 0L) {
             scheduleHandlerCheck(applicationContext)
         }
-        if (player.mediaItemCount == 0) {
+        if (currentMirrorState == null) {
             mainHandler.post {
-                if (exoPlayer?.mediaItemCount == 0) {
+                if (currentMirrorState == null) {
                     runCatching { onServiceRestoreQueueAction?.invoke() }
                 }
             }
@@ -360,7 +319,7 @@ class PlaybackService : MediaSessionService() {
 
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
-        val withinPausedKeepAlive = session.player.mediaItemCount > 0 &&
+        val withinPausedKeepAlive = currentMirrorState != null &&
             pausedKeepAliveUntilElapsedMs > SystemClock.elapsedRealtime()
         super.onUpdateNotification(session, startInForegroundRequired || withinPausedKeepAlive)
     }
@@ -368,13 +327,10 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val posMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
-        val durMs = exoPlayer?.duration?.takeIf { it > 0L } ?: 0L
-        runCatching { onSyncPersistState?.invoke(posMs, durMs, "TASK_REMOVED") }
-        val player = mediaSession?.player
-        val keepRunning = player != null &&
-            player.mediaItemCount > 0 &&
-            (player.isPlaying || player.playWhenReady || pausedKeepAliveUntilElapsedMs > SystemClock.elapsedRealtime())
+        val st = currentMirrorState
+        runCatching { onSyncPersistState?.invoke(st?.positionMs ?: 0L, st?.durationMs ?: 0L, "TASK_REMOVED") }
+        val keepRunning = st != null &&
+            (st.isPlaying || pausedKeepAliveUntilElapsedMs > SystemClock.elapsedRealtime())
         if (!keepRunning) {
             stopSelf()
         }
@@ -382,16 +338,14 @@ class PlaybackService : MediaSessionService() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        val posMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
-        val durMs = exoPlayer?.duration?.takeIf { it > 0L } ?: 0L
-        runCatching { onSyncPersistState?.invoke(posMs, durMs, "TRIM_MEMORY_$level") }
+        val st = currentMirrorState
+        runCatching { onSyncPersistState?.invoke(st?.positionMs ?: 0L, st?.durationMs ?: 0L, "TRIM_MEMORY_$level") }
         ImageMemoryCache.clearRamOnly()
     }
 
     override fun onDestroy() {
-        val posMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
-        val durMs = exoPlayer?.duration?.takeIf { it > 0L } ?: 0L
-        runCatching { onSyncPersistState?.invoke(posMs, durMs, "APP_DESTROY") }
+        val st = currentMirrorState
+        runCatching { onSyncPersistState?.invoke(st?.positionMs ?: 0L, st?.durationMs ?: 0L, "APP_DESTROY") }
         if (noisyReceiverRegistered) {
             runCatching { unregisterReceiver(noisyReceiver) }
             noisyReceiverRegistered = false
@@ -406,39 +360,81 @@ class PlaybackService : MediaSessionService() {
             release()
             mediaSession = null
         }
-        exoPlayer = null
+        mirrorPlayer = null
         super.onDestroy()
+    }
+
+    private fun onMirrorStateApplied(state: WebViewMirrorPlaybackState?) {
+        if (state == null) {
+            pausedKeepAliveUntilElapsedMs = 0L
+            releasePlaybackLocks()
+        } else if (state.isPlaying) {
+            lastPausedElapsedMs = 0L
+            pausedKeepAliveUntilElapsedMs = 0L
+            mainHandler.removeCallbacks(releaseLocksAfterPauseRunnable)
+            ensurePlaybackLocks()
+        } else {
+            if (lastPausedElapsedMs <= 0L) {
+                lastPausedElapsedMs = SystemClock.elapsedRealtime()
+            }
+            pausedKeepAliveUntilElapsedMs = SystemClock.elapsedRealtime() + PAUSE_KEEP_ALIVE_MS
+            mainHandler.removeCallbacks(releaseLocksAfterPauseRunnable)
+            mainHandler.postDelayed(releaseLocksAfterPauseRunnable, PAUSE_KEEP_ALIVE_MS)
+        }
+        mirrorPlayer?.notifyMirrorChanged()
     }
 
     companion object {
         private const val SLEEP_ALARM_REQUEST_CODE = 4091
-        private const val LONG_PAUSE_REFRESH_MS = 5L * 60_000L
         private const val PAUSE_KEEP_ALIVE_MS = 10L * 60_000L
         private const val LOCK_TIMEOUT_MS = 6L * 60L * 60_000L
 
         @Volatile
         private var activeInstance: PlaybackService? = null
 
-        internal fun currentActiveSnapshot(): EngineLiveSnapshot? {
-            val player = activeInstance?.exoPlayer ?: return null
-            val mediaId = player.currentMediaItem?.mediaId ?: return null
-            val state = player.playbackState
-            val durMs = player.duration.takeIf { it > 0L } ?: 0L
-            if (mediaId.isBlank() || durMs <= 0L || state == Player.STATE_IDLE || state == Player.STATE_ENDED) {
-                return null
+        @Volatile
+        private var currentMirrorState: WebViewMirrorPlaybackState? = null
+
+        internal fun ensureStartedForWebView(context: Context) {
+            if (activeInstance != null) return
+            val appCtx = context.applicationContext
+            appContextRef = appCtx
+            runCatching {
+                appCtx.startService(Intent(appCtx, PlaybackService::class.java))
             }
-            val playingNow = player.isPlaying
-            val meta = player.mediaMetadata
+        }
+
+        internal fun updateWebViewMirrorState(state: WebViewMirrorPlaybackState) {
+            currentMirrorState = state
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                activeInstance?.onMirrorStateApplied(state)
+            } else {
+                mainHandler.post { activeInstance?.onMirrorStateApplied(state) }
+            }
+        }
+
+        internal fun clearWebViewMirrorState() {
+            currentMirrorState = null
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                activeInstance?.onMirrorStateApplied(null)
+            } else {
+                mainHandler.post { activeInstance?.onMirrorStateApplied(null) }
+            }
+        }
+
+        internal fun currentActiveSnapshot(): EngineLiveSnapshot? {
+            val st = currentMirrorState ?: return null
+            if (st.mediaId.isBlank()) return null
             return EngineLiveSnapshot(
-                mediaId = mediaId,
-                isPlaying = playingNow,
-                isBuffering = state == Player.STATE_BUFFERING && !playingNow,
-                isReady = state == Player.STATE_READY || playingNow,
-                positionMs = player.currentPosition.coerceAtLeast(0L),
-                durationMs = durMs,
-                title = meta.title?.toString(),
-                artistName = meta.artist?.toString(),
-                thumbnailUrl = meta.artworkUri?.toString(),
+                mediaId = st.mediaId,
+                isPlaying = st.isPlaying,
+                isBuffering = st.isBuffering,
+                isReady = !st.isBuffering || st.isPlaying,
+                positionMs = st.positionMs,
+                durationMs = st.durationMs,
+                title = st.title,
+                artistName = st.artistName,
+                thumbnailUrl = st.artworkUri?.toString(),
             )
         }
 
@@ -450,6 +446,12 @@ class PlaybackService : MediaSessionService() {
 
         @Volatile
         var activeRequestHeaders: Map<String, String> = emptyMap()
+
+        @Volatile
+        var onWebViewPlayAction: (() -> Unit)? = null
+
+        @Volatile
+        var onWebViewPauseAction: (() -> Unit)? = null
 
         @Volatile
         var onNextAction: (() -> Unit)? = null
@@ -577,10 +579,9 @@ class PlaybackService : MediaSessionService() {
         }
 
         private fun pauseActivePlayerDirect() {
-            activeInstance?.exoPlayer?.let { player ->
-                player.playWhenReady = false
-                player.pause()
-            }
+            onWebViewPauseAction?.invoke()
+            currentMirrorState = currentMirrorState?.copy(isPlaying = false, isBuffering = false)
+            activeInstance?.onMirrorStateApplied(currentMirrorState)
         }
 
         private fun buildSleepAlarmPendingIntent(context: Context, flags: Int): PendingIntent? {
@@ -593,37 +594,13 @@ class PlaybackService : MediaSessionService() {
             )
         }
 
-        @Volatile
-        private var sharedCache: SimpleCache? = null
-
         fun cacheDirectory(context: Context): File =
             File(context.cacheDir, "media3_audio_cache")
-
-        fun getOrCreateCache(context: Context): SimpleCache {
-            sharedCache?.let { return it }
-            synchronized(this) {
-                sharedCache?.let { return it }
-                val dir = cacheDirectory(context).apply { mkdirs() }
-                val created = SimpleCache(
-                    dir,
-                    LeastRecentlyUsedCacheEvictor(150L * 1024L * 1024L),
-                    StandaloneDatabaseProvider(context),
-                )
-                sharedCache = created
-                return created
-            }
-        }
 
         fun clearMediaCache(context: Context): Long {
             val dir = cacheDirectory(context)
             val before = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            synchronized(this) {
-                sharedCache?.let { cache ->
-                    cache.keys.toList().forEach { key -> runCatching { cache.removeResource(key) } }
-                } ?: run {
-                    dir.listFiles()?.forEach { it.deleteRecursively() }
-                }
-            }
+            dir.listFiles()?.forEach { it.deleteRecursively() }
             return before
         }
     }

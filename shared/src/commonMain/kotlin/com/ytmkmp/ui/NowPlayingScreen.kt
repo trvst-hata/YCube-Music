@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
@@ -82,6 +83,7 @@ import com.ytmkmp.player.PRE_GAIN_MAX
 import com.ytmkmp.player.PRE_GAIN_MIN
 import com.ytmkmp.player.PRE_GAIN_PRESETS
 import com.ytmkmp.player.PlaybackProgressState
+import com.ytmkmp.player.PlaybackQuality
 import com.ytmkmp.player.PlatformAudioEngine
 import com.ytmkmp.player.PlatformVideoSurface
 import com.ytmkmp.player.PlayerUiState
@@ -89,8 +91,8 @@ import com.ytmkmp.player.QueueTrack
 import com.ytmkmp.player.RepeatMode
 import com.ytmkmp.player.SUPPORTED_PLAYBACK_SPEEDS
 import com.ytmkmp.player.SleepTimerState
+import com.ytmkmp.player.VideoSlotBounds
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnButton
-import io.github.ronjunevaldoz.shadcncompose.components.ShadcnChip
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmpty
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmptyContent
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnEmptyDescription
@@ -132,6 +134,9 @@ fun NowPlayingScreen(
     onVolumeChange: (Float) -> Unit,
     onPreGainChange: (Float) -> Unit,
     onPlaybackSpeedChange: (Float) -> Unit,
+    onPlaybackQualityChange: (PlaybackQuality) -> Unit = {},
+    onEnterPip: (() -> Unit)? = null,
+    onVideoSlotBoundsChanged: ((VideoSlotBounds?) -> Unit)? = null,
     onAdvanceCycle: (String) -> Unit,
     onToggleSmartShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
@@ -245,6 +250,21 @@ fun NowPlayingScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    if (state.videoMode && !track.isDemoTrack && onEnterPip != null) {
+                        ShadcnButton(
+                            onClick = onEnterPip,
+                            variant = ButtonVariant.Ghost,
+                            size = ButtonSize.Icon,
+                            style = YtmShadcnStyles.ghostIconButton,
+                        ) {
+                            Icon(
+                                Icons.Default.PictureInPictureAlt,
+                                contentDescription = "Hình trong hình (PiP)",
+                                tint = LumenColors.TextPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                     SleepTimerCompactBadge(
                         sleepTimerFlow = sleepTimerFlow,
                         onClick = onOpenSleepTimer,
@@ -286,11 +306,10 @@ fun NowPlayingScreen(
                             else -> tab.label
                         }
                         val selected = activeTab == tab
-                        ShadcnChip(
+                        YtmSelectChip(
                             label = label,
                             selected = selected,
                             onClick = { activeTab = tab },
-                            style = if (selected) YtmShadcnStyles.chipSelected else YtmShadcnStyles.chipUnselected,
                         )
                     }
                 }
@@ -317,6 +336,8 @@ fun NowPlayingScreen(
                         onSeekByMs = onSeekByMs,
                         onPreGainChange = onPreGainChange,
                         onPlaybackSpeedChange = onPlaybackSpeedChange,
+                        onPlaybackQualityChange = onPlaybackQualityChange,
+                        onVideoSlotBoundsChanged = onVideoSlotBoundsChanged,
                         onAdvanceCycle = onAdvanceCycle,
                         onToggleSmartShuffle = onToggleSmartShuffle,
                         onCycleRepeat = onCycleRepeat,
@@ -336,23 +357,20 @@ fun NowPlayingScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
                         ) {
-                            ShadcnChip(
+                            YtmSelectChip(
                                 label = "Hàng đợi (${state.queue.size})",
                                 selected = rightSideTab == NowPlayingTab.QUEUE,
                                 onClick = { rightSideTab = NowPlayingTab.QUEUE },
-                                style = if (rightSideTab == NowPlayingTab.QUEUE) YtmShadcnStyles.chipSelected else YtmShadcnStyles.chipUnselected,
                             )
-                            ShadcnChip(
+                            YtmSelectChip(
                                 label = "Chapters (${state.chapters.size})",
                                 selected = rightSideTab == NowPlayingTab.CHAPTERS,
                                 onClick = { rightSideTab = NowPlayingTab.CHAPTERS },
-                                style = if (rightSideTab == NowPlayingTab.CHAPTERS) YtmShadcnStyles.chipSelected else YtmShadcnStyles.chipUnselected,
                             )
-                            ShadcnChip(
+                            YtmSelectChip(
                                 label = "Lời bài hát",
                                 selected = rightSideTab == NowPlayingTab.LYRICS,
                                 onClick = { rightSideTab = NowPlayingTab.LYRICS },
-                                style = if (rightSideTab == NowPlayingTab.LYRICS) YtmShadcnStyles.chipSelected else YtmShadcnStyles.chipUnselected,
                             )
                         }
                         ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border))
@@ -396,6 +414,8 @@ fun NowPlayingScreen(
                             onSeekByMs = onSeekByMs,
                             onPreGainChange = onPreGainChange,
                             onPlaybackSpeedChange = onPlaybackSpeedChange,
+                            onPlaybackQualityChange = onPlaybackQualityChange,
+                            onVideoSlotBoundsChanged = onVideoSlotBoundsChanged,
                             onAdvanceCycle = onAdvanceCycle,
                             onToggleSmartShuffle = onToggleSmartShuffle,
                             onCycleRepeat = onCycleRepeat,
@@ -472,6 +492,8 @@ private fun PlayerControlsPanel(
     onSeekByMs: (Long) -> Unit,
     onPreGainChange: (Float) -> Unit,
     onPlaybackSpeedChange: (Float) -> Unit,
+    onPlaybackQualityChange: (PlaybackQuality) -> Unit,
+    onVideoSlotBoundsChanged: ((VideoSlotBounds?) -> Unit)?,
     onAdvanceCycle: (String) -> Unit,
     onToggleSmartShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
@@ -491,15 +513,15 @@ private fun PlayerControlsPanel(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(LumenColors.Canvas)
-                    .border(0.5.dp, LumenColors.Border, RoundedCornerShape(8.dp)),
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Transparent)
+                    .border(0.5.dp, LumenColors.Border, RoundedCornerShape(6.dp)),
             ) {
                 PlatformVideoSurface(
                     engine = audioEngine,
                     modifier = Modifier.fillMaxSize(),
+                    onBoundsChanged = onVideoSlotBoundsChanged,
                 )
             }
         } else {
@@ -597,6 +619,7 @@ private fun PlayerControlsPanel(
                 Text("+30s", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = LumenColors.TextPrimary)
             }
             val repeatActive = state.repeatMode != RepeatMode.OFF
+            val repeatContentCol = if (repeatActive) Color(0xFFFFFFFF) else Color(0xFFB0BAC5)
             ShadcnButton(
                 onClick = onCycleRepeat,
                 variant = ButtonVariant.Outline,
@@ -606,13 +629,13 @@ private fun PlayerControlsPanel(
                 Icon(
                     imageVector = if (state.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
                     contentDescription = null,
-                    tint = if (repeatActive) LumenColors.Primary else LumenColors.TextMuted,
+                    tint = repeatContentCol,
                     modifier = Modifier.size(16.dp),
                 )
                 ShadcnText(
                     text = state.repeatMode.shortLabel,
                     style = ShadcnTextStyle.LabelMedium,
-                    color = if (repeatActive) LumenColors.Primary else LumenColors.TextMuted,
+                    color = repeatContentCol,
                     maxLines = 1,
                 )
             }
@@ -761,7 +784,7 @@ private fun PlayerControlsPanel(
                             fontSize = 12.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) LumenColors.Primary else LumenColors.TextMuted,
+                            color = if (selected) Color(0xFFFFFFFF) else Color(0xFFB0BAC5),
                             maxLines = 1,
                         )
                     }
@@ -808,6 +831,43 @@ private fun PlayerControlsPanel(
                             onClick = {
                                 showSpeedMenu = false
                                 onPlaybackSpeedChange(spd)
+                            },
+                        )
+                    }
+                }
+            }
+
+            var showQualityMenu by remember { mutableStateOf(false) }
+            Box {
+                ShadcnButton(
+                    onClick = { showQualityMenu = true },
+                    variant = ButtonVariant.Outline,
+                    size = ButtonSize.Sm,
+                    style = YtmShadcnStyles.secondaryButton,
+                ) {
+                    Text(
+                        text = state.playbackQuality.label,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (state.playbackQuality != PlaybackQuality.AUTO) LumenColors.Primary else LumenColors.TextPrimary,
+                    )
+                }
+                DropdownMenu(
+                    expanded = showQualityMenu,
+                    onDismissRequest = { showQualityMenu = false },
+                ) {
+                    PlaybackQuality.entries.forEach { q ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = q.label,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = if (q == state.playbackQuality) LumenColors.Primary else LumenColors.TextPrimary,
+                                )
+                            },
+                            onClick = {
+                                showQualityMenu = false
+                                onPlaybackQualityChange(q)
                             },
                         )
                     }

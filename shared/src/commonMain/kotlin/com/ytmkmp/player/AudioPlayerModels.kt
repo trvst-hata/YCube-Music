@@ -5,7 +5,8 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Modifier
 import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.api.VideoChapter
-import com.ytmkmp.db.TrackEntity
+import com.ytmkmp.auth.AuthSession
+import com.ytmkmp.data.YouTubePlaylistTrack
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 
@@ -76,7 +77,7 @@ data class QueueTrack(
         get() = videoId.length < 6 && (videoId.startsWith("d") || videoId.startsWith("v"))
 }
 
-fun TrackEntity.toQueueTrack(uniqueSuffix: String = id.toString()): QueueTrack = QueueTrack(
+fun YouTubePlaylistTrack.toQueueTrack(uniqueSuffix: String = id.toString()): QueueTrack = QueueTrack(
     queueKey = "${playlistId}_${id}_${videoId}_$uniqueSuffix",
     localTrackId = id,
     playlistId = playlistId,
@@ -86,11 +87,12 @@ fun TrackEntity.toQueueTrack(uniqueSuffix: String = id.toString()): QueueTrack =
     artistName = artistName,
     duration = duration,
     durationSeconds = durationSeconds.toInt(),
-    thumbnailUrl = if (!videoId.startsWith("d") && !videoId.startsWith("v") && videoId.length >= 6) {
-        "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
-    } else {
-        null
-    },
+    thumbnailUrl = thumbnailUrl?.takeIf { it.isNotBlank() }
+        ?: if (!videoId.startsWith("d") && !videoId.startsWith("v") && videoId.length >= 6) {
+            "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+        } else {
+            null
+        },
     playCount = playCount,
     isPlayedInCycle = isPlayedInCycle != 0L,
 )
@@ -125,6 +127,7 @@ data class PlayerUiState(
     val volume: Float = 1.0f,
     val preGainVolume: Float = 1.0f,
     val playbackSpeed: Float = 1.0f,
+    val playbackQuality: PlaybackQuality = PlaybackQuality.AUTO,
     val activePlaylistId: String? = null,
     val activeCycle: Int = 1,
     val activeCompletedCycles: Int = 0,
@@ -147,6 +150,7 @@ expect val preferMp4AudioForPlatform: Boolean
 expect fun currentElapsedRealtimeMs(): Long
 
 expect class PlatformAudioEngine {
+    val usesWebViewPlayer: Boolean
     val isPlaying: StateFlow<Boolean>
     val isBuffering: StateFlow<Boolean>
     val positionSeconds: StateFlow<Int>
@@ -165,6 +169,7 @@ expect class PlatformAudioEngine {
     var onPlayRequestedWhenIdle: (() -> Unit)?
     var onServiceStartedRestoreQueue: (() -> Unit)?
 
+    fun updateSession(session: AuthSession?)
     fun refreshPlaybackState()
 
     fun playStream(
@@ -181,6 +186,8 @@ expect class PlatformAudioEngine {
     fun seekToMs(positionMs: Long)
     fun setVolume(volume: Float)
     fun setPlaybackSpeed(speed: Float)
+    fun setPlaybackQuality(quality: PlaybackQuality)
+    fun setVideoOverlayActive(active: Boolean)
     fun getCurrentPositionMs(): Long
     fun stop()
     fun scheduleSleepTimer(durationMs: Long)
@@ -192,7 +199,16 @@ expect class PlatformAudioEngine {
 }
 
 @Composable
+expect fun BackgroundWebViewHost(
+    engine: PlatformAudioEngine,
+    videoSlotBounds: VideoSlotBounds?,
+    isInPipMode: Boolean,
+    videoModeActive: Boolean,
+)
+
+@Composable
 expect fun PlatformVideoSurface(
     engine: PlatformAudioEngine,
     modifier: Modifier = Modifier,
+    onBoundsChanged: ((VideoSlotBounds?) -> Unit)? = null,
 )

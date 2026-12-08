@@ -1,11 +1,20 @@
 package com.ytmkmp
 
 import android.Manifest
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -35,6 +44,85 @@ class MainActivity : ComponentActivity() {
     private var stopSignal by mutableIntStateOf(0)
     private var verifyHistoryVideoId by mutableStateOf<String?>(null)
     private var verifyHistorySignal by mutableIntStateOf(0)
+    private var isInPipMode by mutableStateOf(false)
+    private var lastKnownPlayingForPip: Boolean = false
+    private var pipReceiverRegistered: Boolean = false
+
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            when (action) {
+                ACTION_PIP_PREV -> controllerRef?.previous()
+                ACTION_PIP_PLAY_PAUSE -> controllerRef?.togglePlayPause()
+                ACTION_PIP_NEXT -> controllerRef?.next()
+            }
+            updatePipParamsIfActive()
+        }
+    }
+
+    private fun buildPipParams(isPlaying: Boolean): PictureInPictureParams {
+        val prevIntent = PendingIntent.getBroadcast(
+            this,
+            101,
+            Intent(ACTION_PIP_PREV).setPackage(packageName),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val playPauseIntent = PendingIntent.getBroadcast(
+            this,
+            102,
+            Intent(ACTION_PIP_PLAY_PAUSE).setPackage(packageName),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val nextIntent = PendingIntent.getBroadcast(
+            this,
+            103,
+            Intent(ACTION_PIP_NEXT).setPackage(packageName),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val actions = listOf(
+            RemoteAction(
+                Icon.createWithResource(this, android.R.drawable.ic_media_previous),
+                "Lùi bài",
+                "Lùi bài",
+                prevIntent,
+            ),
+            RemoteAction(
+                Icon.createWithResource(
+                    this,
+                    if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                ),
+                if (isPlaying) "Tạm dừng" else "Phát",
+                if (isPlaying) "Tạm dừng" else "Phát",
+                playPauseIntent,
+            ),
+            RemoteAction(
+                Icon.createWithResource(this, android.R.drawable.ic_media_next),
+                "Qua bài",
+                "Qua bài",
+                nextIntent,
+            ),
+        )
+        return PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .setActions(actions)
+            .build()
+    }
+
+    private fun updatePipParamsIfActive() {
+        val playing = controllerRef?.state?.value?.isPlaying == true
+        lastKnownPlayingForPip = playing
+        if (isInPipMode) {
+            runCatching { setPictureInPictureParams(buildPipParams(playing)) }
+        }
+    }
+
+    private fun enterVideoPictureInPicture() {
+        val playing = controllerRef?.state?.value?.isPlaying == true
+        lastKnownPlayingForPip = playing
+        runCatching {
+            enterPictureInPictureMode(buildPipParams(playing))
+        }
+    }
 
     private fun handleControlExtras(intent: Intent?) {
         if (intent == null) return
@@ -92,6 +180,16 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        val pipFilter = IntentFilter().apply {
+            addAction(ACTION_PIP_PREV)
+            addAction(ACTION_PIP_PLAY_PAUSE)
+            addAction(ACTION_PIP_NEXT)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(this, pipActionReceiver, pipFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            pipReceiverRegistered = true
+        }
+
         val authStorage = AuthStorage(applicationContext)
         authStorageRef = authStorage
         Log.i("RecapVerify", "SESSION_CHECK hasAuth=${authStorage.loadSession()?.hasRequiredCookies == true}")
@@ -106,6 +204,13 @@ class MainActivity : ComponentActivity() {
                 authStorage = authStorage,
                 driverFactory = driverFactory,
                 audioEngine = audioEngine,
+                isInPipMode = isInPipMode,
+                onEnterPip = ::enterVideoPictureInPicture,
+                onPlayerStateChanged = { st ->
+                    if (isInPipMode && st.isPlaying != lastKnownPlayingForPip) {
+                        updatePipParamsIfActive()
+                    }
+                },
                 onControllerReady = { controller ->
                     controllerRef = controller
                     PlaybackService.onSyncPersistState = { posMs, durMs, reason ->
@@ -130,6 +235,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipMode = isInPictureInPictureMode
+        updatePipParamsIfActive()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -146,13 +260,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        isInPipMode = isInPictureInPictureMode
         audioEngineRef?.refreshPlaybackState()
         controllerRef?.reconcileWithEngineState()
     }
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations) {
+        if (!isChangingConfigurations && !isInPictureInPictureMode) {
             controllerRef?.flushSnapshotSync(reason = "APP_BACKGROUND")
             controllerRef?.ensureAudioOnlyOnBackground()
             ImageMemoryCache.clearRamOnly()
@@ -166,9 +281,19 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (pipReceiverRegistered) {
+            runCatching { unregisterReceiver(pipActionReceiver) }
+            pipReceiverRegistered = false
+        }
         if (!isChangingConfigurations) {
             controllerRef?.flushSnapshotSync(reason = "ACTIVITY_DESTROY")
         }
         super.onDestroy()
+    }
+
+    companion object {
+        private const val ACTION_PIP_PREV = "com.ytmkmp.PIP_PREV"
+        private const val ACTION_PIP_PLAY_PAUSE = "com.ytmkmp.PIP_PLAY_PAUSE"
+        private const val ACTION_PIP_NEXT = "com.ytmkmp.PIP_NEXT"
     }
 }

@@ -41,7 +41,9 @@
 -dontwarn sun.misc.**
 -dontwarn java.lang.invoke.StringConcatFactory
 
-# Keep Android WebView JavaScript interfaces if used
+# Keep Android WebView JavaScript interfaces & Webkit compat
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
+-keep class androidx.webkit.** { *; }
+-dontwarn androidx.webkit.**

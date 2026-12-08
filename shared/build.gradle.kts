@@ -58,6 +58,7 @@ kotlin {
 
         androidMain.dependencies {
             api(libs.androidx.activity.compose)
+            api(libs.androidx.webkit)
             api(libs.ktor.client.okhttp)
             api(libs.sqldelight.android.driver)
             api(libs.media3.exoplayer)

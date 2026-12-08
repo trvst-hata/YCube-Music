@@ -1,32 +1,3 @@
-CREATE TABLE PlaylistEntity (
-    id TEXT NOT NULL PRIMARY KEY,
-    title TEXT NOT NULL,
-    currentCycle INTEGER NOT NULL DEFAULT 1,
-    completedCycles INTEGER NOT NULL DEFAULT 0,
-    cycleStartedAt INTEGER NOT NULL DEFAULT 0,
-    lastTrackId TEXT,
-    lastTimestamp TEXT,
-    lastSyncedAt INTEGER NOT NULL DEFAULT 0,
-    isEditable INTEGER NOT NULL DEFAULT 1
-);
-
-CREATE TABLE TrackEntity (
-    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-    playlistId TEXT NOT NULL REFERENCES PlaylistEntity(id) ON DELETE CASCADE,
-    videoId TEXT NOT NULL,
-    setVideoId TEXT,
-    title TEXT NOT NULL,
-    artistName TEXT NOT NULL,
-    duration TEXT NOT NULL,
-    durationSeconds INTEGER NOT NULL DEFAULT 0,
-    position INTEGER NOT NULL DEFAULT 0,
-    isPlayedInCycle INTEGER NOT NULL DEFAULT 0,
-    playCount INTEGER NOT NULL DEFAULT 0,
-    lastPlayedAt INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE INDEX idx_track_playlist_pos ON TrackEntity(playlistId, position);
-
 CREATE TABLE PlayHistoryEntity (
     id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
     playlistId TEXT NOT NULL,
@@ -52,7 +23,16 @@ CREATE TABLE PlaybackProgress (
     durationMs INTEGER NOT NULL DEFAULT 0,
     updatedAt INTEGER NOT NULL DEFAULT 0,
     isWatchedOnYouTube INTEGER NOT NULL DEFAULT 0,
-    youtubePercentWatched INTEGER NOT NULL DEFAULT 0
+    youtubePercentWatched INTEGER NOT NULL DEFAULT 0,
+    isCompleted INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE PlaylistCycle (
+    playlistId TEXT NOT NULL PRIMARY KEY,
+    currentCycle INTEGER NOT NULL DEFAULT 1,
+    completedCycles INTEGER NOT NULL DEFAULT 0,
+    cycleStartedAt INTEGER NOT NULL DEFAULT 0,
+    updatedAt INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE PlaylistResumeState (
@@ -96,6 +76,7 @@ CREATE TABLE AppPlaybackSession (
     playbackSpeed REAL NOT NULL DEFAULT 1.0,
     preGainVolume REAL NOT NULL DEFAULT 1.0,
     repeatMode TEXT NOT NULL DEFAULT 'OFF',
+    videoQuality TEXT NOT NULL DEFAULT 'auto',
     queueJson TEXT NOT NULL,
     updatedAt INTEGER NOT NULL DEFAULT 0
 );
@@ -124,76 +105,6 @@ CREATE TABLE PlaybackLog (
 
 CREATE INDEX idx_playback_log_created ON PlaybackLog(createdAt DESC, id DESC);
 
--- Playlists
-selectAllPlaylists:
-SELECT * FROM PlaylistEntity ORDER BY title ASC;
-
-selectPlaylistById:
-SELECT * FROM PlaylistEntity WHERE id = ?;
-
-upsertPlaylist:
-INSERT INTO PlaylistEntity(
-    id, title, currentCycle, completedCycles, cycleStartedAt,
-    lastTrackId, lastTimestamp, lastSyncedAt, isEditable
-)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET
-    title = excluded.title,
-    lastSyncedAt = excluded.lastSyncedAt,
-    isEditable = excluded.isEditable;
-
-updatePlaylistCycle:
-UPDATE PlaylistEntity
-SET currentCycle = ?, completedCycles = ?, cycleStartedAt = ?, lastTrackId = NULL, lastTimestamp = NULL
-WHERE id = ?;
-
-updatePlaylistResume:
-UPDATE PlaylistEntity
-SET lastTrackId = ?, lastTimestamp = ?
-WHERE id = ?;
-
-deletePlaylistById:
-DELETE FROM PlaylistEntity WHERE id = ?;
-
--- Tracks
-selectTracksByPlaylist:
-SELECT * FROM TrackEntity WHERE playlistId = ? ORDER BY position ASC, id ASC;
-
-insertTrack:
-INSERT INTO TrackEntity(
-    playlistId, videoId, setVideoId, title, artistName,
-    duration, durationSeconds, position, isPlayedInCycle, playCount, lastPlayedAt
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-
-updateTrackFromSync:
-UPDATE TrackEntity
-SET setVideoId = ?, title = ?, artistName = ?, duration = ?, durationSeconds = ?, position = ?
-WHERE id = ?;
-
-updateTrackPosition:
-UPDATE TrackEntity SET position = ? WHERE id = ?;
-
-markTrackPlayed:
-UPDATE TrackEntity
-SET isPlayedInCycle = ?, playCount = playCount + ?, lastPlayedAt = ?
-WHERE id = ?;
-
-markTrackWatchedInCycle:
-UPDATE TrackEntity
-SET isPlayedInCycle = 1,
-    playCount = CASE WHEN isPlayedInCycle = 0 THEN playCount + 1 ELSE playCount END,
-    lastPlayedAt = ?
-WHERE id = ? AND isPlayedInCycle = 0;
-
-resetPlaylistCyclePlayed:
-UPDATE TrackEntity SET isPlayedInCycle = 0 WHERE playlistId = ?;
-
-deleteTrackById:
-DELETE FROM TrackEntity WHERE id = ?;
-
-deleteTracksByPlaylist:
-DELETE FROM TrackEntity WHERE playlistId = ?;
-
 -- Legacy PlayHistoryEntity
 selectRecentHistory:
 SELECT * FROM PlayHistoryEntity ORDER BY playedAt DESC LIMIT ?;
@@ -219,19 +130,41 @@ ON CONFLICT(id) DO UPDATE SET
 -- Playback Progress (per single video)
 upsertProgress:
 INSERT INTO PlaybackProgress(
-    videoId, positionMs, durationMs, updatedAt, isWatchedOnYouTube, youtubePercentWatched
+    videoId, positionMs, durationMs, updatedAt, isWatchedOnYouTube, youtubePercentWatched, isCompleted
 )
-VALUES (?, ?, ?, ?, 0, 0)
+VALUES (?, ?, ?, ?, 0, 0, 0)
 ON CONFLICT(videoId) DO UPDATE SET
     positionMs = excluded.positionMs,
     durationMs = CASE WHEN excluded.durationMs > 0 THEN excluded.durationMs ELSE PlaybackProgress.durationMs END,
     updatedAt = excluded.updatedAt;
 
+upsertProgressCompleted:
+INSERT INTO PlaybackProgress(
+    videoId, positionMs, durationMs, updatedAt, isWatchedOnYouTube, youtubePercentWatched, isCompleted
+)
+VALUES (?, ?, ?, ?, 0, 0, ?)
+ON CONFLICT(videoId) DO UPDATE SET
+    positionMs = excluded.positionMs,
+    durationMs = CASE WHEN excluded.durationMs > 0 THEN excluded.durationMs ELSE PlaybackProgress.durationMs END,
+    updatedAt = excluded.updatedAt,
+    isCompleted = excluded.isCompleted;
+
+markProgressCompleted:
+INSERT INTO PlaybackProgress(
+    videoId, positionMs, durationMs, updatedAt, isWatchedOnYouTube, youtubePercentWatched, isCompleted
+)
+VALUES (:videoId, :positionMs, :durationMs, :updatedAt, 0, 0, :isCompleted)
+ON CONFLICT(videoId) DO UPDATE SET
+    positionMs = CASE WHEN excluded.positionMs > 0 THEN excluded.positionMs ELSE PlaybackProgress.positionMs END,
+    durationMs = CASE WHEN excluded.durationMs > 0 THEN excluded.durationMs ELSE PlaybackProgress.durationMs END,
+    updatedAt = excluded.updatedAt,
+    isCompleted = excluded.isCompleted;
+
 upsertYouTubeProgress:
 INSERT INTO PlaybackProgress(
-    videoId, positionMs, durationMs, updatedAt, isWatchedOnYouTube, youtubePercentWatched
+    videoId, positionMs, durationMs, updatedAt, isWatchedOnYouTube, youtubePercentWatched, isCompleted
 )
-VALUES (?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, 0)
 ON CONFLICT(videoId) DO UPDATE SET
     positionMs = excluded.positionMs,
     durationMs = CASE WHEN excluded.durationMs > 0 THEN excluded.durationMs ELSE PlaybackProgress.durationMs END,
@@ -253,6 +186,32 @@ SELECT * FROM PlaybackProgress;
 
 clearProgressByVideoId:
 DELETE FROM PlaybackProgress WHERE videoId = ?;
+
+resetCompletedProgressByVideoId:
+UPDATE PlaybackProgress
+SET isCompleted = 0
+WHERE videoId = ?;
+
+-- Per-Playlist Cycle Counter (strictly preserved across app restarts)
+getPlaylistCycle:
+SELECT * FROM PlaylistCycle WHERE playlistId = ?;
+
+selectAllPlaylistCycles:
+SELECT * FROM PlaylistCycle;
+
+upsertPlaylistCycle:
+INSERT INTO PlaylistCycle(
+    playlistId, currentCycle, completedCycles, cycleStartedAt, updatedAt
+)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(playlistId) DO UPDATE SET
+    currentCycle = excluded.currentCycle,
+    completedCycles = excluded.completedCycles,
+    cycleStartedAt = excluded.cycleStartedAt,
+    updatedAt = excluded.updatedAt;
+
+deletePlaylistCycle:
+DELETE FROM PlaylistCycle WHERE playlistId = ?;
 
 -- Per-Playlist Resume & Cycle State
 upsertPlaylistResume:
@@ -373,16 +332,16 @@ deleteUnwatchedLocalPlaybackHistory:
 DELETE FROM PlaybackHistory
 WHERE isWatchedOnYouTube = 0 AND positionMs <= 0 AND maxPositionMs <= 0;
 
--- Cold Start Session & Playback Speed
+-- Cold Start Session & Playback Preferences
 selectAppPlaybackSession:
 SELECT * FROM AppPlaybackSession WHERE id = 1;
 
 upsertAppPlaybackSession:
 INSERT INTO AppPlaybackSession(
     id, playlistId, videoId, trackIndex, positionMs, durationMs,
-    currentCycle, completedCycles, cycleStartedAt, playbackSpeed, preGainVolume, repeatMode, queueJson, updatedAt
+    currentCycle, completedCycles, cycleStartedAt, playbackSpeed, preGainVolume, repeatMode, videoQuality, queueJson, updatedAt
 )
-VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
     playlistId = excluded.playlistId,
     videoId = excluded.videoId,
@@ -395,15 +354,16 @@ ON CONFLICT(id) DO UPDATE SET
     playbackSpeed = excluded.playbackSpeed,
     preGainVolume = excluded.preGainVolume,
     repeatMode = excluded.repeatMode,
+    videoQuality = excluded.videoQuality,
     queueJson = excluded.queueJson,
     updatedAt = excluded.updatedAt;
 
 updateAppPlaybackSpeed:
 INSERT INTO AppPlaybackSession(
     id, playlistId, videoId, trackIndex, positionMs, durationMs,
-    currentCycle, completedCycles, cycleStartedAt, playbackSpeed, preGainVolume, repeatMode, queueJson, updatedAt
+    currentCycle, completedCycles, cycleStartedAt, playbackSpeed, preGainVolume, repeatMode, videoQuality, queueJson, updatedAt
 )
-VALUES (1, NULL, '', 0, 0, 0, 1, 0, 0, ?, 1.0, 'OFF', '[]', ?)
+VALUES (1, NULL, '', 0, 0, 0, 1, 0, 0, ?, 1.0, 'OFF', 'auto', '[]', ?)
 ON CONFLICT(id) DO UPDATE SET
     playbackSpeed = excluded.playbackSpeed,
     updatedAt = excluded.updatedAt;
@@ -411,9 +371,9 @@ ON CONFLICT(id) DO UPDATE SET
 updateAppPreGainVolume:
 INSERT INTO AppPlaybackSession(
     id, playlistId, videoId, trackIndex, positionMs, durationMs,
-    currentCycle, completedCycles, cycleStartedAt, playbackSpeed, preGainVolume, repeatMode, queueJson, updatedAt
+    currentCycle, completedCycles, cycleStartedAt, playbackSpeed, preGainVolume, repeatMode, videoQuality, queueJson, updatedAt
 )
-VALUES (1, NULL, '', 0, 0, 0, 1, 0, 0, 1.0, ?, 'OFF', '[]', ?)
+VALUES (1, NULL, '', 0, 0, 0, 1, 0, 0, 1.0, ?, 'OFF', 'auto', '[]', ?)
 ON CONFLICT(id) DO UPDATE SET
     preGainVolume = excluded.preGainVolume,
     updatedAt = excluded.updatedAt;
@@ -421,11 +381,21 @@ ON CONFLICT(id) DO UPDATE SET
 updateAppRepeatMode:
 INSERT INTO AppPlaybackSession(
     id, playlistId, videoId, trackIndex, positionMs, durationMs,
-    currentCycle, completedCycles, cycleStartedAt, playbackSpeed, preGainVolume, repeatMode, queueJson, updatedAt
+    currentCycle, completedCycles, cycleStartedAt, playbackSpeed, preGainVolume, repeatMode, videoQuality, queueJson, updatedAt
 )
-VALUES (1, NULL, '', 0, 0, 0, 1, 0, 0, 1.0, 1.0, ?, '[]', ?)
+VALUES (1, NULL, '', 0, 0, 0, 1, 0, 0, 1.0, 1.0, ?, 'auto', '[]', ?)
 ON CONFLICT(id) DO UPDATE SET
     repeatMode = excluded.repeatMode,
+    updatedAt = excluded.updatedAt;
+
+updateAppVideoQuality:
+INSERT INTO AppPlaybackSession(
+    id, playlistId, videoId, trackIndex, positionMs, durationMs,
+    currentCycle, completedCycles, cycleStartedAt, playbackSpeed, preGainVolume, repeatMode, videoQuality, queueJson, updatedAt
+)
+VALUES (1, NULL, '', 0, 0, 0, 1, 0, 0, 1.0, 1.0, 'OFF', ?, '[]', ?)
+ON CONFLICT(id) DO UPDATE SET
+    videoQuality = excluded.videoQuality,
     updatedAt = excluded.updatedAt;
 
 -- Sync Metadata

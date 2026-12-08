@@ -4,11 +4,12 @@ import androidx.compose.ui.graphics.Color
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.api.PlaybackInfo
+import com.ytmkmp.api.RemotePlaylist
 import com.ytmkmp.api.RemoteTrack
 import com.ytmkmp.auth.AuthSession
 import com.ytmkmp.data.PlaylistRepository
+import com.ytmkmp.data.YouTubePlaylistTrack
 import com.ytmkmp.db.PlaybackProgress
-import com.ytmkmp.db.TrackEntity
 import com.ytmkmp.db.YtmDatabase
 import com.ytmkmp.player.EngineLiveSnapshot
 import com.ytmkmp.player.PRE_GAIN_MAX
@@ -71,6 +72,19 @@ class PlayerLogicAaaTest {
         return YtmDatabase(driver)
     }
 
+    private suspend fun PlaylistRepository.createTestPlaylist(
+        id: String = "TEST_PL_${System.nanoTime()}",
+        title: String,
+        tracks: List<RemoteTrack>,
+        isEditable: Boolean = true,
+    ): String {
+        loadDirectPlaylistForTest(
+            playlist = RemotePlaylist(id = id, title = title, trackCountHint = tracks.size, isEditable = isEditable),
+            tracks = tracks,
+        )
+        return id
+    }
+
     private fun sampleTrack(
         id: Long,
         videoId: String,
@@ -79,7 +93,7 @@ class PlayerLogicAaaTest {
         position: Long,
         durationSeconds: Long = 240L,
         isPlayedInCycle: Long = 0L,
-    ) = TrackEntity(
+    ) = YouTubePlaylistTrack(
         id = id,
         playlistId = "PL_TEST",
         videoId = videoId,
@@ -98,10 +112,9 @@ class PlayerLogicAaaTest {
     fun libraryOrderPlaylistEntriesWatchedLastKeepsOriginalIndexAndResetsOnNewCycle() = runBlocking {
         // Arrange
         val repo = PlaylistRepository(createInMemoryDb())
-        val pid = repo.createAndSyncPlaylist(
-            session = null,
+        val pid = repo.createTestPlaylist(
             title = "Audiobook Series",
-            initialTracks = listOf(
+            tracks = listOf(
                 RemoteTrack("v1", "s1", "Episode 1", "Author", "10:00", 600),
                 RemoteTrack("v2", "s2", "Episode 2", "Author", "10:00", 600),
                 RemoteTrack("v3", "s3", "Episode 3", "Author", "10:00", 600),
@@ -146,10 +159,9 @@ class PlayerLogicAaaTest {
     fun shuffleResetsPlaylistAndQueuePlaybackToIndexZeroAndPositionZero() = runBlocking {
         // Arrange
         val repo = PlaylistRepository(createInMemoryDb())
-        val pid = repo.createAndSyncPlaylist(
-            session = null,
+        val pid = repo.createTestPlaylist(
             title = "Mixtape Shuffle",
-            initialTracks = (1..8).map { i ->
+            tracks = (1..8).map { i ->
                 RemoteTrack("sv_$i", "ss_$i", "Song $i", "Artist ${i % 3}", "3:20", 200)
             },
         )
@@ -222,10 +234,9 @@ class PlayerLogicAaaTest {
         // Arrange: Persist prior session state via first controller then cold-start second controller
         val db = createInMemoryDb()
         val repo1 = PlaylistRepository(db)
-        val pid = repo1.createAndSyncPlaylist(
-            session = null,
+        val pid = repo1.createTestPlaylist(
             title = "Cold Start Series",
-            initialTracks = listOf(
+            tracks = listOf(
                 RemoteTrack("cs_1", "s1", "Chapter 1", "Narrator", "20:00", 1200),
                 RemoteTrack("cs_2", "s2", "Chapter 2", "Narrator", "20:00", 1200),
             ),
@@ -287,10 +298,9 @@ class PlayerLogicAaaTest {
     fun playbackControllerSeekOffsetsPreGainVolumeSpeedAndRepeatModesBehaveAccurately() = runBlocking {
         // Arrange
         val repo = PlaylistRepository(createInMemoryDb())
-        val pid = repo.createAndSyncPlaylist(
-            session = null,
+        val pid = repo.createTestPlaylist(
             title = "Player Controls",
-            initialTracks = listOf(
+            tracks = listOf(
                 RemoteTrack("ctl_1", "c1", "Track One", "Artist A", "3:00", 180),
                 RemoteTrack("ctl_2", "c2", "Track Two", "Artist B", "3:00", 180),
             ),
@@ -421,8 +431,8 @@ class PlayerLogicAaaTest {
     fun playlistResumeIndependenceThresholdsHistoryAndSigningConfigRemainSound() = runBlocking {
         // Arrange
         val repo = PlaylistRepository(createInMemoryDb())
-        val plA = repo.createAndSyncPlaylist(session = null, title = "List A", initialTracks = listOf(RemoteTrack("a1", null, "A1", "Art", "5:00", 300)))
-        val plB = repo.createAndSyncPlaylist(session = null, title = "List B", initialTracks = listOf(RemoteTrack("b1", null, "B1", "Art", "5:00", 300)))
+        val plA = repo.createTestPlaylist(title = "List A", tracks = listOf(RemoteTrack("a1", null, "A1", "Art", "5:00", 300)))
+        val plB = repo.createTestPlaylist(title = "List B", tracks = listOf(RemoteTrack("b1", null, "B1", "Art", "5:00", 300)))
 
         // Act: Save independent checkpoints & check Smart Rewind + thresholds
         repo.upsertPlaylistResume(plA, "a1", 0, 120_000L, 300_000L, 1, 0, 100L)
@@ -442,9 +452,9 @@ class PlayerLogicAaaTest {
         assertTrue(shouldAutoResumeProgress(285_000L, 300_000L)) // 95% -> still resumes
         assertFalse(shouldAutoResumeProgress(298_500L, 300_000L)) // <=2s from end
         assertEquals(113_000L, rewound.positionMs)
-        assertFalse(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 30_001L, 300_000L, 500L, 0L, 0L), 300L, 100L))
-        assertFalse(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 285_000L, 300_000L, 500L, 0L, 0L), 300L, 100L)) // 95% NOT watched
-        assertTrue(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 299_000L, 300_000L, 500L, 0L, 0L), 300L, 100L)) // 100% / <=2s
+        assertFalse(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 30_001L, 300_000L, 500L, 0L, 0L, 0L), 300L, 100L))
+        assertFalse(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 285_000L, 300_000L, 500L, 0L, 0L, 0L), 300L, 100L)) // 95% NOT watched
+        assertTrue(isTrackPlayedInCurrentCycle(0L, PlaybackProgress("a1", 299_000L, 300_000L, 500L, 0L, 0L, 0L), 300L, 100L)) // 100% / <=2s
         assertFalse(isConsideredWatched(positionMs = 16_000L, durationMs = 20_000L))
         assertFalse(isConsideredWatched(positionMs = 17_900L, durationMs = 20_000L))
         assertTrue(isConsideredWatched(positionMs = 19_000L, durationMs = 20_000L)) // <=2s remaining
@@ -468,10 +478,9 @@ class PlayerLogicAaaTest {
         // Arrange: SQLite holds stale paused track s1 @ 15s, while shared active engine is actively playing s2 @ 180s
         val db = createInMemoryDb()
         val repo = PlaylistRepository(db)
-        val pid = repo.createAndSyncPlaylist(
-            session = null,
+        val pid = repo.createTestPlaylist(
             title = "Notification Resume Sync",
-            initialTracks = listOf(
+            tracks = listOf(
                 RemoteTrack("sv_stale", "s1", "Episode 1", "Author", "10:00", 600),
                 RemoteTrack("sv_live", "s2", "Episode 2", "Author", "10:00", 600),
             ),
@@ -532,10 +541,9 @@ class PlayerLogicAaaTest {
     fun playAtIndexSkipsRedundantResolveStreamAndClearsLoadingStateWhenReadyOrPlaying() = runBlocking {
         // Arrange
         val repo = PlaylistRepository(createInMemoryDb())
-        val pid = repo.createAndSyncPlaylist(
-            session = null,
+        val pid = repo.createTestPlaylist(
             title = "Stream Cache Dedupe",
-            initialTracks = listOf(
+            tracks = listOf(
                 RemoteTrack("st_1", "ss1", "Stream Track", "Artist", "5:00", 300),
             ),
         )
@@ -607,10 +615,9 @@ class PlayerLogicAaaTest {
         )
         val client = InnerTubeClient(mockHttp)
         val repo = PlaylistRepository(createInMemoryDb(), client)
-        val pid = repo.createAndSyncPlaylist(
-            session = null,
+        val pid = repo.createTestPlaylist(
             title = "Watchtime Ping List",
-            initialTracks = listOf(RemoteTrack("wt_1", "s1", "Tracked Song", "Artist", "5:00", 300)),
+            tracks = listOf(RemoteTrack("wt_1", "s1", "Tracked Song", "Artist", "5:00", 300)),
         )
         val tracks = repo.getTracks(pid)
         var fakeClockMs = 1_000_000L
@@ -694,10 +701,9 @@ class PlayerLogicAaaTest {
     fun threeDotMenuMarkWatchedUnmarkAndStartFromHereUpdateCycleSortingAndAutoRolloverOn100Percent() = runBlocking {
         // Arrange: Create 4-track playlist, track #4 gets watched >30s initially
         val repo = PlaylistRepository(createInMemoryDb())
-        val pid = repo.createAndSyncPlaylist(
-            session = null,
+        val pid = repo.createTestPlaylist(
             title = "3-Dot & Auto Cycle Series",
-            initialTracks = (1..4).map { i ->
+            tracks = (1..4).map { i ->
                 RemoteTrack("td_$i", "st_$i", "Episode $i", "Author", "10:00", 600)
             },
         )
@@ -788,14 +794,14 @@ class PlayerLogicAaaTest {
 
     @Test
     fun multiCriteriaPlaylistFilterFiltersArtistDurationAndCompletionStatus() {
-        val tShortUnwatched = TrackEntity(1L, "PL_F", "f_1", null, "Short Solo", "Hoàng Dũng", "3:20", 200L, 0L, 0L, 0L, 0L)
-        val tMediumProgress = TrackEntity(2L, "PL_F", "f_2", null, "Collab Mid", "Hoàng Dũng feat. Grey D", "12:00", 720L, 1L, 0L, 0L, 0L)
-        val tLongDone = TrackEntity(3L, "PL_F", "f_3", null, "Long Story Completed", "Cậu Phát", "45:00", 2700L, 2L, 1L, 1L, 9000L)
+        val tShortUnwatched = YouTubePlaylistTrack(1L, "PL_F", "f_1", null, "Short Solo", "Hoàng Dũng", "3:20", 200L, 0L, 0L, 0L, 0L)
+        val tMediumProgress = YouTubePlaylistTrack(2L, "PL_F", "f_2", null, "Collab Mid", "Hoàng Dũng feat. Grey D", "12:00", 720L, 1L, 0L, 0L, 0L)
+        val tLongDone = YouTubePlaylistTrack(3L, "PL_F", "f_3", null, "Long Story Completed", "Cậu Phát", "45:00", 2700L, 2L, 1L, 1L, 9000L)
 
         val tracks = listOf(tShortUnwatched, tMediumProgress, tLongDone)
         val progressMap = mapOf(
-            "f_2" to PlaybackProgress("f_2", 180_000L, 720_000L, 25L, 0L, 5000L),
-            "f_3" to PlaybackProgress("f_3", 2_700_000L, 2_700_000L, 100L, 1L, 9000L),
+            "f_2" to PlaybackProgress("f_2", 180_000L, 720_000L, 25L, 0L, 5000L, 0L),
+            "f_3" to PlaybackProgress("f_3", 2_700_000L, 2_700_000L, 100L, 1L, 9000L, 1L),
         )
 
         val artists = extractPlaylistArtists(tracks)
@@ -830,16 +836,16 @@ class PlayerLogicAaaTest {
 
     @Test
     fun advancedMultiChoiceFilterCombinesMultipleArtistsRangeChannelsAndWatchStatus() {
-        val t1 = TrackEntity(1L, "PL_ADV", "a1", null, "Bài 1", "Hoàng Dũng", "4:00", 240L, 0L, 0L, 0L, 0L)
-        val t2 = TrackEntity(2L, "PL_ADV", "a2", null, "Bài 2", "Hoàng Dũng feat. Grey D", "12:00", 720L, 1L, 0L, 0L, 0L)
-        val t3 = TrackEntity(3L, "PL_ADV", "a3", null, "Bài 3", "Cậu Phát", "25:00", 1500L, 2L, 0L, 0L, 0L)
-        val t4 = TrackEntity(4L, "PL_ADV", "a4", null, "Bài 4", "Cậu Phát", "45:00", 2700L, 3L, 1L, 1L, 9000L)
-        val t5 = TrackEntity(5L, "PL_ADV", "a5", null, "Bài 5", "Đen Vâu", "10:00", 600L, 4L, 0L, 0L, 0L)
+        val t1 = YouTubePlaylistTrack(1L, "PL_ADV", "a1", null, "Bài 1", "Hoàng Dũng", "4:00", 240L, 0L, 0L, 0L, 0L)
+        val t2 = YouTubePlaylistTrack(2L, "PL_ADV", "a2", null, "Bài 2", "Hoàng Dũng feat. Grey D", "12:00", 720L, 1L, 0L, 0L, 0L)
+        val t3 = YouTubePlaylistTrack(3L, "PL_ADV", "a3", null, "Bài 3", "Cậu Phát", "25:00", 1500L, 2L, 0L, 0L, 0L)
+        val t4 = YouTubePlaylistTrack(4L, "PL_ADV", "a4", null, "Bài 4", "Cậu Phát", "45:00", 2700L, 3L, 1L, 1L, 9000L)
+        val t5 = YouTubePlaylistTrack(5L, "PL_ADV", "a5", null, "Bài 5", "Đen Vâu", "10:00", 600L, 4L, 0L, 0L, 0L)
 
         val tracks = listOf(t1, t2, t3, t4, t5)
         val progressMap = mapOf(
-            "a2" to PlaybackProgress("a2", 120_000L, 720_000L, 16L, 0L, 5000L),
-            "a4" to PlaybackProgress("a4", 2_700_000L, 2_700_000L, 100L, 1L, 9000L),
+            "a2" to PlaybackProgress("a2", 120_000L, 720_000L, 16L, 0L, 5000L, 0L),
+            "a4" to PlaybackProgress("a4", 2_700_000L, 2_700_000L, 100L, 1L, 9000L, 1L),
         )
 
         // Artist facets split collab tokens and count accurately

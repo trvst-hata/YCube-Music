@@ -67,16 +67,17 @@ import com.ytmkmp.auth.currentUnixMillis
 import com.ytmkmp.data.DatabaseDriverFactory
 import com.ytmkmp.data.PlaylistRepository
 import com.ytmkmp.data.PlaylistStats
+import com.ytmkmp.data.YouTubePlaylistTrack
 import com.ytmkmp.data.buildLiveHistoryDisplayList
 import com.ytmkmp.data.createDatabase
 import com.ytmkmp.db.PlaybackHistory
 import com.ytmkmp.db.PlaybackProgress
-import com.ytmkmp.db.TrackEntity
-import com.ytmkmp.player.PureTuberBrowserTrackerHost
+import com.ytmkmp.player.BackgroundWebViewHost
 import com.ytmkmp.player.PlatformAudioEngine
 import com.ytmkmp.player.PlaybackController
 import com.ytmkmp.player.PlayerUiState
 import com.ytmkmp.player.QueueTrack
+import com.ytmkmp.player.VideoSlotBounds
 import com.ytmkmp.player.shouldAutoResumeProgress
 import com.ytmkmp.player.toQueueTrack
 import com.ytmkmp.shuffle.ShuffleEngine
@@ -112,6 +113,8 @@ fun YtmKmpApp(
     authStorage: AuthStorage,
     driverFactory: DatabaseDriverFactory,
     audioEngine: PlatformAudioEngine,
+    isInPipMode: Boolean = false,
+    onEnterPip: (() -> Unit)? = null,
     onPlayerStateChanged: ((PlayerUiState) -> Unit)? = null,
     onControllerReady: ((PlaybackController) -> Unit)? = null,
     sessionReloadSignal: Int = 0,
@@ -141,10 +144,11 @@ fun YtmKmpApp(
 
     var playlists by remember { mutableStateOf<List<PlaylistStats>>(emptyList()) }
     var activePlaylistId by remember { mutableStateOf<String?>(null) }
-    var tracks by remember { mutableStateOf<List<TrackEntity>>(emptyList()) }
+    var tracks by remember { mutableStateOf<List<YouTubePlaylistTrack>>(emptyList()) }
     var trackProgressMap by remember { mutableStateOf<Map<String, PlaybackProgress>>(emptyMap()) }
     var selectedTrackIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var busy by remember { mutableStateOf(false) }
+    var videoSlotBounds by remember { mutableStateOf<VideoSlotBounds?>(null) }
 
     var homeRecommendations by remember { mutableStateOf<List<RemoteTrack>>(emptyList()) }
     var homeContinuationToken by remember { mutableStateOf<String?>(null) }
@@ -206,15 +210,8 @@ fun YtmKmpApp(
             scope = scope,
             onNotify = ::showMessage,
             onTrackCompletedInPlaylist = { finished ->
-                if (finished.localTrackId >= 0) {
-                    val all = repository.getTracks(finished.playlistId)
-                    val match = all.firstOrNull { it.id == finished.localTrackId }
-                    if (match != null && match.isPlayedInCycle == 0L) {
-                        repository.markTrackPlayed(match, true)
-                        refreshLocalState(finished.playlistId)
-                    } else {
-                        refreshLocalState(finished.playlistId)
-                    }
+                if (finished.playlistId.isNotBlank() && finished.playlistId != "REMOTE" && finished.playlistId != "SINGLE") {
+                    refreshLocalState(finished.playlistId)
                 }
             },
             onProgressPersisted = {
@@ -362,22 +359,71 @@ fun YtmKmpApp(
 
     delayedSyncTrigger.value = { syncYouTubeHistory(notifyUser = false, force = true) }
 
-    // Initial DB load, one-time stale history purge, demo seed, & saved audio preferences (no global auto-load)
+    fun loadDirectLibrary(notifyUser: Boolean = false) {
+        val activeSession = session ?: return
+        scope.launch {
+            busy = true
+            runCatching { repository.fetchDirectLibraryPlaylists(activeSession) }
+                .onSuccess { list ->
+                    playlists = list
+                    if (notifyUser) {
+                        showMessage("Đã tải ${list.size} playlist trực tiếp từ YouTube.")
+                    }
+                }
+                .onFailure { err ->
+                    if (notifyUser) showMessage("Tải thư viện lỗi: ${err.message}")
+                }
+            busy = false
+        }
+    }
+
+    fun loadDirectPlaylistTracks(pid: String, stagePausedResume: Boolean = true) {
+        val activeSession = session
+        scope.launch {
+            busy = true
+            val cachedTracks = repository.getTracks(pid)
+            if (cachedTracks.isNotEmpty()) {
+                tracks = cachedTracks
+            }
+            if (activeSession != null) {
+                runCatching { repository.fetchDirectPlaylistTracks(activeSession, pid) }
+                    .onSuccess { fetched ->
+                        tracks = fetched
+                        playlists = repository.getAllPlaylistsWithStats()
+                        if (stagePausedResume && fetched.isNotEmpty() && !playerState.isPlaying && playerState.activePlaylistId != pid) {
+                            controller.preparePlaylistResumePaused(
+                                playlistId = pid,
+                                tracks = fetched,
+                                feHistoryOverride = liveFeHistory.takeIf { it.isNotEmpty() },
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        showMessage("Tải danh sách bài lỗi: ${err.message}")
+                    }
+            }
+            busy = false
+        }
+    }
+
+    // Initial progress & saved preferences load + direct YouTube library/feed/history load
     LaunchedEffect(Unit) {
         repository.ensureOneTimeHistoryPurgeIfNeeded()
-        repository.seedDemoDataIfEmpty()
         refreshLocalState()
         controller.restoreSavedAudioSettings()
         if (session != null) {
             loadHomeFeed()
+            loadDirectLibrary(notifyUser = false)
             syncYouTubeHistory(notifyUser = false, force = true)
         }
     }
 
-    // Fetch live FEhistory directly when opening History tab
+    // Fetch live FEhistory / direct YouTube Library when opening tabs
     LaunchedEffect(activeTab, session) {
         if (activeTab == AppTab.HISTORY && session != null) {
             syncYouTubeHistory(notifyUser = false, force = true)
+        } else if (activeTab == AppTab.LIBRARY && session != null && playlists.isEmpty() && !busy) {
+            loadDirectLibrary(notifyUser = false)
         }
     }
 
@@ -399,6 +445,9 @@ fun YtmKmpApp(
     LaunchedEffect(sessionReloadSignal) {
         if (sessionReloadSignal > 0) {
             session = authStorage.loadSession()
+            if (session != null) {
+                loadDirectLibrary(notifyUser = false)
+            }
         }
     }
 
@@ -457,14 +506,11 @@ fun YtmKmpApp(
 
     YtmAppTheme {
         Box(modifier = Modifier.fillMaxSize()) {
-            PureTuberBrowserTrackerHost(
-                session = session,
-                playerState = playerState,
-                progressFlow = controller.progress,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(-1f),
-                onBrowserPlaybackConfirmed = { scheduleDelayedHistoryRefresh() },
+            BackgroundWebViewHost(
+                engine = audioEngine,
+                videoSlotBounds = videoSlotBounds,
+                isInPipMode = isInPipMode,
+                videoModeActive = showNowPlaying && playerState.videoMode && playerState.currentTrack != null && !playerState.currentTrack!!.isDemoTrack,
             )
             BoxWithConstraints(
                 modifier = Modifier
@@ -829,7 +875,14 @@ fun YtmKmpApp(
                                     onOpenSearch = { showSearchScreen = true },
                                     onResumePlaylist = { stats ->
                                         scope.launch {
-                                            val plTracks = repository.getTracks(stats.playlist.id)
+                                            var plTracks = repository.getTracks(stats.playlist.id)
+                                            if (plTracks.isEmpty() && session != null) {
+                                                busy = true
+                                                plTracks = runCatching {
+                                                    repository.fetchDirectPlaylistTracks(session!!, stats.playlist.id)
+                                                }.getOrDefault(emptyList())
+                                                busy = false
+                                            }
                                             if (plTracks.isNotEmpty()) {
                                                 activePlaylistId = stats.playlist.id
                                                 controller.playPlaylistWithResume(
@@ -894,18 +947,7 @@ fun YtmKmpApp(
                                     busy = busy,
                                     onSelectPlaylist = { pid ->
                                         activePlaylistId = pid
-                                        if (!playerState.isPlaying && playerState.activePlaylistId != pid) {
-                                            scope.launch {
-                                                val plTracks = repository.getTracks(pid)
-                                                if (plTracks.isNotEmpty()) {
-                                                    controller.preparePlaylistResumePaused(
-                                                        playlistId = pid,
-                                                        tracks = plTracks,
-                                                        feHistoryOverride = liveFeHistory.takeIf { it.isNotEmpty() },
-                                                    )
-                                                }
-                                            }
-                                        }
+                                        loadDirectPlaylistTracks(pid, stagePausedResume = true)
                                     },
                                     onNavigateBackToPlaylists = { activePlaylistId = null },
                                     onToggleSelectTrack = { tid ->
@@ -928,16 +970,28 @@ fun YtmKmpApp(
                                         if (activeSession == null) {
                                             showAuthDialog = true
                                         } else {
+                                            loadDirectLibrary(notifyUser = true)
+                                        }
+                                    },
+                                    onQuickCreatePlaylist = { title, privacy ->
+                                        val activeSession = session
+                                        if (activeSession == null) {
+                                            showAuthDialog = true
+                                        } else {
                                             scope.launch {
                                                 busy = true
-                                                runCatching { repository.syncLibraryFromYouTube(activeSession) }
-                                                    .onSuccess { count ->
-                                                        refreshLocalState()
-                                                        showMessage("Đã đồng bộ $count playlist từ YouTube Music.")
-                                                    }
-                                                    .onFailure { err ->
-                                                        showMessage("Sync lỗi: ${err.message}")
-                                                    }
+                                                runCatching {
+                                                    repository.createAndSyncPlaylist(
+                                                        session = activeSession,
+                                                        title = title,
+                                                        privacy = privacy,
+                                                    )
+                                                }.onSuccess { newId ->
+                                                    refreshLocalState(newId)
+                                                    showMessage("Đã tạo playlist '$title' trên YouTube.")
+                                                }.onFailure { err ->
+                                                    showMessage("Tạo playlist lỗi: ${err.message}")
+                                                }
                                                 busy = false
                                             }
                                         }
@@ -993,7 +1047,14 @@ fun YtmKmpApp(
                                     },
                                     onResumePlaylist = { stats ->
                                         scope.launch {
-                                            val plTracks = repository.getTracks(stats.playlist.id)
+                                            var plTracks = repository.getTracks(stats.playlist.id)
+                                            if (plTracks.isEmpty() && session != null) {
+                                                busy = true
+                                                plTracks = runCatching {
+                                                    repository.fetchDirectPlaylistTracks(session!!, stats.playlist.id)
+                                                }.getOrDefault(emptyList())
+                                                busy = false
+                                            }
                                             if (plTracks.isNotEmpty()) {
                                                 activePlaylistId = stats.playlist.id
                                                 controller.playPlaylistWithResume(
@@ -1191,10 +1252,16 @@ fun YtmKmpApp(
                                     imageCacheCount = imageCacheCount,
                                     sleepTimerFlow = controller.sleepTimer,
                                     hasCurrentTrack = playerState.currentTrack != null,
+                                    defaultPlaybackQuality = playerState.playbackQuality,
+                                    onPlaybackQualityChange = { controller.setPlaybackQuality(it) },
                                     onOpenAuth = { showAuthDialog = true },
                                     onLogout = {
                                         authStorage.clearSession()
                                         session = null
+                                        scope.launch {
+                                            repository.clearDirectMemoryCache()
+                                            refreshLocalState(null)
+                                        }
                                         showMessage("Đã đăng xuất.")
                                     },
                                     onSaveRules = { updated ->
@@ -1253,6 +1320,9 @@ fun YtmKmpApp(
                         onVolumeChange = { controller.setVolume(it) },
                         onPreGainChange = { controller.setPreGainVolume(it) },
                         onPlaybackSpeedChange = { controller.setPlaybackSpeed(it) },
+                        onPlaybackQualityChange = { controller.setPlaybackQuality(it) },
+                        onEnterPip = onEnterPip,
+                        onVideoSlotBoundsChanged = { videoSlotBounds = it },
                         onAdvanceCycle = { pid ->
                             scope.launch {
                                 runCatching { controller.advanceActivePlaylistCycle(pid) }
@@ -1302,6 +1372,7 @@ fun YtmKmpApp(
                         session = captured
                         showAuthDialog = false
                         loadHomeFeed()
+                        loadDirectLibrary(notifyUser = false)
                         syncYouTubeHistory(notifyUser = false, force = true)
                         showMessage("Đăng nhập thành công! Đã lưu cookie mã hóa local.")
                     },

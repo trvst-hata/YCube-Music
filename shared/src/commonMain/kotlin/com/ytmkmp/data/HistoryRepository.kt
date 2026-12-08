@@ -8,7 +8,6 @@ import com.ytmkmp.auth.mergeSessionWithLiveCookies
 import com.ytmkmp.auth.readLivePlatformYouTubeCookies
 import com.ytmkmp.db.PlaybackHistory
 import com.ytmkmp.db.PlaybackProgress
-import com.ytmkmp.db.TrackEntity
 import com.ytmkmp.db.YtmDatabase
 import com.ytmkmp.player.QueueTrack
 import kotlinx.coroutines.Dispatchers
@@ -118,8 +117,8 @@ internal fun isLocalProgressNewerThanSync(
 
 fun findLatestWatchedTrackInPlaylist(
     feHistoryItems: List<YouTubeHistoryItem>,
-    playlistTracks: List<TrackEntity>,
-): Pair<TrackEntity, YouTubeHistoryItem>? {
+    playlistTracks: List<YouTubePlaylistTrack>,
+): Pair<YouTubePlaylistTrack, YouTubeHistoryItem>? {
     if (feHistoryItems.isEmpty() || playlistTracks.isEmpty()) return null
     val byVideoId = playlistTracks.associateBy { it.videoId }
     for (item in feHistoryItems) {

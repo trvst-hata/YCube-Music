@@ -2,6 +2,8 @@
 
 package com.ytmkmp.ui
 
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.style.ExperimentalFoundationStyleApi
 import androidx.compose.foundation.style.Style
@@ -9,8 +11,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnButton
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnText
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnTextStyle
+import io.github.ronjunevaldoz.shadcncompose.styles.ButtonSize
+import io.github.ronjunevaldoz.shadcncompose.styles.ButtonVariant
 import io.github.ronjunevaldoz.shadcncompose.theme.ShadcnTheme
 import io.github.ronjunevaldoz.shadcncompose.tokens.ShadcnAccent
 import io.github.ronjunevaldoz.shadcncompose.tokens.ShadcnBaseColor
@@ -77,18 +86,18 @@ object YtmShadcnStyles {
     }
 
     val chipSelected: Style = Style {
-        background(LumenColors.PrimarySoft)
-        contentColor(LumenColors.Primary)
+        background(Color(0xFF1FA6A0).copy(alpha = 0.18f))
+        contentColor(Color(0xFFFFFFFF))
         borderWidth(1.dp)
         borderColor(LumenColors.Primary)
         shape(RoundedCornerShape(6.dp))
     }
 
     val chipUnselected: Style = Style {
-        background(LumenColors.SurfaceElevated)
-        contentColor(LumenColors.TextMuted)
+        background(Color(0xFF151B23))
+        contentColor(Color(0xFFB0BAC5))
         borderWidth(0.5.dp)
-        borderColor(LumenColors.Border)
+        borderColor(Color(0xFF232D3B))
         shape(RoundedCornerShape(6.dp))
     }
 
@@ -139,6 +148,38 @@ private val YtmFlatShapes = Shapes(
     large = RoundedCornerShape(8.dp),
     extraLarge = RoundedCornerShape(8.dp),
 )
+
+@Composable
+fun YtmSelectChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    leadingIcon: (@Composable (Color) -> Unit)? = null,
+) {
+    val contentCol = if (selected) Color(0xFFFFFFFF) else Color(0xFFB0BAC5)
+    ShadcnButton(
+        onClick = onClick,
+        enabled = enabled,
+        variant = ButtonVariant.Outline,
+        size = ButtonSize.Sm,
+        style = if (selected) YtmShadcnStyles.chipSelected else YtmShadcnStyles.chipUnselected,
+        modifier = modifier,
+    ) {
+        if (leadingIcon != null) {
+            leadingIcon(contentCol)
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+        ShadcnText(
+            text = label,
+            style = ShadcnTextStyle.LabelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = contentCol,
+            maxLines = 1,
+        )
+    }
+}
 
 @Composable
 fun YtmAppTheme(content: @Composable () -> Unit) {

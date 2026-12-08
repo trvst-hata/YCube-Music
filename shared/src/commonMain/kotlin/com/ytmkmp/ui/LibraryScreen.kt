@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalFoundationStyleApi::class)
+@file:OptIn(ExperimentalFoundationStyleApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 
 package com.ytmkmp.ui
 
@@ -62,7 +62,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,13 +69,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRowDefaults
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -103,13 +99,13 @@ import com.ytmkmp.api.InnerTubeClient
 import com.ytmkmp.api.PlaylistPrivacy
 import com.ytmkmp.api.RemoteBrowseItem
 import com.ytmkmp.data.PlaylistStats
+import com.ytmkmp.data.YouTubePlaylistTrack
 import com.ytmkmp.db.PlaybackProgress
-import com.ytmkmp.db.TrackEntity
 import com.ytmkmp.player.isTrackPlayedInCurrentCycle
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnButton
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnCheckbox
-import io.github.ronjunevaldoz.shadcncompose.components.ShadcnChip
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnSeparator
+import io.github.ronjunevaldoz.shadcncompose.components.ShadcnSpinner
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnText
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnTextField
 import io.github.ronjunevaldoz.shadcncompose.components.ShadcnTextStyle
@@ -121,10 +117,10 @@ import kotlinx.coroutines.launch
 @Immutable
 data class PlaylistTrackEntry(
     val originalIndex: Int,
-    val track: TrackEntity,
+    val track: YouTubePlaylistTrack,
 )
 
-fun filterPlaylistTracks(tracks: List<TrackEntity>, query: String): List<PlaylistTrackEntry> {
+fun filterPlaylistTracks(tracks: List<YouTubePlaylistTrack>, query: String): List<PlaylistTrackEntry> {
     val trimmed = query.trim()
     val indexed = tracks.mapIndexed { idx, track ->
         val orig = (track.position.toInt() + 1).takeIf { it > 0 } ?: (idx + 1)
@@ -204,7 +200,7 @@ enum class PlaylistWatchFilter(val label: String) {
     COMPLETED("Đã nghe hết"),
 }
 
-fun extractPlaylistArtists(tracks: List<TrackEntity>): List<String> {
+fun extractPlaylistArtists(tracks: List<YouTubePlaylistTrack>): List<String> {
     if (tracks.isEmpty()) return emptyList()
     val counts = LinkedHashMap<String, Int>()
     val displayByNorm = LinkedHashMap<String, String>()
@@ -255,7 +251,7 @@ data class AdvancedPlaylistFilterState(
             effectiveWatchStatuses.isNotEmpty()
 }
 
-fun extractPlaylistArtistCounts(tracks: List<TrackEntity>): List<FacetCount> {
+fun extractPlaylistArtistCounts(tracks: List<YouTubePlaylistTrack>): List<FacetCount> {
     if (tracks.isEmpty()) return emptyList()
     val counts = LinkedHashMap<String, Int>()
     val displayByNorm = LinkedHashMap<String, String>()
@@ -276,7 +272,7 @@ fun extractPlaylistArtistCounts(tracks: List<TrackEntity>): List<FacetCount> {
         .mapNotNull { entry -> displayByNorm[entry.key]?.let { FacetCount(it, entry.value) } }
 }
 
-fun extractPlaylistChannelCounts(tracks: List<TrackEntity>): List<FacetCount> {
+fun extractPlaylistChannelCounts(tracks: List<YouTubePlaylistTrack>): List<FacetCount> {
     if (tracks.isEmpty()) return emptyList()
     val counts = LinkedHashMap<String, Int>()
     val displayByNorm = LinkedHashMap<String, String>()
@@ -293,7 +289,7 @@ fun extractPlaylistChannelCounts(tracks: List<TrackEntity>): List<FacetCount> {
 }
 
 fun filterPlaylistTracksAdvanced(
-    tracks: List<TrackEntity>,
+    tracks: List<YouTubePlaylistTrack>,
     query: String = "",
     filter: AdvancedPlaylistFilterState = AdvancedPlaylistFilterState(),
     trackProgressMap: Map<String, PlaybackProgress> = emptyMap(),
@@ -368,7 +364,7 @@ fun filterPlaylistTracksAdvanced(
 }
 
 fun filterPlaylistTracksMulti(
-    tracks: List<TrackEntity>,
+    tracks: List<YouTubePlaylistTrack>,
     query: String = "",
     selectedArtist: String? = null,
     durationFilter: PlaylistDurationFilter = PlaylistDurationFilter.ALL,
@@ -424,7 +420,7 @@ fun LibraryScreen(
     authenticated: Boolean,
     playlists: List<PlaylistStats>,
     activePlaylistId: String?,
-    tracks: List<TrackEntity>,
+    tracks: List<YouTubePlaylistTrack>,
     trackProgressMap: Map<String, PlaybackProgress>,
     selectedTrackIds: Set<Long>,
     busy: Boolean,
@@ -436,13 +432,14 @@ fun LibraryScreen(
     onSyncLibrary: () -> Unit,
     onSmartShuffle: () -> Unit,
     onResumePlaylist: (PlaylistStats) -> Unit,
-    onPlayFilteredTracks: ((List<TrackEntity>, Boolean) -> Unit)? = null,
+    onPlayFilteredTracks: ((List<YouTubePlaylistTrack>, Boolean) -> Unit)? = null,
     onAdvanceCycle: (String) -> Unit,
-    onPlayTrack: (TrackEntity) -> Unit,
-    onMarkPlayed: (TrackEntity, Boolean) -> Unit,
-    onMarkAllPreviousWatched: (playlistId: String, targetTrack: TrackEntity) -> Unit,
+    onPlayTrack: (YouTubePlaylistTrack) -> Unit,
+    onMarkPlayed: (YouTubePlaylistTrack, Boolean) -> Unit,
+    onMarkAllPreviousWatched: (playlistId: String, targetTrack: YouTubePlaylistTrack) -> Unit,
     onPushToPlaylist: (String) -> Unit,
     onOpenCreatePlaylist: () -> Unit,
+    onQuickCreatePlaylist: (title: String, privacy: PlaylistPrivacy) -> Unit = { _, _ -> },
     onSearchPlaylists: suspend (String) -> List<RemoteBrowseItem>,
     onImportPlaylistUrl: (urlOrId: String, saveToYouTubeAccount: Boolean, customTitle: String?, privacy: PlaylistPrivacy) -> Unit,
     onDeleteTracksExplicit: (playlistId: String, trackIds: Set<Long>) -> Unit,
@@ -450,9 +447,26 @@ fun LibraryScreen(
 ) {
     var showPushMenu by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
+    var showQuickCreateDialog by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<PendingDeleteAction?>(null) }
 
     val activeStats = playlists.firstOrNull { it.playlist.id == activePlaylistId }
+
+    if (showQuickCreateDialog) {
+        QuickCreatePlaylistDialog(
+            authenticated = authenticated,
+            busy = busy,
+            onDismiss = { showQuickCreateDialog = false },
+            onCreate = { title, privacy ->
+                showQuickCreateDialog = false
+                onQuickCreatePlaylist(title, privacy)
+            },
+            onOpenFullCreate = {
+                showQuickCreateDialog = false
+                onOpenCreatePlaylist()
+            },
+        )
+    }
 
     if (showImportDialog) {
         ImportPlaylistUrlDialog(
@@ -494,23 +508,27 @@ fun LibraryScreen(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
-                    Text("PLAYLISTS (${playlists.size})", style = MaterialTheme.typography.labelMedium)
-                    Row {
-                        IconButton(onClick = { showImportDialog = true }, enabled = !busy) {
-                            Icon(Icons.Default.Link, contentDescription = "Import Playlist từ Link")
-                        }
-                        IconButton(onClick = onOpenCreatePlaylist) {
-                            Icon(Icons.Default.Add, contentDescription = "Tạo Playlist mới")
-                        }
-                        IconButton(onClick = onSyncLibrary, enabled = !busy) {
-                            Icon(
-                                Icons.Default.CloudSync,
-                                contentDescription = "Đồng bộ thư viện",
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
+                    ShadcnText(
+                        text = "Thư viện",
+                        style = ShadcnTextStyle.TitleLarge,
+                        color = Color(0xFFFFFFFF),
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    ShadcnButton(
+                        onClick = { showQuickCreateDialog = true },
+                        enabled = !busy,
+                        variant = ButtonVariant.Ghost,
+                        size = ButtonSize.Icon,
+                        style = YtmShadcnStyles.ghostIconButton,
+                    ) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = "Tạo Playlist mới trên YouTube",
+                            tint = Color(0xFFFFFFFF),
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
@@ -584,60 +602,81 @@ fun LibraryScreen(
             )
         }
     } else if (activeStats == null) {
-        // Tier 1: Master Vertical Playlist List (flat edge-to-edge layout)
+        // Tier 1: Minimalist TopBar (Title + single "+" button) + PullToRefresh Direct YouTube List
         Column(modifier = Modifier.fillMaxSize().background(LumenColors.Canvas)) {
-            val tier1Tabs = listOf("Tất cả playlist", "Tìm / Import", "Tạo mới", "Đồng bộ")
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(LumenColors.Canvas)
-                    .testTag("library_tier1_tabs"),
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .testTag("library_tier1_topbar"),
             ) {
-                items(tier1Tabs.size, key = { tier1Tabs[it] }) { idx ->
-                    val label = tier1Tabs[idx]
-                    val selected = idx == 0
-                    ShadcnChip(
-                        label = label,
-                        selected = selected,
-                        enabled = idx == 0 || !busy,
-                        onClick = {
-                            when (idx) {
-                                1 -> showImportDialog = true
-                                2 -> onOpenCreatePlaylist()
-                                3 -> onSyncLibrary()
-                            }
-                        },
-                        style = if (selected) YtmShadcnStyles.chipSelected else YtmShadcnStyles.chipUnselected,
+                ShadcnText(
+                    text = "Thư viện",
+                    style = ShadcnTextStyle.TitleLarge,
+                    color = Color(0xFFFFFFFF),
+                    fontWeight = FontWeight.SemiBold,
+                )
+                ShadcnButton(
+                    onClick = { showQuickCreateDialog = true },
+                    enabled = !busy,
+                    variant = ButtonVariant.Ghost,
+                    size = ButtonSize.Icon,
+                    style = YtmShadcnStyles.ghostIconButton,
+                    modifier = Modifier.testTag("library_add_playlist_button"),
+                ) {
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = "Tạo Playlist mới trên YouTube",
+                        tint = Color(0xFFFFFFFF),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
             }
             ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border))
 
-            if (playlists.isEmpty()) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
-                ) {
-                    Text(
-                        text = if (authenticated) "Chưa có playlist nào. Bấm Đồng bộ YT hoặc Tạo mới." else "Chưa có playlist nào.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                ) {
-                    items(playlists, key = { it.playlist.id }, contentType = { "vertical_playlist_row" }) { stats ->
-                        VerticalPlaylistRow(
-                            stats = stats,
-                            selected = false,
-                            onClick = { onSelectPlaylist(stats.playlist.id) },
-                        )
+            PullToRefreshBox(
+                isRefreshing = busy,
+                onRefresh = onSyncLibrary,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
+                if (playlists.isEmpty()) {
+                    LazyColumn(
+                        contentPadding = PaddingValues(24.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        item("empty_library") {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.fillParentMaxSize(),
+                            ) {
+                                Text(
+                                    text = if (authenticated) {
+                                        if (busy) "Đang tải thư viện trực tiếp từ YouTube..." else "Chưa có playlist nào. Kéo xuống để làm mới hoặc bấm +."
+                                    } else {
+                                        "Đăng nhập tài khoản Google / YouTube Music ở tab Cài đặt để xem thư viện."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(playlists, key = { it.playlist.id }, contentType = { "vertical_playlist_row" }) { stats ->
+                            VerticalPlaylistRow(
+                                stats = stats,
+                                selected = false,
+                                onClick = { onSelectPlaylist(stats.playlist.id) },
+                            )
+                        }
                     }
                 }
             }
@@ -718,7 +757,7 @@ private fun VerticalPlaylistRow(
         !stats.playlist.lastTimestamp.isNullOrBlank() -> stats.playlist.lastTimestamp
         else -> null
     }
-    val isOwned = stats.playlist.isEditable != 0L
+    val isOwned = stats.playlist.isEditable
     val cycleProgressText = buildString {
         append("C$cycleNum ($completedNum) • ${stats.playedTracks}/${stats.totalTracks}")
         if (resumeMmSs != null) append(" • @$resumeMmSs")
@@ -802,7 +841,7 @@ private fun VerticalPlaylistRow(
 private fun TrackListPane(
     activeStats: PlaylistStats?,
     playlists: List<PlaylistStats>,
-    tracks: List<TrackEntity>,
+    tracks: List<YouTubePlaylistTrack>,
     trackProgressMap: Map<String, PlaybackProgress>,
     selectedTrackIds: Set<Long>,
     busy: Boolean,
@@ -818,13 +857,13 @@ private fun TrackListPane(
     onOpenCreatePlaylist: () -> Unit,
     onSmartShuffle: () -> Unit,
     onResumePlaylist: (PlaylistStats) -> Unit,
-    onPlayFilteredTracks: ((List<TrackEntity>, Boolean) -> Unit)? = null,
+    onPlayFilteredTracks: ((List<YouTubePlaylistTrack>, Boolean) -> Unit)? = null,
     onAdvanceCycle: (String) -> Unit,
-    onPlayTrack: (TrackEntity) -> Unit,
-    onMarkPlayed: (TrackEntity, Boolean) -> Unit,
-    onMarkAllPreviousWatched: (playlistId: String, targetTrack: TrackEntity) -> Unit,
+    onPlayTrack: (YouTubePlaylistTrack) -> Unit,
+    onMarkPlayed: (YouTubePlaylistTrack, Boolean) -> Unit,
+    onMarkAllPreviousWatched: (playlistId: String, targetTrack: YouTubePlaylistTrack) -> Unit,
     onPushToPlaylist: (String) -> Unit,
-    onRequestDeleteTrack: (TrackEntity) -> Unit,
+    onRequestDeleteTrack: (YouTubePlaylistTrack) -> Unit,
     onRequestDeleteSelected: () -> Unit,
     onRequestDeletePlaylist: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1052,7 +1091,7 @@ private fun TrackListPane(
                                     onOpenCreatePlaylist()
                                 },
                             )
-                            if (activeStats != null) {
+                            if (activeStats != null && activeStats.playlist.isEditable) {
                                 DropdownMenuItem(
                                     leadingIcon = {
                                         Icon(
@@ -1167,7 +1206,32 @@ private fun TrackListPane(
             }
             ShadcnSeparator(modifier = Modifier.height(0.5.dp).background(LumenColors.Border))
 
-            if (tracks.isNotEmpty() && visibleEntries.isEmpty() && hasActiveFilter) {
+            if (tracks.isEmpty()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (busy) {
+                            ShadcnSpinner(modifier = Modifier.size(28.dp))
+                            ShadcnText(
+                                text = "Đang tải danh sách trực tiếp từ YouTube...",
+                                style = ShadcnTextStyle.BodyMedium,
+                                color = LumenColors.TextMuted,
+                            )
+                        } else {
+                            ShadcnText(
+                                text = "Playlist chưa có bài hát nào hoặc không tải được.",
+                                style = ShadcnTextStyle.BodyMedium,
+                                color = LumenColors.TextMuted,
+                            )
+                        }
+                    }
+                }
+            } else if (tracks.isNotEmpty() && visibleEntries.isEmpty() && hasActiveFilter) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
@@ -1336,27 +1400,29 @@ private fun TrackListPane(
                                                 onMarkAllPreviousWatched(track.playlistId, track)
                                             },
                                         )
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
-                                        DropdownMenuItem(
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Default.DeleteOutline,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.error,
-                                                )
-                                            },
-                                            text = {
-                                                Text(
-                                                    "Xóa khỏi YouTube Music",
-                                                    color = MaterialTheme.colorScheme.error,
-                                                )
-                                            },
-                                            enabled = !busy,
-                                            onClick = {
-                                                openTrackMenuId = null
-                                                onRequestDeleteTrack(track)
-                                            },
-                                        )
+                                        if (activeStats?.playlist?.isEditable == true) {
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                                            DropdownMenuItem(
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Default.DeleteOutline,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                    )
+                                                },
+                                                text = {
+                                                    Text(
+                                                        "Xóa khỏi YouTube Music",
+                                                        color = MaterialTheme.colorScheme.error,
+                                                    )
+                                                },
+                                                enabled = !busy,
+                                                onClick = {
+                                                    openTrackMenuId = null
+                                                    onRequestDeleteTrack(track)
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             },
@@ -1443,14 +1509,16 @@ private fun TrackListPane(
                             }
                         }
                     }
-                    ShadcnButton(
-                        onClick = onRequestDeleteSelected,
-                        enabled = !busy,
-                        variant = ButtonVariant.Destructive,
-                        size = ButtonSize.Sm,
-                        style = YtmShadcnStyles.destructiveButton,
-                    ) {
-                        ShadcnText("Xóa (${selectedTrackIds.size})", color = Color.White, maxLines = 1)
+                    if (activeStats?.playlist?.isEditable == true) {
+                        ShadcnButton(
+                            onClick = onRequestDeleteSelected,
+                            enabled = !busy,
+                            variant = ButtonVariant.Destructive,
+                            size = ButtonSize.Sm,
+                            style = YtmShadcnStyles.destructiveButton,
+                        ) {
+                            ShadcnText("Xóa (${selectedTrackIds.size})", color = Color.White, maxLines = 1)
+                        }
                     }
                 }
             }
@@ -1682,15 +1750,15 @@ private fun ImportPlaylistUrlDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        FilterChip(
+                        YtmSelectChip(
+                            label = "Lưu trên máy",
                             selected = !saveToAccount,
                             onClick = { saveToAccount = false },
-                            label = { Text("Lưu trên máy") },
                         )
-                        FilterChip(
+                        YtmSelectChip(
+                            label = "Lưu lên YT Music",
                             selected = saveToAccount,
                             onClick = { saveToAccount = true },
-                            label = { Text("Lưu lên YT Music") },
                         )
                     }
                     if (saveToAccount) {
@@ -1699,10 +1767,10 @@ private fun ImportPlaylistUrlDialog(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             PlaylistPrivacy.entries.forEach { p ->
-                                FilterChip(
+                                YtmSelectChip(
+                                    label = p.label,
                                     selected = privacy == p,
                                     onClick = { privacy = p },
-                                    label = { Text(p.label) },
                                 )
                             }
                         }
@@ -1803,7 +1871,7 @@ private fun ImportPlaylistUrlDialog(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AdvancedFilterFullScreenOverlay(
-    tracks: List<TrackEntity>,
+    tracks: List<YouTubePlaylistTrack>,
     inPlaylistQuery: String,
     initialFilter: AdvancedPlaylistFilterState,
     artistFacets: List<FacetCount>,
@@ -2191,11 +2259,106 @@ private fun FlatMultiChoiceChip(
     shape: RoundedCornerShape,
     onClick: () -> Unit,
 ) {
-    ShadcnChip(
+    YtmSelectChip(
         label = label,
         selected = selected,
         onClick = onClick,
-        style = if (selected) YtmShadcnStyles.chipSelected else YtmShadcnStyles.chipUnselected,
+    )
+}
+
+@Composable
+private fun QuickCreatePlaylistDialog(
+    authenticated: Boolean,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onCreate: (title: String, privacy: PlaylistPrivacy) -> Unit,
+    onOpenFullCreate: () -> Unit,
+) {
+    var title by remember { mutableStateOf("") }
+    var privacy by remember { mutableStateOf(PlaylistPrivacy.PRIVATE) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF151B23),
+        shape = RoundedCornerShape(8.dp),
+        title = {
+            ShadcnText(
+                text = "Tạo Playlist mới trên YouTube",
+                style = ShadcnTextStyle.TitleMedium,
+                color = Color(0xFFFFFFFF),
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                ShadcnTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    placeholder = "Nhập tên playlist...",
+                    singleLine = true,
+                    variant = TextFieldVariant.Default,
+                    style = YtmShadcnStyles.flatInput,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PlaylistPrivacy.entries.forEach { p ->
+                        YtmSelectChip(
+                            label = p.label,
+                            selected = privacy == p,
+                            onClick = { privacy = p },
+                        )
+                    }
+                }
+                if (!authenticated) {
+                    ShadcnText(
+                        text = "Cần đăng nhập Google / YouTube Music để tạo playlist trực tiếp.",
+                        style = ShadcnTextStyle.BodySmall,
+                        color = LumenColors.Danger,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            ShadcnButton(
+                onClick = {
+                    val clean = title.trim()
+                    if (clean.isNotEmpty()) onCreate(clean, privacy)
+                },
+                enabled = authenticated && !busy && title.isNotBlank(),
+                variant = ButtonVariant.Default,
+                size = ButtonSize.Sm,
+                style = YtmShadcnStyles.primaryButton,
+            ) {
+                ShadcnText("Tạo", color = LumenColors.OnPrimary, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ShadcnButton(
+                    onClick = onOpenFullCreate,
+                    enabled = authenticated && !busy,
+                    variant = ButtonVariant.Outline,
+                    size = ButtonSize.Sm,
+                    style = YtmShadcnStyles.secondaryButton,
+                ) {
+                    ShadcnText("Chọn bài", color = Color(0xFFB0BAC5))
+                }
+                ShadcnButton(
+                    onClick = onDismiss,
+                    variant = ButtonVariant.Outline,
+                    size = ButtonSize.Sm,
+                    style = YtmShadcnStyles.secondaryButton,
+                ) {
+                    ShadcnText("Đóng", color = Color(0xFFB0BAC5))
+                }
+            }
+        },
     )
 }
 
